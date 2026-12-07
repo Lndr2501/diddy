@@ -665,7 +665,13 @@ final class TimelineController: ObservableObject {
             row.video = extras.video
             row.location = extras.location
             if !isSticker { row.caption = extras.caption; row.captionRich = extras.captionRich }
-            if previews, let text = extras.previewText { row.previewURLs = LinkPreviewURLs.find(in: text) }
+            if let text = extras.previewText {
+                row.previewURLs = previews ? LinkPreviewURLs.find(in: text) : []
+                // Says why a message with a link stays without a card: the setting is off or no link was found.
+                if row.previewURLs.isEmpty, text.lowercased().contains("http") {
+                    DiagLog.shared.write("link preview: no link in \(id) (previews=\(previews))")
+                }
+            }
         }
         row.isSticker = isSticker
         return row

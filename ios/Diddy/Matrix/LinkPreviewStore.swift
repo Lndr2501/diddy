@@ -36,19 +36,33 @@ actor LinkPreviewStore {
         } else if let running = inFlight[key] {
             outcome = await running.value
         } else {
+            let postId = XPost.id(in: url)
+            DiagLog.shared.write("link preview: \(url) xPost=\(postId ?? "-") encrypted=\(encrypted)")
             let task = Task<Outcome, Never> {
-                if let id = XPost.id(in: url), let post = await LinkPageFetcher.post(id: id) {
-                    return .found(.post(post))
+                if let id = postId {
+                    if let post = await LinkPageFetcher.post(id: id) {
+                        DiagLog.shared.write("link preview: \(url) shows the X post")
+                        return .found(.post(post))
+                    }
+                    DiagLog.shared.write("link preview: \(url) no X post, using the link card")
                 }
                 if !encrypted {
                     // `ts` is deprecated since Matrix 1.11 and left out.
                     if let json = try? await client.getUrlPreview(url: url, ts: nil),
                        let data = LinkPreviewData(json: json) {
+                        DiagLog.shared.write("link preview: \(url) card from the homeserver")
                         return .found(.page(data))
                     }
                 }
-                return await LinkPageFetcher.meta(for: url)
-                    .map { $0.map { .found(.page($0)) } ?? .empty } ?? .failed
+                let meta = await LinkPageFetcher.meta(for: url)
+                let kind: String
+                switch meta {
+                case .none: kind = "could not be read"
+                case .some(.none): kind = "has nothing for a card"
+                case .some(.some): kind = "card"
+                }
+                DiagLog.shared.write("link preview: \(url) \(kind)")
+                return meta.map { $0.map { .found(.page($0)) } ?? .empty } ?? .failed
             }
             inFlight[key] = task
             outcome = await task.value
@@ -98,10 +112,20 @@ enum LinkPageFetcher {
         var request = URLRequest(url: target, timeoutInterval: 6)
         request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        guard let (data, response) = try? await limitedData(for: request, limit: maxPageBytes, stopAtHead: false),
-              let http = response as? HTTPURLResponse, http.statusCode == 200,
-              data.count < maxPageBytes else { return nil }
-        return XPost.parse(data, requestedID: id)
+        do {
+            let (data, response) = try await limitedData(for: request, limit: maxPageBytes, stopAtHead: false)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            guard status == 200, data.count < maxPageBytes else {
+                DiagLog.shared.write("link preview: FxTwitter \(id) HTTP \(status)")
+                return nil
+            }
+            let post = XPost.parse(data, requestedID: id)
+            DiagLog.shared.write("link preview: FxTwitter \(id) \(post == nil ? "did not parse" : "parsed")")
+            return post
+        } catch {
+            DiagLog.shared.write("link preview: FxTwitter \(id) failed: \(error)")
+            return nil
+        }
     }
 
     /// `nil` when the page could not be read, `.some(nil)` when it has nothing for a card.
@@ -109,12 +133,20 @@ enum LinkPageFetcher {
         guard LinkEmbedRules.isFetchable(url), let target = URL(string: url) else { return .some(nil) }
         var request = URLRequest(url: target)
         request.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
-        guard let (data, response) = try? await limitedData(for: request, limit: maxPageBytes),
-              let http = response as? HTTPURLResponse else { return nil }
-        guard (200..<300).contains(http.statusCode),
-              (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased().contains("html") else { return .some(nil) }
-        let html = String(decoding: data, as: UTF8.self)
-        return .some(LinkPageMeta.parse(html: html, pageURL: http.url?.absoluteString ?? url))
+        do {
+            let (data, response) = try await limitedData(for: request, limit: maxPageBytes)
+            guard let http = response as? HTTPURLResponse else { return nil }
+            let type = http.value(forHTTPHeaderField: "Content-Type") ?? "-"
+            guard (200..<300).contains(http.statusCode), type.lowercased().contains("html") else {
+                DiagLog.shared.write("link preview: \(url) HTTP \(http.statusCode) \(type)")
+                return .some(nil)
+            }
+            let html = String(decoding: data, as: UTF8.self)
+            return .some(LinkPageMeta.parse(html: html, pageURL: http.url?.absoluteString ?? url))
+        } catch {
+            DiagLog.shared.write("link preview: \(url) failed: \(error)")
+            return nil
+        }
     }
 
     /// A picture from the web (a picture link or a card's picture).
