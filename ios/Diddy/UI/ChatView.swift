@@ -1516,6 +1516,10 @@ struct MessageRowView: View, Equatable {
                     if !row.previewURLs.isEmpty {
                         LinkPreviewStrip(urls: row.previewURLs, account: account, encrypted: row.previewsLocal,
                                          onImage: onImage)
+                            // Says the strip really reached the screen. A card loads only once it is
+                            // visible, so without this an empty log cannot tell "never on screen"
+                            // from "loaded, but nothing to show".
+                            .onAppear { DiagLog.shared.write("link preview: \(row.id) card on screen") }
                     }
                     if !row.reactions.isEmpty { reactions }
                 }

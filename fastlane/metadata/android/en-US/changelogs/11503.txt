@@ -1,0 +1,1 @@
+Diagnostics for link previews on iOS: the log now also records when a link preview card actually reaches the screen, so an empty log can be told apart from a card that stays empty.

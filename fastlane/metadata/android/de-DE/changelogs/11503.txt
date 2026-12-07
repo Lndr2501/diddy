@@ -1,0 +1,1 @@
+Diagnose für Linkvorschauen auf iOS: Das Log vermerkt jetzt auch, wann eine Linkvorschau-Karte tatsächlich auf dem Bildschirm landet. Damit lässt sich ein leeres Log von einer Karte unterscheiden, die leer bleibt.

@@ -47,7 +47,7 @@
   },
   "productName": "Diddy",
   "mainBinaryName": "diddy",
-  "version": "1.15.2",
+  "version": "1.15.3",
   "identifier": "app.diddy.desktop",
   "app": {
     "security": {

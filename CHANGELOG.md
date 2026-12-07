@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.3 (2026-12-07)
+
+- **iOS: Diagnose für Linkvorschauen:** Der Diagnose-Log vermerkt jetzt auch, wann eine Linkvorschau-Karte tatsächlich auf dem Bildschirm landet. Damit lässt sich trennen, ob eine Karte nie sichtbar war oder ob ihr Abruf leer bleibt. Nur iOS; Desktop und Android führen ihr Log selbst.
+
 ## 1.15.2 (2026-12-07)
 
 - **iOS: Diagnose für Linkvorschauen vervollständigt:** Der Diagnose-Log vermerkt jetzt auch, wann ein Chat geöffnet wird (Raum, verschlüsselt, Linkvorschauen an) und welche Links eine Nachricht anbietet — auch dann, wenn die Karte erst lädt, wenn sie sichtbar wird. Damit zeigt das Log, ob ein Chat überhaupt geöffnet wurde. Nur iOS; Desktop und Android führen ihr Log selbst.
