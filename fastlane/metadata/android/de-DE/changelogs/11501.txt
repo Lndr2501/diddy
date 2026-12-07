@@ -1,0 +1,1 @@
+Diagnose für Linkvorschauen auf iOS: Das Log vermerkt, welchen Weg ein Link nimmt, den Status von FxTwitter und der Seite, und warum eine Nachricht mit Link ohne Karte bleibt.
