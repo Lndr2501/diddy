@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.1 (2026-12-07)
+
+- **iOS: Diagnose für Linkvorschauen:** Der Diagnose-Log (`Einstellungen → Hilfe → Über Diddy → Diagnose teilen`) vermerkt jetzt für jeden Link, welchen Weg die Vorschau nimmt (X-Post, Karte vom Homeserver oder eigener Seitenabruf), den HTTP-Status bei FxTwitter und bei der Seite, und warum eine Nachricht mit Link ohne Karte bleibt (Vorschau aus oder kein Link gefunden). Nur iOS; Desktop und Android führen ihr Log selbst.
+
 ## 1.15.0 (2026-12-06)
 
 - **X-Posts im Chat (macOS, Linux, Windows, iOS, Android):** Bei aktivierten Linkvorschauen zeigt Diddy öffentliche Posts von X und Twitter mit Text, Fotos und zitierten Posts direkt im Chat. Die Daten kommen von FxTwitter. Videos starten erst auf Klick oder Antippen. Schlägt der Abruf fehl, zeigt Diddy die normale Linkvorschau. (#285)

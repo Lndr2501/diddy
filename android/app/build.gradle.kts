@@ -16,8 +16,8 @@ plugins {
 
 // The Diddy version, the same for every platform. .github/scripts/stamp-version.sh writes both lines.
 // The versionCode stays a plain number because F-Droid's update check reads it from this file.
-val diddyVersion = "1.15.0"
-val diddyVersionCode = 11500
+val diddyVersion = "1.15.1"
+val diddyVersionCode = 11501
 
 /** 1.15.0 -> 11500. Updates need a growing versionCode; the patch level has two digits. */
 fun versionCodeOf(version: String): Int {

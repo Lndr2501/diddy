@@ -1,0 +1,1 @@
+Diagnostics for link previews on iOS: the log records which path a link takes, the status from FxTwitter and the page, and why a message with a link stays without a card.
