@@ -1,0 +1,1 @@
+Diagnose für Linkvorschauen auf iOS: Das Log vermerkt jetzt auch, wann ein Chat geöffnet wird und welche Links eine Nachricht anbietet, auch wenn eine Karte erst beim Sichtbarwerden lädt.

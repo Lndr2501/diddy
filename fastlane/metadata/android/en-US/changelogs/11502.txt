@@ -1,0 +1,1 @@
+Diagnostics for link previews on iOS: the log now also records when a chat is opened and which links a message offers, even when a card loads only once it becomes visible.

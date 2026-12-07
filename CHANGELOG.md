@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.2 (2026-12-07)
+
+- **iOS: Diagnose für Linkvorschauen vervollständigt:** Der Diagnose-Log vermerkt jetzt auch, wann ein Chat geöffnet wird (Raum, verschlüsselt, Linkvorschauen an) und welche Links eine Nachricht anbietet — auch dann, wenn die Karte erst lädt, wenn sie sichtbar wird. Damit zeigt das Log, ob ein Chat überhaupt geöffnet wurde. Nur iOS; Desktop und Android führen ihr Log selbst.
+
 ## 1.15.1 (2026-12-07)
 
 - **iOS: Diagnose für Linkvorschauen:** Der Diagnose-Log (`Einstellungen → Hilfe → Über Diddy → Diagnose teilen`) vermerkt jetzt für jeden Link, welchen Weg die Vorschau nimmt (X-Post, Karte vom Homeserver oder eigener Seitenabruf), den HTTP-Status bei FxTwitter und bei der Seite, und warum eine Nachricht mit Link ohne Karte bleibt (Vorschau aus oder kein Link gefunden). Nur iOS; Desktop und Android führen ihr Log selbst.

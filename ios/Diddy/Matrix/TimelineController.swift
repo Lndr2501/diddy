@@ -172,6 +172,9 @@ final class TimelineController: ObservableObject {
             }
             self.timeline = timeline
             roomEncrypted = await room.isEncrypted()
+            // Says a chat was opened and with which preview settings. Without it an empty log cannot
+            // tell "no chat opened" from "opened, but no link found".
+            DiagLog.shared.write("timeline: room=\(roomId) encrypted=\(roomEncrypted) previews=\(ChatSettings.urlPreviews(encrypted: roomEncrypted))")
             listener = await timeline.addListener(listener: TimelineUpdates { [weak self] diffs in
                 Task { @MainActor in self?.apply(diffs) }
             })
@@ -667,11 +670,19 @@ final class TimelineController: ObservableObject {
             if !isSticker { row.caption = extras.caption; row.captionRich = extras.captionRich }
             if let text = extras.previewText {
                 row.previewURLs = previews ? LinkPreviewURLs.find(in: text) : []
-                // Says why a message with a link stays without a card: the setting is off or no link was found.
-                if row.previewURLs.isEmpty, text.lowercased().contains("http") {
-                    DiagLog.shared.write("link preview: no link in \(id) (previews=\(previews))")
+                // Which links a message offers. The cards load only once they become visible, so this
+                // is the trace that a message with a link was built at all.
+                if row.previewURLs.isEmpty {
+                    if text.lowercased().contains("http") {
+                        DiagLog.shared.write("link preview: no link in \(id) (previews=\(previews))")
+                    }
+                } else {
+                    DiagLog.shared.write("link preview: \(id) offers \(row.previewURLs.count): \(row.previewURLs.joined(separator: " "))")
                 }
             }
+        } else if let text = extras.previewText, text.lowercased().contains("http") {
+            // A bot card or a song keeps its own look and gets no link search at all.
+            DiagLog.shared.write("link preview: \(id) keeps its own card, no link search")
         }
         row.isSticker = isSticker
         return row
