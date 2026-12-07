@@ -273,6 +273,12 @@ jobs:
           name: diddy-ios
           path: dist
 
+      - name: Write SHA256SUMS
+        # The homelab mirror `diddy-source` only takes a stable release that lists the IPA in a
+        # SHA256SUMS file (stacks/diddy-source/sync.cjs), so an iOS-only release needs one too.
+        run: |
+          cd dist && sha256sum -- *.ipa > SHA256SUMS && cat SHA256SUMS
+
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -302,5 +308,5 @@ jobs:
           # --target creates the tag on the built commit when it does not exist yet (manual runs).
           # --latest=false: the repository's "Latest release" (releases/latest, the desktop download
           # link) must stay on the desktop builds.
-          gh release create "$TAG" dist/*.ipa --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          gh release create "$TAG" dist/*.ipa dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Diddy iOS ${TAG#ios-v}" --notes-file "$RUNNER_TEMP/notes.md" --latest=false "${flags[@]}"
