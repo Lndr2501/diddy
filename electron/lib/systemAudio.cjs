@@ -95,16 +95,20 @@ function createSystemAudio({ helper, send, createChannel, deliverPort = () => {}
       if (session.ready && session.resolve && current === session) session.resolve();
     });
     child.stdout.on('data', (data) => {
-      if (current !== session || !session.ready) return;
+      if (current !== session) return;
+      // Always reframe from byte 0 so a chunk split before READY cannot shift later PCM frames;
+      // complete messages arriving before READY are simply dropped.
       const bytes = Buffer.concat([session.pending, data]);
       let offset = 0;
       while (offset + MESSAGE_BYTES <= bytes.length) {
-        if (session.port && session.inFlight < MAX_IN_FLIGHT) {
-          session.inFlight++;
-          // A copy: a view into the pipe's pooled buffer would serialize the whole pool.
-          session.port.postMessage(Uint8Array.from(bytes.subarray(offset, offset + MESSAGE_BYTES)));
-        } else if (session.port && session.dropped++ % 500 === 0) {
-          log(`system audio: page is not taking audio, dropped ${session.dropped} messages`);
+        if (session.ready) {
+          if (session.port && session.inFlight < MAX_IN_FLIGHT) {
+            session.inFlight++;
+            // A copy: a view into the pipe's pooled buffer would serialize the whole pool.
+            session.port.postMessage(Uint8Array.from(bytes.subarray(offset, offset + MESSAGE_BYTES)));
+          } else if (session.port && session.dropped++ % 500 === 0) {
+            log(`system audio: page is not taking audio, dropped ${session.dropped} messages`);
+          }
         }
         offset += MESSAGE_BYTES;
       }
@@ -149,6 +153,13 @@ function bindSystemAudioLifecycle(contents, audio, onDestroyed) {
 
 /** First Windows build with the process loopback client (Windows 10 version 2004). */
 const WINDOWS_MIN_BUILD = 19041;
+/**
+ * First macOS with Core Audio process taps (macOS 14.2), as Darwin kernel version: `os.release()`
+ * answers "23.2.0" on macOS 14.2, "24.0.0" on macOS 15, "25.0.0" on macOS 26.
+ */
+const DARWIN_MIN_MAJOR = 23;
+const DARWIN_MIN_MINOR = 2;
+const MISSING_HELPER = 'The system sound helper is missing from this installation. Reinstall Diddy.';
 const helperName = (platform = process.platform) => (platform === 'win32' ? 'diddy-system-audio.exe' : 'diddy-system-audio');
 
 /**
@@ -156,16 +167,26 @@ const helperName = (platform = process.platform) => (platform === 'win32' ? 'did
  * Linux: always (PulseAudio/PipeWire helper). Windows: the process loopback helper records everything
  * except Diddy's process tree; older Windows has only Chromium's loopback, which would record the call
  * itself (the others would hear an echo), so there the option is shown greyed out with `reason`.
+ * macOS 14.2+: the Core Audio process tap helper (native/macos-audio) records everything except
+ * Diddy's processes; older macOS has no tap, the option is greyed out with `reason`.
  * Elsewhere: { available: false } without a reason, the page shows no option.
  */
 function systemAudioSupport({ platform = process.platform, release = '', helperExists = () => true } = {}) {
   if (platform === 'linux') return { available: true };
+  if (platform === 'darwin') {
+    const [major, minor] = String(release).split('.').map((part) => Number.parseInt(part, 10));
+    if (!(major > DARWIN_MIN_MAJOR || (major === DARWIN_MIN_MAJOR && minor >= DARWIN_MIN_MINOR))) {
+      return { available: false, reason: 'Needs macOS 14.2 or later to share system sound.' };
+    }
+    if (!helperExists()) return { available: false, reason: MISSING_HELPER };
+    return { available: true };
+  }
   if (platform !== 'win32') return { available: false };
   const [major, , build] = String(release).split('.').map((part) => Number.parseInt(part, 10));
   if (!(major >= 10) || !(build >= WINDOWS_MIN_BUILD)) {
     return { available: false, reason: 'Needs Windows 10 version 2004 or later. Older Windows would also record the call, and the others would hear themselves.' };
   }
-  if (!helperExists()) return { available: false, reason: 'The system sound helper is missing from this installation. Reinstall Diddy.' };
+  if (!helperExists()) return { available: false, reason: MISSING_HELPER };
   return { available: true };
 }
-module.exports = { createSystemAudio, bindSystemAudioLifecycle, systemAudioSupport, helperName, WINDOWS_MIN_BUILD, BLOCK_BYTES, MESSAGE_BYTES, MAX_IN_FLIGHT, EXIT_GRACE_MS };
+module.exports = { createSystemAudio, bindSystemAudioLifecycle, systemAudioSupport, helperName, WINDOWS_MIN_BUILD, DARWIN_MIN_MAJOR, DARWIN_MIN_MINOR, BLOCK_BYTES, MESSAGE_BYTES, MAX_IN_FLIGHT, EXIT_GRACE_MS };

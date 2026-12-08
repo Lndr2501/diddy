@@ -34,9 +34,9 @@ import {
   parseNativeState,
   RemoteAgentVoices,
 } from '../plugins/agentVoice/remote';
-import { canInvoke, invoke } from '../plugins/tauri';
+import { canInvoke, invoke, isTauriMacShell } from '../plugins/tauri';
 import { diag } from '../plugins/diagnostics';
-import { isMacOS, isWindows } from '../utils/user-agent';
+import { isWindows } from '../utils/user-agent';
 
 const NATIVE_POLL_MS = 60;
 const PRUNE_MS = 15_000;
@@ -224,7 +224,7 @@ export function AgentVoiceSync() {
   const globalWanted = enabled && prefs.global && !!hotkey;
   const hotkeyJson = JSON.stringify(hotkey ?? null);
   useEffect(() => {
-    if (!canInvoke() || isMacOS()) return undefined;
+    if (!canInvoke() || isTauriMacShell()) return undefined;
     let cancelled = false;
     const bind = async (value: unknown) => {
       try {

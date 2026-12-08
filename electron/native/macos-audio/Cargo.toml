@@ -1,0 +1,25 @@
+[package]
+name = "diddy-system-audio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-only"
+description = "macOS application-audio capture for Diddy's screen sharing (Core Audio process tap, excludes Diddy itself)"
+
+# Standalone: not part of src-tauri's build.
+[workspace]
+
+[[bin]]
+name = "diddy-system-audio"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSDate", "NSDictionary", "NSObject", "NSSet", "NSString", "NSUUID", "NSValue"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -10,8 +10,9 @@
  * 16 kHz output also switched RNNoise off without a word. Without an output device the clock never
  * depends on the speakers and RNNoise always gets its 48 kHz.
  *
- * WebKit (macOS): keeps the shared context. It has no output-less contexts, and a second context
- * makes CoreAudio reconfigure the output device (sharedAudio.ts).
+ * Chromium on macOS (desktop app, Electron shell) takes the same path. WebKit (macOS, Tauri shell)
+ * keeps the shared context: it has no output-less contexts, and a second context makes CoreAudio
+ * reconfigure the output device (sharedAudio.ts).
  *
  * The clock watch below notices a context that stops anyway (soundboard.ts acts on it).
  */
@@ -29,7 +30,8 @@ export const supportsOutputlessContext = (
 ): boolean =>
   !!ctor &&
   typeof (ctor.prototype as { setSinkId?: unknown }).setSinkId === 'function' &&
-  !/Macintosh|Mac OS X|iPhone|iPad/.test(userAgent);
+  // Macs run WebKit (Tauri shell) or Chromium (Electron shell, says "Chrome/"); iOS is always WebKit.
+  (!/Macintosh|Mac OS X|iPhone|iPad/.test(userAgent) || (/Macintosh|Mac OS X/.test(userAgent) && /Chrome\//.test(userAgent)));
 
 let micContext: AudioContext | undefined;
 

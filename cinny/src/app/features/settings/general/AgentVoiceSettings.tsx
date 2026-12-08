@@ -19,7 +19,7 @@ import { HotkeyRecorder } from './HotkeyRecorder';
 import { usePushToTalkPrefs } from '../../../state/pushToTalk';
 import { AgentMuteMode } from '../../../plugins/agentVoice/session';
 import { isMacOS, isWindows } from '../../../utils/user-agent';
-import { canInvoke } from '../../../plugins/tauri';
+import { canInvoke, isTauriMacShell } from '../../../plugins/tauri';
 import { useTranslation } from 'react-i18next';
 import { translate } from '../../../i18n';
 
@@ -80,14 +80,15 @@ export function AgentVoiceSettings() {
   const windows = isWindows();
   const chord = windows && isWindowsAgentVoiceChord(prefs.hotkey);
   const desktop = canInvoke();
-  const fnPossible = mac && desktop;
-  const linuxDesktop = desktop && !mac;
+  const nativeMac = isTauriMacShell();
+  const fnPossible = nativeMac;
+  const linuxDesktop = desktop && !nativeMac;
   const globalInfo = useGlobalHotkeyInfo();
   const ptt = usePushToTalkPrefs();
   const clash = ptt.mode === 'ptt' && hotkeysClash(prefs.hotkey, ptt.hotkey);
 
   let reach = t('settings.agentVoice.onlyWhileTheDiddy');
-  if (desktop && mac && canReadNatively(prefs.hotkey)) {
+  if (nativeMac && canReadNatively(prefs.hotkey)) {
     reach = t('settings.agentVoice.alsoWhileDiddyIs');
   } else if (prefs.hotkey?.code === FN_KEY && !fnPossible) {
     reach = t('settings.agentVoice.fnGlobeCanOnly');

@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import * as css from './TitleBar.css';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
+import { isTauriMacShell } from '../../plugins/tauri';
 
 /** Follows document.title, which TitleUpdater keeps at "room – space – Diddy". */
 const useDocumentTitle = (enabled: boolean): string => {
@@ -25,9 +26,7 @@ const useDocumentTitle = (enabled: boolean): string => {
  * overlay title bar and the traffic lights are drawn on top of the web content.
  */
 export const useHasCustomTitleBar = (): boolean =>
-  typeof window !== 'undefined' &&
-  '__TAURI_INTERNALS__' in window &&
-  /mac/i.test(window.navigator.platform);
+  typeof window !== 'undefined' && isTauriMacShell();
 
 export function TitleBar() {
   const navigate = useNavigate();

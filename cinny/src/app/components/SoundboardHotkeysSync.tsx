@@ -21,7 +21,7 @@ import {
   typingFlags,
 } from '../plugins/call/soundboardHotkeys';
 import { callEmbedAtom } from '../state/callEmbed';
-import { canInvoke, invoke } from '../plugins/tauri';
+import { canInvoke, invoke, isTauriMacShell } from '../plugins/tauri';
 import { diag } from '../plugins/diagnostics';
 import { isMacOS } from '../utils/user-agent';
 import { getAgentVoicePrefs, useAgentVoicePrefs } from '../state/agentVoice';
@@ -101,7 +101,7 @@ export function SoundboardHotkeysSync({ joined }: Props) {
   // Option + 1 ("¡") while the shell plays the clip. Every window tells the shell whether one of
   // its text fields has the focus, also outside a call (another window may own the key).
   useEffect(() => {
-    if (!isMacOS() || !canInvoke()) return undefined;
+    if (!isTauriMacShell()) return undefined;
     let reported: boolean | undefined;
     let timer: number | undefined;
     const report = () => {
