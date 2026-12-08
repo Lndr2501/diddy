@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Button, Switch, Text } from 'folds';
 import { useTranslation } from 'react-i18next';
 import { InsetRow } from '../inset-list';
-import { hasBackend } from '../../../../client/rustBackend';
 import {
   getNativeOptIn,
+  getNativeSession,
   isNativeBackend,
   restartApp,
   setNativeOptIn,
@@ -18,7 +18,17 @@ import {
 export function RustBackendSetting() {
   const { t } = useTranslation();
   const [enabled, setEnabled] = useState(getNativeOptIn);
-  if (!hasBackend()) return null;
+  const [available, setAvailable] = useState(isNativeBackend);
+  useEffect(() => {
+    let mounted = true;
+    getNativeSession().probe().then((support) => {
+      if (mounted) setAvailable(support.available);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+  if (!available) return null;
 
   const change = (value: boolean) => {
     setNativeOptIn(value);

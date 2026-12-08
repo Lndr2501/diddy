@@ -150,7 +150,7 @@ const createRustBackend = ({
   /** { child, ready: Promise<entry> } of the running (or starting) sidecar */
   let current = null;
   let closed = false;
-  let closePromise = null;
+  let stopPromise = null;
 
   const settle = (id, error, value) => {
     const call = pending.get(id);
@@ -302,7 +302,8 @@ const createRustBackend = ({
     return entry;
   };
 
-  const ensureStarted = () => {
+  const ensureStarted = async () => {
+    if (stopPromise) await stopPromise;
     if (closed) return Promise.reject(new Error('Rust backend is shut down'));
     if (!current) current = spawnSidecar();
     return current.ready;
@@ -348,20 +349,19 @@ const createRustBackend = ({
   };
 
   /**
-   * Shuts the sidecar down for good: closes its stdin (it stops the session and exits by itself),
+   * Stops the current sidecar: closes its stdin (it stops the session and exits by itself),
    * then SIGTERM after `killGraceMs`, SIGKILL after twice that. Pending calls reject. Resolves when
    * the process is gone (or when the SIGKILL was sent).
    */
-  const close = () => {
-    closed = true;
-    if (closePromise) return closePromise;
+  const stop = () => {
+    if (stopPromise) return stopPromise;
     const entry = current;
     current = null;
     clearWriteQueue(entry);
     rejectAll('Rust backend is shut down');
     const child = entry?.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-    closePromise = new Promise((resolve) => {
+    stopPromise = new Promise((resolve) => {
       const timers = [];
       let settled = false;
       const done = () => {
@@ -394,15 +394,23 @@ const createRustBackend = ({
       };
       kill('SIGTERM', killGraceMs);
       kill('SIGKILL', killGraceMs * 2);
+    }).finally(() => {
+      stopPromise = null;
     });
-    return closePromise;
+    return stopPromise;
+  };
+
+  const close = () => {
+    closed = true;
+    return stop();
   };
 
   return {
     invoke,
     close,
+    stop,
     /** True while a sidecar process is running or starting. */
-    running: () => current !== null,
+    running: () => current !== null || stopPromise !== null,
   };
 };
 

@@ -129,6 +129,88 @@ test('a page of the previous room never lands in the room opened after it', asyn
   assert.equal(timeline.getState().messagesByRoom['!old:hs'], undefined);
 });
 
+test('A → B → A starts a new request for the current A view', async () => {
+  const firstA = deferred();
+  let requestsForA = 0;
+  const session = fakeSession({
+    backend_room_history: ({ roomId }) => {
+      if (roomId === '!b:hs') return { messages: [], prevBatch: null };
+      requestsForA += 1;
+      return requestsForA === 1 ? firstA.promise : { messages: [msg('$current', 2)], prevBatch: null };
+    },
+  });
+  const timeline = new NativeRoomTimeline(session);
+  const old = timeline.open('!a:hs');
+  await timeline.open('!b:hs');
+  await timeline.open('!a:hs');
+  assert.deepEqual(ids(timeline.visibleMessages()), ['$current']);
+  firstA.resolve({ messages: [msg('$late', 1)], prevBatch: null });
+  await old;
+  assert.deepEqual(ids(timeline.visibleMessages()), ['$current']);
+});
+
+test('account replacement clears cached history and pending actions before validating the new route', async () => {
+  const oldSend = deferred();
+  const access = deferred();
+  let account = 'A';
+  const session = fakeSession({
+    backend_room_history: () => account === 'A'
+      ? { messages: [msg('$private', 1)], prevBatch: null }
+      : access.promise,
+    backend_send_message: () => oldSend.promise,
+  });
+  const timeline = sharedNativeTimeline(session);
+  await timeline.open('!private:hs');
+  const sent = timeline.send('!private:hs', 'pending plaintext');
+  assert.equal(Object.keys(timeline.getState().pending).length, 1);
+  timeline.close('!private:hs');
+  await timeline.open('!private:hs'); // Within A, the room is validated again too.
+  assert.equal(session.calls.filter(({ cmd }) => cmd === 'backend_room_history').length, 2);
+  session.emit({ type: 'state', state: 'starting' });
+  account = 'B';
+  session.emit({ type: 'state', state: 'syncing' });
+  const opening = timeline.open('!private:hs');
+  const rejected = assert.rejects(opening, /M_FORBIDDEN/);
+  assert.deepEqual(ids(timeline.visibleMessages()), []);
+  assert.equal(timeline.getState().messagesByRoom['!private:hs'], undefined);
+  assert.deepEqual(Object.keys(timeline.getState().pending), []);
+  assert.equal(timeline.getState().activeRoomId, null);
+  access.reject(new Error('messages: M_FORBIDDEN'));
+  await rejected;
+  oldSend.resolve('$late');
+  await sent;
+  assert.deepEqual(ids(timeline.visibleMessages()), []);
+  session.emit({ type: 'state', state: 'signed_out' });
+  assert.equal(timeline.getState().lastError, null);
+});
+
+test('a large sync fills the gap even when all prior history is already loaded', async () => {
+  const session = fakeSession();
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  while (await timeline.loadOlder()) {
+    // Load to the beginning before the next sync.
+  }
+  session.room.push(...Array.from({ length: 28 }, (_, n) => msg(`$new-${n}`, 2000 + n)));
+  session.emit({ type: 'sync', roomIds: ['!r:hs'] });
+  await tick();
+  assert.deepEqual(ids(timeline.visibleMessages()), ids(session.room));
+  assert.equal(timeline.getState().hasMoreByRoom['!r:hs'], false);
+});
+
+test('a newly received redaction strips an older cached event immediately', async () => {
+  const session = fakeSession();
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  await timeline.loadOlder();
+  session.room.push(msg('$redaction', 2000, { eventType: 'm.room.redaction', redacts: '$8' }));
+  session.emit({ type: 'sync', roomIds: ['!r:hs'] });
+  await tick();
+  const target = timeline.visibleMessages().find(({ eventId }) => eventId === '$8');
+  assert.equal(target.redacted, true);
+  assert.equal(target.body, null);
+});
+
 test('a sync refresh adds new messages but keeps the pagination cursor', async () => {
   const session = fakeSession();
   const timeline = new NativeRoomTimeline(session, 10);
@@ -161,6 +243,20 @@ test('arriving room keys re-read undecryptable messages of the open room', async
   await tick();
   assert.equal(timeline.visibleMessages()[0].utd, false);
   assert.equal(timeline.visibleMessages()[0].body, 'now readable');
+});
+
+test('room keys refresh UTDs older than the newest history page', async () => {
+  const session = fakeSession();
+  session.room[7] = msg('$7', 1007, { utd: true, body: null });
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  await timeline.loadOlder();
+  assert.equal(timeline.visibleMessages()[2].utd, true);
+  session.room[7] = msg('$7', 1007, { body: 'old message decrypted' });
+  session.emit({ type: 'room_keys', roomIds: ['!r:hs'] });
+  await tick();
+  assert.equal(timeline.visibleMessages()[2].body, 'old message decrypted');
+  assert.equal(timeline.getState().prevBatchByRoom['!r:hs'], '5');
 });
 
 test('unlocking recovery retries decryption of the open room immediately', async () => {

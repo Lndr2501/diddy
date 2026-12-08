@@ -267,6 +267,10 @@ pub struct MessageSummary {
     /// `file`, `info` and `filename` as sent, the source for `backend_media_download` (#298).
     #[serde(skip_serializing_if = "Option::is_none")]
     media: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_content: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    redacts: Option<String>,
 }
 
 /// The persisted session metadata. The access token, the refresh token and
@@ -1022,6 +1026,11 @@ fn summarize_fields(
         state_key: None,
         txn_id: None,
         media: content.and_then(media_of),
+        new_content: content
+            .and_then(|c| c.get("m.new_content"))
+            .filter(|v| v.is_object())
+            .cloned(),
+        redacts: None,
     }
 }
 
@@ -1066,6 +1075,14 @@ fn summarize_value(event: &serde_json::Value, timestamp_ms: Option<u64>, utd: bo
         timestamp_ms,
         utd,
     );
+    if summary.event_type == "m.room.redaction" {
+        summary.redacts = event
+            .get("content")
+            .and_then(|c| c.get("redacts"))
+            .and_then(|v| v.as_str())
+            .or_else(|| event.get("redacts").and_then(|v| v.as_str()))
+            .map(str::to_owned);
+    }
     let unsigned = event.get("unsigned");
     summary.redacted = unsigned.and_then(|u| u.get("redacted_because")).is_some();
     summary.state_key = event.get("state_key").and_then(|v| v.as_str()).map(str::to_owned);
@@ -2936,6 +2953,32 @@ mod tests {
             state_key: None,
             txn_id: None,
             media: None,
+            new_content: None,
+            redacts: None,
+        }
+    }
+
+    #[test]
+    fn summaries_carry_edit_content_and_redaction_targets() {
+        let edit = summarize_value(
+            &json!({
+                "type": "m.room.message",
+                "content": {
+                    "body": "* fallback",
+                    "m.new_content": { "msgtype": "m.text", "body": "actual edit" }
+                }
+            }),
+            Some(1),
+            false,
+        );
+        assert_eq!(json!(edit)["newContent"]["body"], "actual edit");
+
+        for event in [
+            json!({ "type": "m.room.redaction", "redacts": "$old", "content": {} }),
+            json!({ "type": "m.room.redaction", "content": { "redacts": "$old" } }),
+        ] {
+            let redaction = summarize_value(&event, Some(2), false);
+            assert_eq!(json!(redaction)["redacts"], "$old");
         }
     }
 

@@ -57,6 +57,8 @@ export type BackendSyncDelta = {
   softLogout?: boolean;
   /** Rooms that got invites / that were left in this sync (sidecar, #297). */
   invitedRoomIds?: string[];
+  /** Global account data event types changed in this sync. */
+  accountData?: string[];
   leftRoomIds?: string[];
   /** Rooms with newly received room keys: undecryptable messages there may decrypt now. */
   roomKeys?: string[];

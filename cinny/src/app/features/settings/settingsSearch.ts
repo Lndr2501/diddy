@@ -263,6 +263,22 @@ export const SETTINGS_SEARCH_INDEX: Record<string, SettingsSearchEntry> = {
   },
 };
 
+const NATIVE_ONLY_TITLES = new Set([
+  'Push Rules (Native Backend)',
+  'Global push rules',
+  'Per-room overrides',
+  'Encryption & Recovery',
+  'Cross-signing',
+  'Key backup',
+  'Recovery (Secret Storage)',
+]);
+
+export const settingsEntryForBackend = (
+  entry: SettingsSearchEntry,
+  native: boolean
+): SettingsSearchEntry =>
+  native ? entry : { ...entry, titles: entry.titles.filter((title) => !NATIVE_ONLY_TITLES.has(title)) };
+
 const normalize = (text: string): string =>
   text
     .toLowerCase()
