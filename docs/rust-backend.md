@@ -412,6 +412,23 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   „Backup auf dem Server“, „Gerät verifiziert“ und „Backup aktiv“
   (`backup == "enabled"`) liefert schon `backend_encryption_state`. Code in
   `rust-core/src/devices.rs`. iOS und Android haben native Geräteverwaltung.
+- **Suche, Verzeichnis, Profil (nur Desktop):** Reine Homeserver-Anfragen ohne
+  Sync-Zustand, Code in `rust-core/src/directory.rs`.
+  `backend_search_messages` ist die serverseitige `/search` (`term`, `roomIds`,
+  `senders`, `orderBy` `recent`/`rank`, `limit`, `nextBatch`) und antwortet mit
+  `results` (je `roomId`, `eventId`, `originalEventId`, `edited`, `sender`,
+  `timestampMs`, `body`, `event`), `nextBatch`, `count`, `highlights`. Sie sieht
+  nicht in verschlüsselte Räume; die Seite schließt sie aus und nennt ihre Zahl.
+  `backend_public_rooms` (`server`, `filter`, `since`, `limit`) liefert eine
+  Seite des Raumverzeichnisses mit `nextBatch`. `backend_search_users`
+  (`term`, `limit`) fragt das Nutzerverzeichnis. `backend_get_profile`
+  (`userId`) und `backend_set_profile` (`displayName`, `avatarUrl` als `mxc://`;
+  fehlt ein Feld, bleibt es, `null` entfernt es) betreffen Name und Bild. Die
+  Seiten (`cinny/src/app/features/native-directory/`, Profil in den
+  Einstellungen) laden Seiten über `nativePager.ts`. Beitreten aus dem
+  Verzeichnis nimmt den Alias, sonst die Raum-ID (ohne `via`-Server).
+  Der Sprung zu einem Treffer öffnet den Raum; zur Nachricht springt die
+  native Zeitleiste noch nicht.
 - **Migration** (`cinny/src/client/nativeMigration.ts`): Das JS-Gerät wird nie
   übernommen. Sein Krypto-Store liegt in IndexedDB, und ein Key-Pool darf nicht
   von zwei SDK-Clients geschrieben werden. Gibt es für das Konto eine native

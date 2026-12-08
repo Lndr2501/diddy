@@ -48,7 +48,7 @@ pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 48] = [
+pub const COMMANDS: [&str; 53] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -94,6 +94,11 @@ pub const COMMANDS: [&str; 48] = [
     "backend_delete_devices",
     "backend_room_thread",
     "backend_reauthenticate",
+    "backend_search_messages",
+    "backend_public_rooms",
+    "backend_search_users",
+    "backend_get_profile",
+    "backend_set_profile",
     "backend_kick",
     "backend_ban",
     "backend_unban",
@@ -361,6 +366,9 @@ struct RoomThreadArgs {
 #[serde(rename_all = "camelCase")]
 struct JoinArgs {
     room: String,
+    /// Servers to ask first, e.g. the one whose directory listed the room.
+    #[serde(default)]
+    via: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -525,7 +533,7 @@ impl Backend {
             }
             "backend_join" => {
                 let a: JoinArgs = parse_args(cmd, args, false)?;
-                to_value(backend::backend_join(state, &a.room).await?)
+                to_value(backend::backend_join_via(state, &a.room, &a.via).await?)
             }
             "backend_leave" => {
                 let a: RoomIdArgs = parse_args(cmd, args, false)?;
@@ -658,6 +666,26 @@ impl Backend {
                 // The password is in `auth`: no serde detail that could quote it.
                 let a: DeleteDevicesArgs = private_args(cmd, args)?;
                 crate::devices::backend_delete_devices(state, &a.device_ids, a.auth).await
+            }
+            "backend_search_messages" => {
+                let a = parse_args(cmd, args, false)?;
+                Ok(crate::directory::search_messages(state, a).await?)
+            }
+            "backend_public_rooms" => {
+                let a = parse_args(cmd, args, false)?;
+                Ok(crate::directory::public_rooms(state, a).await?)
+            }
+            "backend_search_users" => {
+                let a = parse_args(cmd, args, false)?;
+                Ok(crate::directory::search_users(state, a).await?)
+            }
+            "backend_get_profile" => {
+                let a = parse_args(cmd, args, false)?;
+                Ok(crate::directory::get_profile(state, a).await?)
+            }
+            "backend_set_profile" => {
+                let a = parse_args(cmd, args, false)?;
+                to_value(crate::directory::set_profile(state, a).await?)
             }
             "backend_room_thread" => {
                 let a: RoomThreadArgs = parse_args(cmd, args, false)?;

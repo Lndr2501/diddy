@@ -455,6 +455,128 @@ export const backendReauthenticate = (
   user: string,
   credential: { password: string } | { token: string }
 ): Promise<BackendSession> => invoke('backend_reauthenticate', { homeserver, user, ...credential });
+
+/** One message found by the server's `/search` (sidecar only). */
+export type BackendSearchHit = {
+  rank: number | null;
+  roomId: string | null;
+  eventId: string | null;
+  /** The event an edit belongs to; the hit's own id otherwise. */
+  originalEventId: string | null;
+  edited: boolean;
+  sender: string | null;
+  eventType: string | null;
+  timestampMs: number | null;
+  msgtype: string | null;
+  body: string | null;
+  formattedBody: string | null;
+  event: Record<string, unknown>;
+};
+
+export type BackendSearchPage = {
+  results: BackendSearchHit[];
+  /** Pass it back as `nextBatch` for the next page; `null` on the last one. */
+  nextBatch: string | null;
+  count: number | null;
+  highlights: string[];
+};
+
+export type BackendSearchMessagesOptions = {
+  term: string;
+  /** Only these rooms; every joined room without it. */
+  roomIds?: string[];
+  senders?: string[];
+  order?: 'recent' | 'rank';
+  limit?: number;
+  nextBatch?: string | null;
+};
+
+/** Server-side message search. It cannot look inside end-to-end encrypted rooms. */
+export const backendSearchMessages = (
+  options: BackendSearchMessagesOptions
+): Promise<BackendSearchPage> =>
+  withNativeError(
+    invoke('backend_search_messages', {
+      term: options.term,
+      roomIds: options.roomIds,
+      senders: options.senders,
+      orderBy: options.order,
+      limit: options.limit,
+      nextBatch: options.nextBatch ?? undefined,
+    })
+  );
+
+/** One room of a server's public directory. */
+export type BackendPublicRoom = {
+  roomId: string;
+  name: string | null;
+  topic: string | null;
+  canonicalAlias: string | null;
+  avatarUrl: string | null;
+  numJoinedMembers: number;
+  worldReadable: boolean;
+  guestCanJoin: boolean;
+  joinRule: string;
+  roomType: string | null;
+};
+
+export type BackendPublicRoomsPage = {
+  chunk: BackendPublicRoom[];
+  nextBatch: string | null;
+  prevBatch: string | null;
+  totalRoomCountEstimate: number | null;
+};
+
+export type BackendPublicRoomsOptions = {
+  /** Ask this server's directory instead of the own one. */
+  server?: string;
+  filter?: string;
+  since?: string | null;
+  limit?: number;
+};
+
+export const backendPublicRooms = (
+  options: BackendPublicRoomsOptions = {}
+): Promise<BackendPublicRoomsPage> =>
+  withNativeError(
+    invoke('backend_public_rooms', {
+      server: options.server,
+      filter: options.filter,
+      since: options.since ?? undefined,
+      limit: options.limit,
+    })
+  );
+
+export type BackendDirectoryUser = {
+  userId: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+};
+
+export const backendSearchUsers = (
+  term: string,
+  limit?: number
+): Promise<{ results: BackendDirectoryUser[]; limited: boolean }> =>
+  withNativeError(invoke('backend_search_users', { term, limit }));
+
+export type BackendProfile = {
+  userId: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+};
+
+export const backendGetProfile = (userId: string): Promise<BackendProfile> =>
+  withNativeError(invoke('backend_get_profile', { userId }));
+
+/**
+ * Changes the own display name and/or avatar (an `mxc://` URI from a media upload). A field that
+ * is left out stays as it is; `null` removes it.
+ */
+export const backendSetProfile = (change: {
+  displayName?: string | null;
+  avatarUrl?: string | null;
+}): Promise<void> => withNativeError(invoke('backend_set_profile', change));
+
 /** Kicks a member from a room (sidecar only). A refusal rejects with `M_FORBIDDEN` in the text. */
 export const backendKick = (roomId: string, userId: string, reason?: string): Promise<void> =>
   withNativeError(invoke('backend_kick', { roomId, userId, reason }));

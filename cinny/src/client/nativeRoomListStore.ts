@@ -652,8 +652,12 @@ export class NativeRoomListStore {
     return this.refreshInFlight;
   }
 
-  async joinRoom(roomIdOrAlias: string): Promise<string> {
-    const roomId = await this.session.call<string>('backend_join', { room: roomIdOrAlias });
+  /** Joins a room; `via` names servers to ask first (e.g. the directory's server). */
+  async joinRoom(roomIdOrAlias: string, via: string[] = []): Promise<string> {
+    const roomId = await this.session.call<string>(
+      'backend_join',
+      via.length ? { room: roomIdOrAlias, via } : { room: roomIdOrAlias }
+    );
     delete this.invitesById[roomId];
     this.bumpActivity(roomId);
     this.publish();

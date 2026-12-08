@@ -550,6 +550,15 @@ test('create room (with parent space), create DM, toggle favourite, markAsRead, 
   await store.leaveRoom('!joined-alias:hs');
   assert.equal(store.getState().roomsById['!joined-alias:hs'], undefined);
 
+  // A directory join from another server names that server; a plain join sends no via.
+  await store.joinRoom('!remote:other.hs', ['other.hs']);
+  const joins = session.calls.filter((c) => c.cmd === 'backend_join').map((c) => c.args);
+  assert.deepEqual(JSON.parse(JSON.stringify(joins.at(-1))), {
+    room: '!remote:other.hs',
+    via: ['other.hs'],
+  });
+  assert.equal('via' in joins.at(-2), false);
+
   store.dispose();
 });
 
