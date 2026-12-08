@@ -322,3 +322,57 @@ test('a stage-1 backend gets no session argument', async () => {
   const answer = await session.call('backend_rooms', { x: 1 });
   assert.deepEqual(plain(answer.args), { x: 1 });
 });
+
+test('#296: token login, local logout, recovery calls and soft logout', async () => {
+  const sidecar = fakeSidecar({
+    backend_info: () => ({
+      kind: 'rust',
+      protocol: 2,
+      commands: [
+        ...STAGE1_COMMANDS,
+        'backend_info',
+        'backend_login_flows',
+        'backend_login_token',
+        'backend_encryption_state',
+        'backend_recover',
+        'backend_enable_recovery',
+        'backend_bootstrap_cross_signing',
+      ],
+      session: 0,
+      active: false,
+    }),
+    backend_login_token: () => ({
+      userId: '@a:hs',
+      deviceId: 'SSO',
+      homeserver: 'https://hs',
+      session: 3,
+    }),
+    backend_enable_recovery: () => ({ recoveryKey: 'EsT0 key' }),
+  });
+  const session = sessionWith(sidecar);
+  const support = await session.probe();
+  assert.equal(support.capabilities.sso, true);
+  assert.equal(support.capabilities.recovery, true);
+  const events = [];
+  session.subscribe((event) => events.push(event));
+  const identity = await session.loginWithToken('https://hs', 'tok', 'Diddy');
+  assert.equal(identity.deviceId, 'SSO');
+  await session.recover('EsT0 key');
+  assert.deepEqual(plain(sidecar.calls.find((c) => c.cmd === 'backend_recover').args), {
+    key: 'EsT0 key',
+    session: 3,
+  });
+  assert.equal(await session.enableRecovery(), 'EsT0 key');
+  // The server soft-logged the session out: signed out, reason says so.
+  sidecar.waits
+    .shift()
+    .resolve({ stopped: true, error: 'M_UNKNOWN_TOKEN: soft', softLogout: true });
+  await tick();
+  await tick();
+  assert.equal(session.getState(), 'signed_out');
+  assert.equal(events[events.length - 1].reason, 'soft_logout');
+  await session.logout(true);
+  assert.deepEqual(plain(sidecar.calls.filter((c) => c.cmd === 'backend_logout').pop().args), {
+    localOnly: true,
+  });
+});

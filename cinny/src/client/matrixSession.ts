@@ -56,6 +56,8 @@ export const JS_CAPABILITIES: Readonly<BackendCapabilities> = Object.freeze({
   messages: true,
   media: true,
   calls: true,
+  sso: true,
+  recovery: true,
 });
 
 /** Maps a matrix-js-sdk `SyncState` value to the contract's session state. */

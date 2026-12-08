@@ -360,6 +360,57 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   (JS-Adapter), Rust: `info_announces_the_contract_without_a_session` und
   `a_request_for_a_replaced_session_is_refused` in `rust-core/src/protocol.rs`.
 
+## Anmeldung, Geräte, Schlüsselbackup und Sitzungswechsel (#296)
+
+- **Login-Varianten:** Das Passwort bleibt wie in Stufe 1.
+  `backend_login_flows` löst eine Servereingabe über `.well-known` auf und
+  liefert die Login-Typen samt SSO-Anbietern. `backend_login_token` meldet mit
+  dem einmaligen `m.login.token` an, den ein SSO-Ablauf zurückgibt. Beide
+  nutzen denselben Ablauf wie der Passwort-Login (`run_login_with`): erst die
+  Anfrage ohne Store, dann der Store. OIDC (MSC3861) ist noch nicht
+  angebunden. Server mit OIDC-only bleiben vorerst beim JS-Client.
+- **Abgelaufene Tokens:** Der Login fordert ein Refresh-Token an, der Client
+  erneuert abgelaufene Access-Tokens (`handle_refresh_tokens`), und
+  `save_refreshed_tokens` schreibt das neue Paar in Keychain bzw.
+  `secrets.json`. Ein totes Token beendet die Sitzung wie bisher. Bei einem Soft
+  Logout trägt das Abschluss-Delta `softLogout: true`, und die UI bietet einen
+  neuen Login für dasselbe Konto an.
+- **Abmelden:** `backend_logout` mit `localOnly: true` fragt den Server nicht
+  und löscht nur den lokalen Store. Das ist für Offline-Fälle und für
+  „nur auf diesem Gerät entfernen“.
+- **Schlüssel:** `backend_encryption_state` liefert Cross-Signing, Backup
+  (lokal und auf dem Server), Recovery-Status und ob das Gerät verifiziert ist.
+  `backend_recover` entsperrt Secret Storage und das Backup mit
+  Wiederherstellungsschlüssel oder Passphrase. `backend_enable_recovery`
+  richtet beides ein und gibt den Schlüssel einmal zurück.
+  `backend_bootstrap_cross_signing` legt die Identität an, mit Passwort für die
+  UI-Auth. Fehlende Raumschlüssel holt der Client einzeln aus dem Backup
+  (`BackupDownloadStrategy::AfterDecryptionFailure`). Schlüssel, Passwort und
+  Token stehen nie in Fehlertexten (`redact_secret`, redigiertes
+  Argument-Parsing).
+- **Migration** (`cinny/src/client/nativeMigration.ts`): Das JS-Gerät wird nie
+  übernommen. Sein Krypto-Store liegt in IndexedDB, und ein Key-Pool darf nicht
+  von zwei SDK-Clients geschrieben werden. Gibt es für das Konto eine native
+  Sitzung, wird sie wiederhergestellt. Sonst meldet sich die native Sitzung als
+  **neues Gerät** an und holt den Verlauf über Recovery oder Verifikation
+  (`recoveryStep`). Die JS-Sitzung und ihre Daten bleiben bis dahin unberührt.
+  Das ist der Rückweg. `canRemoveJsData` erlaubt das Aufräumen erst, wenn der
+  Verlauf lesbar ist.
+- **Store je Konto:** Verzeichnis und Keychain-Eintrag sind wie in Stufe 1 über
+  Homeserver und kanonische Benutzer-ID geschlüsselt. Die Abnahme prüft, dass
+  Login, Restore und Logout eines Kontos den Store des anderen nicht berühren.
+- **Abnahme:** `rust-core/src/backend_acceptance.rs` hat eine **Phase 4**. In
+  Phase 3 richtet A Cross-Signing und Recovery ein und meldet sich ab. In
+  Phase 4 meldet sich A auf einem neuen Gerät an, ein falscher Schlüssel wird
+  ohne Echo abgelehnt, und der Schlüssel aus Phase 3 macht die Nachricht aus
+  Phase 1 lesbar. Der Workflow `Backend acceptance` führt jetzt auch die vier
+  Phasen des Sidecar-Kerns aus. Am 08.12.2026 lief das lokal auf macOS gegen
+  Synapse 1.166.0 und die echte Keychain grün durch.
+- **Offen:** OIDC, die Anbindung an die bestehende Login- und Recovery-UI
+  (`pages/auth/`, `BackupRestore.tsx`, `DeviceVerification.tsx`) hinter dem
+  Fähigkeitsschalter, die Geräteverifikation per Emoji-Vergleich über den
+  Sidecar, offene SQLite-Dateien unter Windows im echten Prozess.
+
 ## Element Call
 
 - `CallEmbed` (`cinny/src/app/plugins/call/`) nutzt den **Eltern**-MatrixClient

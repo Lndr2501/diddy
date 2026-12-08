@@ -33,6 +33,10 @@ export type BackendCapabilities = {
   messages: boolean;
   media: boolean;
   calls: boolean;
+  /** Single sign-on: login types of the server and `m.login.token` login. */
+  sso: boolean;
+  /** Key backup and secret-storage recovery for a new device. */
+  recovery: boolean;
 };
 
 /**
@@ -229,4 +233,6 @@ export const RUST_STAGE1_CAPABILITIES: Readonly<BackendCapabilities> = Object.fr
   messages: true,
   media: false,
   calls: false,
+  sso: false,
+  recovery: false,
 });

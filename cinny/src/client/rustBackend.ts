@@ -96,7 +96,51 @@ export const backendJoin = (room: string): Promise<string> => invoke('backend_jo
 export const backendLeave = (roomId: string): Promise<void> =>
   invoke('backend_leave', { roomId });
 
-export const backendLogout = (): Promise<void> => invoke('backend_logout');
+/** Logs out; `localOnly` removes the session from this computer without asking the server. */
+export const backendLogout = (localOnly = false): Promise<void> =>
+  invoke('backend_logout', localOnly ? { localOnly } : undefined);
+
+/** How a server can be logged into, after `.well-known` discovery (sidecar only). */
+export type BackendLoginFlows = {
+  homeserver: string;
+  flows: string[];
+  identityProviders: Array<{ id: string; name: string }>;
+};
+
+export const backendLoginFlows = (homeserver: string): Promise<BackendLoginFlows> =>
+  invoke('backend_login_flows', { homeserver });
+
+/** Logs in with the one-time `m.login.token` a single sign-on flow returns (sidecar only). */
+export const backendLoginToken = (
+  homeserver: string,
+  token: string,
+  deviceName: string
+): Promise<BackendSession> => invoke('backend_login_token', { homeserver, token, deviceName });
+
+/** Encryption state for the recovery and verification views (sidecar only). */
+export type BackendEncryptionState = {
+  crossSigning: boolean;
+  crossSigningComplete: boolean;
+  backup: 'unknown' | 'creating' | 'enabling' | 'resuming' | 'enabled' | 'downloading' | 'disabling';
+  /** Whether the server holds a key backup; `null` when the server could not be asked. */
+  backupOnServer: boolean | null;
+  recovery: 'unknown' | 'enabled' | 'disabled' | 'incomplete';
+  deviceVerified: boolean;
+};
+
+export const backendEncryptionState = (): Promise<BackendEncryptionState> =>
+  invoke('backend_encryption_state');
+
+/** Unlocks secret storage and the key backup with the recovery key or passphrase. */
+export const backendRecover = (key: string): Promise<void> => invoke('backend_recover', { key });
+
+/** Sets up secret storage and the key backup; resolves to the new recovery key. */
+export const backendEnableRecovery = (passphrase?: string): Promise<{ recoveryKey: string }> =>
+  invoke('backend_enable_recovery', passphrase ? { passphrase } : undefined);
+
+/** Creates the cross-signing identity if the account has none; the server may want the password. */
+export const backendBootstrapCrossSigning = (password?: string): Promise<void> =>
+  invoke('backend_bootstrap_cross_signing', password ? { password } : undefined);
 
 /**
  * Keeps one `backend_wait_sync` call in flight and hands every delta to the
