@@ -43,13 +43,31 @@ export const useMemberSortMenu = (): MemberSortItem[] =>
   );
 
 /**
- * One sort by `first`, ties broken by `then`: the same order as sorting by `then` and afterwards
- * (stable) by `first`, in a single pass over the list.
+ * Sorts `members` by `sortFn` and then (stably) by creator / power level, reading each
+ * non-creator's power level once instead of once per comparison.
  */
-export const thenSort =
-  (first: MemberSortFn, then: MemberSortFn): MemberSortFn =>
-  (a, b) =>
-    first(a, b) || then(a, b);
+export const sortMembersWithPower = (
+  members: RoomMember[],
+  creators: Set<string>,
+  getPowerLevel: (userId: string) => number,
+  sortFn: MemberSortFn
+): RoomMember[] => {
+  if (members.length <= 1) return members;
+  const ranks = new Map<string, number>();
+  members.forEach((member) => {
+    if (!ranks.has(member.userId)) {
+      ranks.set(
+        member.userId,
+        creators.has(member.userId) ? Number.POSITIVE_INFINITY : getPowerLevel(member.userId)
+      );
+    }
+  });
+  return members.sort(sortFn).sort((a, b) => {
+    const ra = ranks.get(a.userId) ?? 0;
+    const rb = ranks.get(b.userId) ?? 0;
+    return ra === rb ? 0 : rb - ra;
+  });
+};
 
 export const useMemberSort = (index: number, memberSort: MemberSortItem[]): MemberSortItem => {
   const item = memberSort[index] ?? memberSort[0];

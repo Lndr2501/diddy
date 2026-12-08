@@ -254,6 +254,17 @@ const createClientWindow = (label, profile) => {
   };
   win.on('resized', persistSoon);
   win.on('moved', persistSoon);
+  // With backgroundThrottling disabled, document.visibilityState stays "visible" when minimised
+  // or hidden; forward real window visibility so timers and looping videos pause.
+  const sendWindowVisible = () => {
+    if (win.isDestroyed()) return;
+    win.webContents.send('diddy:window-visible', win.isVisible() && !win.isMinimized());
+  };
+  win.on('minimize', sendWindowVisible);
+  win.on('restore', sendWindowVisible);
+  win.on('hide', sendWindowVisible);
+  win.on('show', sendWindowVisible);
+  win.webContents.on('did-finish-load', sendWindowVisible);
   win.on('close', () => {
     clearTimeout(persistTimer);
     persistState();

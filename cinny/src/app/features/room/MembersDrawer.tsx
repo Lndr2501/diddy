@@ -54,8 +54,7 @@ import { useRoomTypingMember } from '../../hooks/useRoomTypingMembers';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useMembershipFilter, useMembershipFilterMenu } from '../../hooks/useMemberFilter';
 import {
-  thenSort,
-  useMemberPowerSort,
+  sortMembersWithPower,
   useMemberSort,
   useMemberSortMenu,
 } from '../../hooks/useMemberSort';
@@ -450,17 +449,18 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
 
   const membershipFilter = useMembershipFilter(membershipFilterIndex, membershipFilterMenu);
   const memberSort = useMemberSort(sortFilterIndex, sortFilterMenu);
-  const memberPowerSort = useMemberPowerSort(creators, getPowerLevel);
 
   const typingMembers = useRoomTypingMember(room.roomId);
 
   const filteredMembers = useMemo(
     () =>
-      members
-        .filter(membershipFilter.filterFn)
-        // power first, then the chosen order (was two full sorts)
-        .sort(thenSort(memberPowerSort, memberSort.sortFn)),
-    [members, membershipFilter, memberSort, memberPowerSort]
+      sortMembersWithPower(
+        members.filter(membershipFilter.filterFn),
+        creators,
+        getPowerLevel,
+        memberSort.sortFn
+      ),
+    [members, membershipFilter, creators, getPowerLevel, memberSort]
   );
 
   const [result, search, resetSearch] = useAsyncSearch(

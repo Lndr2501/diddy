@@ -38,20 +38,33 @@ const keepPresence = (
   next: UserPresence | undefined
 ): UserPresence | undefined => (equalPresence(prev, next) ? prev : next);
 
+type PresenceSnapshot = {
+  user: User | null;
+  value: UserPresence | undefined;
+};
+
 export const useUserPresence = (userId: string | undefined): UserPresence | undefined => {
   const mx = useMatrixClient();
   const user = userId ? mx.getUser(userId) : null;
 
-  const [presence, setPresence] = useState(() => (user ? getUserPresence(user) : undefined));
+  const [snapshot, setSnapshot] = useState<PresenceSnapshot>(() => ({
+    user,
+    value: user ? getUserPresence(user) : undefined,
+  }));
 
   useEffect(() => {
     // the same component can be reused for another user (virtualized lists)
     // (no second render on mount when nothing changed since the first read)
-    setPresence((prev) => keepPresence(prev, user ? getUserPresence(user) : undefined));
-    const updatePresence: UserEventHandlerMap[UserEvent.Presence] = (event, u) => {
-      if (u.userId === user?.userId) {
-        setPresence((prev) => keepPresence(prev, getUserPresence(user)));
-      }
+    const sync = () => {
+      const next = user ? getUserPresence(user) : undefined;
+      setSnapshot((prev) => {
+        if (prev.user === user && equalPresence(prev.value, next)) return prev;
+        return { user, value: prev.user === user ? keepPresence(prev.value, next) : next };
+      });
+    };
+    sync();
+    const updatePresence: UserEventHandlerMap[UserEvent.Presence] = (_event, u) => {
+      if (u.userId === user?.userId) sync();
     };
     user?.on(UserEvent.Presence, updatePresence);
     user?.on(UserEvent.CurrentlyActive, updatePresence);
@@ -63,5 +76,6 @@ export const useUserPresence = (userId: string | undefined): UserPresence | unde
     };
   }, [user]);
 
-  return presence;
+  if (snapshot.user === user) return snapshot.value;
+  return user ? getUserPresence(user) : undefined;
 };

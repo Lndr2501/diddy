@@ -110,28 +110,107 @@ test('presence: same data is equal, a new lastActiveTs is not; shown presence ig
   assert.equal(shown.sameShownPresence({ state: 'idle' }, undefined), false);
 });
 
-test('member sort: one combined sort equals power sort after the chosen sort', () => {
-  const { thenSort } = load('hooks/useMemberSort.ts', { react: reactStub });
+test('presence: reuse switches to the new user on the first render before the effect runs', () => {
+  const users = new Map([
+    [
+      '@a:x',
+      {
+        userId: '@a:x',
+        presence: 'online',
+        presenceStatusMsg: 'hi',
+        currentlyActive: true,
+        getLastActiveTs: () => 10,
+        on() {},
+        removeListener() {},
+      },
+    ],
+    [
+      '@b:x',
+      {
+        userId: '@b:x',
+        presence: 'offline',
+        presenceStatusMsg: 'bye',
+        currentlyActive: false,
+        getLastActiveTs: () => 20,
+        on() {},
+        removeListener() {},
+      },
+    ],
+  ]);
+  let state;
+  let initialized = false;
+  const mod = load('hooks/useUserPresence.ts', {
+    react: {
+      useEffect() {},
+      useState(init) {
+        if (!initialized) {
+          state = init();
+          initialized = true;
+        }
+        return [
+          state,
+          (updater) => {
+            state = typeof updater === 'function' ? updater(state) : updater;
+          },
+        ];
+      },
+    },
+    'matrix-js-sdk': { UserEvent: {} },
+    './useMatrixClient': { useMatrixClient: () => ({ getUser: (id) => users.get(id) ?? null }) },
+  });
+  assert.equal(mod.useUserPresence('@a:x')?.presence, 'online');
+  // before useEffect fires on row reuse, render must already return the next user's state
+  assert.equal(mod.useUserPresence('@b:x')?.presence, 'offline');
+  assert.equal(mod.useUserPresence(undefined), undefined);
+});
+
+test('member sort: precomputed power sort matches all real MemberSort modes with name ties and reads power once', () => {
+  const { MemberSort, sortMembersWithPower, useMemberPowerSort } = load('hooks/useMemberSort.ts', {
+    react: reactStub,
+  });
   let seed = 7;
   const rand = (n) => {
     seed = (seed * 1103515245 + 12345) % 2147483648;
     return seed % n;
   };
-  for (let round = 0; round < 50; round += 1) {
-    const members = Array.from({ length: 40 }, (_, i) => ({
-      userId: `@u${i}:x`,
-      power: [0, 50, 100][rand(3)],
-      name: `n${rand(8)}`,
-    }));
-    const power = (a, b) => b.power - a.power;
-    // like MemberSort.Ascending: never 0, so ties keep a defined order
-    const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-    const two = [...members].sort(byName).sort(power);
-    const one = [...members].sort(thenSort(power, byName));
-    assert.deepEqual(
-      one.map((m) => m.userId),
-      two.map((m) => m.userId)
-    );
+  const modes = [
+    MemberSort.Ascending,
+    MemberSort.Descending,
+    MemberSort.NewestFirst,
+    MemberSort.Oldest,
+  ];
+  const names = ['Alice', 'alice', 'Bob', 'bob', 'carol', 'Carol'];
+  for (let round = 0; round < 25; round += 1) {
+    const members = Array.from({ length: 40 }, (_, i) => {
+      const ts = rand(10) * 1000;
+      return {
+        userId: `@u${i}:x`,
+        power: [0, 50, 100][rand(3)],
+        name: names[rand(names.length)],
+        events: { member: { getTs: () => ts } },
+      };
+    });
+    const creators = new Set(['@u0:x', '@u5:x']);
+    const powerById = new Map(members.map((m) => [m.userId, m.power]));
+    const powerSort = useMemberPowerSort(creators, (id) => powerById.get(id) ?? 0);
+    for (const mode of modes) {
+      let lookups = 0;
+      const expected = [...members].sort(mode).sort(powerSort);
+      const actual = sortMembersWithPower(
+        [...members],
+        creators,
+        (id) => {
+          lookups += 1;
+          return powerById.get(id) ?? 0;
+        },
+        mode
+      );
+      assert.deepEqual(
+        actual.map((m) => m.userId),
+        expected.map((m) => m.userId)
+      );
+      assert.equal(lookups, members.length - creators.size);
+    }
   }
 });
 
@@ -164,45 +243,95 @@ test('sameJson: deep equality that ignores undefined keys', () => {
   assert.equal(keepSame(undefined, next), next);
 });
 
-test('visibleInterval: fireOnVisible runs right when the window returns', () => {
-  const listeners = new Map();
-  let visibility = 'hidden';
-  let tick;
-  let cleared = false;
+test('visibleInterval: clears while hidden, restarts after fireOnVisible, and follows Electron window visibility', () => {
+  const docListeners = new Set();
+  const bridgeListeners = new Set();
+  let docVisibility = 'hidden';
+  let nativeVisible = true;
+  let nextId = 1;
+  const activeTimers = new Map();
+  const events = [];
   const document = {
     get visibilityState() {
-      return visibility;
+      return docVisibility;
     },
-    addEventListener: (type, fn) => listeners.set(type, fn),
-    removeEventListener: (type) => listeners.delete(type),
+    addEventListener: (_type, fn) => docListeners.add(fn),
+    removeEventListener: (_type, fn) => docListeners.delete(fn),
   };
   const window = {
-    setInterval: (fn) => {
-      tick = fn;
-      return 1;
+    __DIDDY_WINDOW_VISIBILITY__: {
+      isVisible: () => nativeVisible,
+      subscribe: (fn) => {
+        bridgeListeners.add(fn);
+        return () => bridgeListeners.delete(fn);
+      },
     },
-    clearInterval: () => {
-      cleared = true;
+    setInterval: (fn) => {
+      const id = nextId++;
+      activeTimers.set(id, fn);
+      events.push('start');
+      return id;
+    },
+    clearInterval: (id) => {
+      activeTimers.delete(id);
+      events.push('clear');
     },
   };
-  const { setVisibleInterval } = load('utils/visibleInterval.ts', {}, { window, document, Date });
-  let runs = 0;
-  const stop = setVisibleInterval(() => (runs += 1), 60_000, { fireOnVisible: true });
-  tick();
-  assert.equal(runs, 0, 'hidden: no run');
-  visibility = 'visible';
-  listeners.get('visibilitychange')();
-  assert.equal(runs, 1, 'visible again: runs although the interval is not overdue');
-  stop();
-  assert.equal(cleared, true);
-  assert.equal(listeners.size, 0);
+  const emitDoc = () => docListeners.forEach((fn) => fn());
+  const emitBridge = () => bridgeListeners.forEach((fn) => fn(nativeVisible));
 
-  // without the option the old behaviour stays: only an overdue run fires on return
-  visibility = 'hidden';
-  const stop2 = setVisibleInterval(() => (runs += 1), 60_000);
-  visibility = 'visible';
-  listeners.get('visibilitychange')();
+  const { setVisibleInterval, isPageVisible } = load(
+    'utils/visibleInterval.ts',
+    {},
+    { window, document, Date }
+  );
+  let runs = 0;
+  const stop = setVisibleInterval(
+    () => {
+      runs += 1;
+      events.push('run');
+    },
+    60_000,
+    { fireOnVisible: true }
+  );
+  assert.equal(activeTimers.size, 0, 'hidden on mount: no interval scheduled');
+  assert.equal(isPageVisible(), false);
+
+  docVisibility = 'visible';
+  emitDoc();
+  assert.equal(runs, 1, 'visible again: runs immediately');
+  assert.deepEqual(events, ['run', 'start'], 'interval restarts only after fireOnVisible runs');
+  assert.equal(activeTimers.size, 1);
+
+  // duplicate visible event does not double-fire
+  emitDoc();
   assert.equal(runs, 1);
+
+  // Electron minimised with backgroundThrottling: false keeps document.visibilityState === visible
+  nativeVisible = false;
+  emitBridge();
+  assert.equal(isPageVisible(), false);
+  assert.equal(activeTimers.size, 0, 'minimised native window clears the interval');
+
+  nativeVisible = true;
+  emitBridge();
+  assert.equal(isPageVisible(), true);
+  assert.equal(runs, 2, 'restored native window triggers fireOnVisible');
+  assert.equal(activeTimers.size, 1);
+
+  stop();
+  assert.equal(activeTimers.size, 0);
+  assert.equal(docListeners.size, 0);
+  assert.equal(bridgeListeners.size, 0);
+
+  // without fireOnVisible, returning before ms only restarts the timer
+  docVisibility = 'hidden';
+  const stop2 = setVisibleInterval(() => (runs += 1), 60_000);
+  assert.equal(activeTimers.size, 0);
+  docVisibility = 'visible';
+  emitDoc();
+  assert.equal(runs, 2);
+  assert.equal(activeTimers.size, 1);
   stop2();
 });
 
