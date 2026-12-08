@@ -2,7 +2,9 @@ name: Release
 # Pushing a version tag `vX.Y.Z` builds every package and publishes them as ONE GitHub release:
 #
 #   build.yml  (macOS, Tauri)     Diddy_X.Y.Z_aarch64.dmg
-#   linux.yml  (Electron)         Diddy_X.Y.Z_x86_64.AppImage (+ .zsync for AppImageUpdate), Diddy_X.Y.Z_amd64.deb, Diddy_X.Y.Z_x86_64.rpm
+#   linux.yml  (Electron)         x86_64 and arm64: Diddy_X.Y.Z_x86_64.AppImage, Diddy_X.Y.Z_arm64.AppImage
+#                                 (each with .zsync for AppImageUpdate), Diddy_X.Y.Z_amd64.deb, Diddy_X.Y.Z_arm64.deb,
+#                                 Diddy_X.Y.Z_x86_64.rpm, Diddy_X.Y.Z_aarch64.rpm
 #   windows.yml (Electron)        Diddy_X.Y.Z_x64-setup.exe
 #   ios.yml    (SwiftUI)          Diddy_X.Y.Z_iOS_unsigned.ipa (or Diddy_X.Y.Z_iOS.ipa when signed)
 #   android.yml (Compose)        Diddy_X.Y.Z_Android.apk (signed)
@@ -155,7 +157,7 @@ jobs:
         run: |
           ls -l dist
           missing=0
-          for f in "Diddy_${VERSION}_aarch64.dmg" "Diddy_${VERSION}_x86_64.AppImage" "Diddy_${VERSION}_x86_64.AppImage.zsync" "Diddy_${VERSION}_amd64.deb" "Diddy_${VERSION}_x86_64.rpm" "Diddy_${VERSION}_x64-setup.exe" "Diddy_${VERSION}_Android.apk"; do
+          for f in "Diddy_${VERSION}_aarch64.dmg" "Diddy_${VERSION}_x86_64.AppImage" "Diddy_${VERSION}_x86_64.AppImage.zsync" "Diddy_${VERSION}_arm64.AppImage" "Diddy_${VERSION}_arm64.AppImage.zsync" "Diddy_${VERSION}_amd64.deb" "Diddy_${VERSION}_arm64.deb" "Diddy_${VERSION}_x86_64.rpm" "Diddy_${VERSION}_aarch64.rpm" "Diddy_${VERSION}_x64-setup.exe" "Diddy_${VERSION}_Android.apk"; do
             if [ ! -s "dist/$f" ]; then echo "::error::dist/$f is missing"; missing=1; fi
           done
           if ! ls dist/*.ipa >/dev/null 2>&1; then
@@ -190,8 +192,11 @@ jobs:
           |---|---|---|
           | macOS (Apple Silicon) | \`Diddy_${version}_aarch64.dmg\` | Open the DMG and $mac |
           | Linux x86_64, most distributions (on Ubuntu 24.04+ prefer the .deb) | \`Diddy_${version}_x86_64.AppImage\` | \`chmod +x Diddy_*.AppImage && ./Diddy_*.AppImage\` (updates with AppImageUpdate) |
-          | Debian / Ubuntu | \`Diddy_${version}_amd64.deb\` | \`sudo apt install ./Diddy_*.deb\` |
-          | Fedora / openSUSE | \`Diddy_${version}_x86_64.rpm\` | \`sudo dnf install ./Diddy_*.rpm\` |
+          | Linux arm64 (Raspberry Pi 5, ARM laptops, Asahi) | \`Diddy_${version}_arm64.AppImage\` | \`chmod +x Diddy_*.AppImage && ./Diddy_*.AppImage\` (updates with AppImageUpdate) |
+          | Debian / Ubuntu (x86_64) | \`Diddy_${version}_amd64.deb\` | \`sudo apt install ./Diddy_*.deb\` |
+          | Debian / Ubuntu (arm64) | \`Diddy_${version}_arm64.deb\` | \`sudo apt install ./Diddy_*.deb\` |
+          | Fedora / openSUSE (x86_64) | \`Diddy_${version}_x86_64.rpm\` | \`sudo dnf install ./Diddy_*.rpm\` |
+          | Fedora / openSUSE (arm64) | \`Diddy_${version}_aarch64.rpm\` | \`sudo dnf install ./Diddy_*.rpm\` |
           | Windows 10 / 11 (x64) | \`Diddy_${version}_x64-setup.exe\` | Run the installer. It is not signed: if Windows SmartScreen warns, click "More info", then "Run anyway" |
           | iPhone / iPad | \`Diddy_${version}_iOS_unsigned.ipa\` | Sideload with AltStore, SideStore or Sideloadly (see ios/README.md) |
           | Android 8+ (arm64 / x86_64) | \`Diddy_${version}_Android.apk\` | Open the APK on your phone and allow installation from that source. Signed with Diddy's release key; future APKs update the same app |

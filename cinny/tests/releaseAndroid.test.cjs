@@ -73,8 +73,8 @@ test('the release version check rejects an Android version that differs from the
 test('publication requires the release APK even when a debug APK is available', { skip }, (t) => {
   const dir = fixture(t);
   const version = '1.11.1';
-  const packages = ['aarch64.dmg', 'x86_64.AppImage', 'x86_64.AppImage.zsync',
-    'amd64.deb', 'x86_64.rpm', 'x64-setup.exe', 'Android.apk'];
+  const packages = ['aarch64.dmg', 'x86_64.AppImage', 'x86_64.AppImage.zsync', 'arm64.AppImage', 'arm64.AppImage.zsync',
+    'amd64.deb', 'arm64.deb', 'x86_64.rpm', 'aarch64.rpm', 'x64-setup.exe', 'Android.apk'];
   packages.forEach((suffix) => write(dir, `dist/Diddy_${version}_${suffix}`, 'package'));
   const script = stepScript('Check the packages');
   assert.equal(run(script, dir, { VERSION: version }).status, 0);
