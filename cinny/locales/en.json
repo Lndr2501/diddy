@@ -3393,6 +3393,53 @@
       "keySaved": "I saved the key",
       "skip": "Skip for now",
       "unverified": "This device is unverified. Interactive device verification is not available in the Rust backend yet."
+    },
+    "retry": "Try again",
+    "search": {
+      "orderRecent": "Newest first",
+      "orderRank": "Best match",
+      "allRooms": "Search all rooms",
+      "scopeAll": "Searching all your rooms.",
+      "scopeIn": "Searching in {{name}}.",
+      "encryptedNote_one": "{{count}} encrypted room is not searched: the server cannot read its messages.",
+      "encryptedNote_other": "{{count}} encrypted rooms are not searched: the server cannot read their messages.",
+      "emptyTitle": "Search Messages",
+      "emptyText": "Find messages in your rooms by searching with related keywords.",
+      "noRooms": "There are no rooms to search here.",
+      "noResults": "No results found for \"{{term}}\"",
+      "resultsFor": "Results for \"{{term}}\"",
+      "more": "Load more",
+      "openRoom": "Open room",
+      "unknownRoom": "Unknown room",
+      "edited": "edited",
+      "failed": "The search failed: {{message}}"
+    },
+    "explore": {
+      "server": "Server",
+      "serverPlaceholder": "Your own server, or e.g. matrix.org",
+      "invalidServer": "Enter a server name like matrix.org.",
+      "filter": "Search",
+      "filterPlaceholder": "Search public rooms",
+      "search": "Search",
+      "join": "Join",
+      "open": "Open",
+      "inviteOnly": "Invite only",
+      "members_one": "{{count}} member",
+      "members_other": "{{count}} members",
+      "emptyTitle": "No public rooms",
+      "emptyText": "This server lists no public rooms for this search.",
+      "more": "Load more",
+      "failed": "Could not load the room directory: {{message}}"
+    },
+    "userSearch": {
+      "none": "No matching users. Enter the full user ID to find someone on another server.",
+      "failed": "The user search failed: {{message}}"
+    },
+    "profile": {
+      "saved": "Saved",
+      "nameEmpty": "Enter a name.",
+      "nameTooLong": "This name is too long.",
+      "loadFailed": "Could not load your profile: {{message}}"
     }
   }
 }

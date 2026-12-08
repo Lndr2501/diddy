@@ -28,6 +28,7 @@ import {
 import { Room } from 'matrix-js-sdk';
 import { isKeyHotkey } from 'is-hotkey';
 import FocusTrap from 'focus-trap-react';
+import { NativeUserSuggestions } from '../../features/native-directory/NativeUserSuggestions';
 import { useTranslation } from 'react-i18next';
 import { SheetHeader } from '../sheet';
 import * as sheetCss from '../sheet/Sheet.css';
@@ -72,6 +73,8 @@ export function NativeInviteUserPrompt({
   const inputRef = useRef<HTMLInputElement>(null);
   const [validUserId, setValidUserId] = useState<string>();
   const [successMessage, setSuccessMessage] = useState<string>();
+  const [term, setTerm] = useState('');
+  const own = useMemo(() => new Set([session.identity()?.userId ?? '']), [session]);
 
   const [inviteState, invite] = useAsyncCallback<void, unknown, [string]>(
     useCallback((userId: string) => inviteNativeMember(session, roomId, userId), [session, roomId])
@@ -81,7 +84,16 @@ export function NativeInviteUserPrompt({
   const handleChange: ChangeEventHandler<HTMLInputElement> = (evt) => {
     const value = evt.currentTarget.value.trim();
     setSuccessMessage(undefined);
+    setTerm(value);
     setValidUserId(isUserId(value) ? value : undefined);
+  };
+
+  const handlePick = (userId: string) => {
+    if (inputRef.current) inputRef.current.value = userId;
+    setTerm(userId);
+    setSuccessMessage(undefined);
+    setValidUserId(isUserId(userId) ? userId : undefined);
+    inputRef.current?.focus();
   };
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
@@ -92,6 +104,7 @@ export function NativeInviteUserPrompt({
       if (!alive()) return;
       if (inputRef.current) inputRef.current.value = '';
       setValidUserId(undefined);
+      setTerm('');
       setSuccessMessage(`Invited ${invitedId}`);
       onInvited?.();
     });
@@ -132,6 +145,9 @@ export function NativeInviteUserPrompt({
                     required
                   />
                 </Box>
+                {!inviting && !validUserId && (
+                  <NativeUserSuggestions term={term} exclude={own} onPick={handlePick} />
+                )}
                 {successMessage && (
                   <Text size="T200" style={{ color: color.Success.Main }} className={BreakWord}>
                     {successMessage}

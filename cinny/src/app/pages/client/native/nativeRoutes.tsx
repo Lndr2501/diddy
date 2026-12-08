@@ -26,6 +26,8 @@ import { DirectCreate } from '../direct';
 import { RouteSpaceProvider } from '../space';
 import { Invites } from '../inbox';
 import { Create } from '../create';
+import { NativeSearchPage } from '../../../features/native-directory/NativeSearchPage';
+import { NativeExplore } from '../../../features/native-directory/NativeExplore';
 
 /**
  * The routes of the native shell (opt-in Rust backend). Every area starts as `NativeUnavailable`;
@@ -37,8 +39,7 @@ function AreaHome() {
   return <WelcomePage />;
 }
 function AreaHomeSearch() {
-  const { t } = useTranslation();
-  return <NativeUnavailable area={t('nav.home.messageSearch')} />;
+  return <NativeSearchPage />;
 }
 function AreaDirect() {
   return <WelcomePage />;
@@ -59,16 +60,14 @@ function AreaSpaceLobby() {
   );
 }
 function AreaSpaceSearch() {
-  const { t } = useTranslation();
   return (
     <RouteSpaceProvider>
-      <NativeUnavailable area={t('nav.space.search')} />
+      <NativeSearchPage />
     </RouteSpaceProvider>
   );
 }
 function AreaExplore() {
-  const { t } = useTranslation();
-  return <NativeUnavailable area={t('nativeBackend.area.explore')} />;
+  return <NativeExplore />;
 }
 function AreaInbox() {
   return <Invites />;

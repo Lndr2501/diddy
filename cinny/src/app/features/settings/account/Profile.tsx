@@ -27,8 +27,7 @@ import FocusTrap from 'focus-trap-react';
 import { InsetGroup, InsetRow, InsetSection } from '../inset-list';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useNativeSession } from '../../../hooks/useMatrixSession';
-import { NATIVE_UNSUPPORTED_NOTES } from '../../../../client/nativeAccountData';
-import type { NativeSession } from '../../../../client/nativeSession';
+import { NativeProfileEditor } from './NativeProfileEditor';
 import { UserProfile, useUserProfile } from '../../../hooks/useUserProfile';
 import { getMxIdLocalPart, mxcUrlToHttp } from '../../../utils/matrix';
 import { UserAvatar } from '../../../components/user-avatar';
@@ -299,44 +298,6 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
   );
 }
 
-function NativeProfile({ session }: { session: NativeSession }) {
-  const { t } = useTranslation();
-  const userId = session.identity()?.userId ?? '';
-  const defaultDisplayName = getMxIdLocalPart(userId) ?? userId;
-
-  return (
-    <InsetSection title={t('settings.profile.profile')}>
-      <InsetGroup>
-        <InsetRow
-          before={
-            <Avatar size="500" radii="Pill">
-              <UserAvatar
-                surface="account"
-                userId={userId}
-                renderFallback={() => <Text size="H4">{nameInitials(defaultDisplayName)}</Text>}
-              />
-            </Avatar>
-          }
-          title={t('settings.profile.profilePicture')}
-          description={defaultDisplayName}
-        >
-          <Text size="T200" priority="300">
-            {NATIVE_UNSUPPORTED_NOTES.profileEdit}
-          </Text>
-        </InsetRow>
-        <InsetRow
-          title={t('settings.profile.displayName')}
-          description={defaultDisplayName}
-        >
-          <Text size="T200" priority="300">
-            {NATIVE_UNSUPPORTED_NOTES.profileEdit}
-          </Text>
-        </InsetRow>
-      </InsetGroup>
-    </InsetSection>
-  );
-}
-
 function JsProfile() {
   const { t } = useTranslation();
   const mx = useMatrixClient();
@@ -355,6 +316,6 @@ function JsProfile() {
 
 export function Profile() {
   const nativeSession = useNativeSession();
-  if (nativeSession) return <NativeProfile session={nativeSession} />;
+  if (nativeSession) return <NativeProfileEditor session={nativeSession} />;
   return <JsProfile />;
 }

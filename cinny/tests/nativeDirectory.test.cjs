@@ -215,3 +215,16 @@ test('a failing call comes back as a native error', async () => {
   const session = fake({ backend_get_profile: () => { throw 'M_NOT_FOUND: no profile'; } });
   await assert.rejects(dir.getNativeProfile(session, '@x:hs'), (error) => error instanceof Error && /no profile/.test(error.message));
 });
+
+test('the rooms of a space include those of its subspaces, once, and no spaces', () => {
+  const roomsById = {
+    '!s:hs': { isSpace: true }, '!sub:hs': { isSpace: true },
+    '!a:hs': { isSpace: false }, '!b:hs': {}, '!c:hs': { isSpace: false },
+  };
+  const children = {
+    '!s:hs': [{ roomId: '!a:hs' }, { roomId: '!sub:hs' }, { roomId: '!left:hs' }],
+    '!sub:hs': [{ roomId: '!b:hs' }, { roomId: '!a:hs' }, { roomId: '!s:hs' }],
+  };
+  assert.deepEqual(dir.spaceDescendantRoomIds('!s:hs', children, roomsById), ['!a:hs', '!b:hs']);
+  assert.deepEqual(dir.spaceDescendantRoomIds('!none:hs', children, roomsById), []);
+});

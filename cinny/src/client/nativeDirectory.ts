@@ -294,3 +294,27 @@ export const uploadNativeProfileAvatar = async (
 
 export const removeNativeProfileAvatar = (session: DirectorySession): Promise<void> =>
   run<void>(session, 'backend_set_profile', { avatarUrl: null });
+
+// --- Search scope ----------------------------------------------------------------------------
+
+/** The joined rooms below a space, spaces inside it included; the spaces themselves are left out. */
+export const spaceDescendantRoomIds = (
+  spaceId: string,
+  childrenBySpace: Readonly<Record<string, ReadonlyArray<{ roomId: string }>>>,
+  roomsById: Readonly<Record<string, Pick<BackendRoom, 'isSpace'>>>
+): string[] => {
+  const rooms: string[] = [];
+  const visited = new Set<string>([spaceId]);
+  const queue = [spaceId];
+  while (queue.length > 0) {
+    const current = queue.shift() as string;
+    (childrenBySpace[current] ?? []).forEach((child) => {
+      const room = roomsById[child.roomId];
+      if (!room || visited.has(child.roomId)) return;
+      visited.add(child.roomId);
+      if (room.isSpace) queue.push(child.roomId);
+      else rooms.push(child.roomId);
+    });
+  }
+  return rooms;
+};

@@ -1,5 +1,5 @@
 import { Box, Button, color, config, Icon, Icons, Input, Spinner, Switch, Text } from 'folds';
-import React, { FormEventHandler, useCallback, useState } from 'react';
+import React, { FormEventHandler, useCallback, useMemo, useRef, useState } from 'react';
 import { ICreateRoomStateEvent, MatrixError, Preset, Visibility } from 'matrix-js-sdk';
 import { useNavigate } from 'react-router-dom';
 import { SettingTile } from '../../components/setting-tile';
@@ -15,6 +15,7 @@ import { createRoomEncryptionState } from '../../components/create-room';
 import { useAlive } from '../../hooks/useAlive';
 import { getDirectRoomPath } from '../../pages/pathUtils';
 import { useTranslation } from 'react-i18next';
+import { NativeUserSuggestions } from '../native-directory/NativeUserSuggestions';
 
 type CreateChatProps = {
   defaultUserId?: string;
@@ -29,6 +30,12 @@ export function CreateChat({ defaultUserId }: CreateChatProps) {
 
   const [encryption, setEncryption] = useState(true);
   const [invalidUserId, setInvalidUserId] = useState(false);
+  const [typedUser, setTypedUser] = useState(defaultUserId ?? '');
+  const userInputRef = useRef<HTMLInputElement>(null);
+  const ownUser = useMemo(
+    () => new Set([nativeSession?.identity()?.userId ?? '']),
+    [nativeSession]
+  );
 
   const [createState, create] = useAsyncCallback<string, Error | MatrixError, [string, boolean]>(
     useCallback(
@@ -78,6 +85,7 @@ export function CreateChat({ defaultUserId }: CreateChatProps) {
     create(userId, encryption).then((roomId) => {
       if (alive()) {
         userIdInput.value = '';
+        setTypedUser('');
         navigate(getDirectRoomPath(roomId));
       }
     });
@@ -88,7 +96,9 @@ export function CreateChat({ defaultUserId }: CreateChatProps) {
       <Box direction="Column" gap="100">
         <Text size="L400">{t('createChat.main.userId')}</Text>
         <Input
+          ref={userInputRef}
           defaultValue={defaultUserId}
+          onChange={(evt) => setTypedUser(evt.currentTarget.value)}
           placeholder={t('createChat.main.usernameServer')}
           name="userIdInput"
           variant="SurfaceVariant"
@@ -99,6 +109,18 @@ export function CreateChat({ defaultUserId }: CreateChatProps) {
           autoComplete="off"
           disabled={disabled}
         />
+        {nativeSession && !disabled && (
+          <NativeUserSuggestions
+            term={typedUser}
+            exclude={ownUser}
+            onPick={(userId) => {
+              if (userInputRef.current) userInputRef.current.value = userId;
+              setTypedUser(userId);
+              setInvalidUserId(false);
+              userInputRef.current?.focus();
+            }}
+          />
+        )}
         {invalidUserId && (
           <Box style={{ color: color.Critical.Main }} alignItems="Center" gap="100">
             <Icon src={Icons.Warning} filled size="50" />

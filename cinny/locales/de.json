@@ -3393,6 +3393,53 @@
       "keySaved": "Ich habe den Schlüssel gespeichert",
       "skip": "Jetzt überspringen",
       "unverified": "Dieses Gerät ist unverifiziert. Interaktive Geräteverifizierung ist im Rust-Backend noch nicht verfügbar."
+    },
+    "retry": "Erneut versuchen",
+    "search": {
+      "orderRecent": "Neueste zuerst",
+      "orderRank": "Beste Treffer",
+      "allRooms": "In allen Räumen suchen",
+      "scopeAll": "Es wird in allen deinen Räumen gesucht.",
+      "scopeIn": "Es wird in {{name}} gesucht.",
+      "encryptedNote_one": "{{count}} verschlüsselter Raum wird nicht durchsucht: Der Server kann seine Nachrichten nicht lesen.",
+      "encryptedNote_other": "{{count}} verschlüsselte Räume werden nicht durchsucht: Der Server kann ihre Nachrichten nicht lesen.",
+      "emptyTitle": "Nachrichten durchsuchen",
+      "emptyText": "Finde Nachrichten in deinen Räumen mit passenden Stichwörtern.",
+      "noRooms": "Hier gibt es keine Räume zum Durchsuchen.",
+      "noResults": "Keine Ergebnisse für \"{{term}}\"",
+      "resultsFor": "Ergebnisse für \"{{term}}\"",
+      "more": "Mehr laden",
+      "openRoom": "Raum öffnen",
+      "unknownRoom": "Unbekannter Raum",
+      "edited": "bearbeitet",
+      "failed": "Die Suche ist fehlgeschlagen: {{message}}"
+    },
+    "explore": {
+      "server": "Server",
+      "serverPlaceholder": "Dein eigener Server oder z. B. matrix.org",
+      "invalidServer": "Gib einen Servernamen wie matrix.org ein.",
+      "filter": "Suche",
+      "filterPlaceholder": "Öffentliche Räume suchen",
+      "search": "Suchen",
+      "join": "Beitreten",
+      "open": "Öffnen",
+      "inviteOnly": "Nur mit Einladung",
+      "members_one": "{{count}} Mitglied",
+      "members_other": "{{count}} Mitglieder",
+      "emptyTitle": "Keine öffentlichen Räume",
+      "emptyText": "Dieser Server listet für diese Suche keine öffentlichen Räume.",
+      "more": "Mehr laden",
+      "failed": "Das Raumverzeichnis konnte nicht geladen werden: {{message}}"
+    },
+    "userSearch": {
+      "none": "Keine passenden Nutzer. Gib die vollständige Nutzer-ID ein, um jemanden auf einem anderen Server zu finden.",
+      "failed": "Die Nutzersuche ist fehlgeschlagen: {{message}}"
+    },
+    "profile": {
+      "saved": "Gespeichert",
+      "nameEmpty": "Gib einen Namen ein.",
+      "nameTooLong": "Dieser Name ist zu lang.",
+      "loadFailed": "Dein Profil konnte nicht geladen werden: {{message}}"
     }
   }
 }
