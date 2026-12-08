@@ -411,6 +411,45 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   Fähigkeitsschalter, die Geräteverifikation per Emoji-Vergleich über den
   Sidecar, offene SQLite-Dateien unter Windows im echten Prozess.
 
+## Räume, Live-Sync und Verlauf (#297)
+
+- **Verlauf:** `backend_room_history { roomId, from?, limit? }` liefert eine
+  Seite (älteste zuerst) und `prevBatch`, das Token für die Seite davor (`null`
+  am Raumanfang). Dasselbe Token liefert dieselbe Seite, eine Wiederholung
+  erzeugt also keine Duplikate. `backend_room_messages` bleibt für Stufe 1
+  bestehen.
+- **Datenvertrag der Nachricht:** Neu sind `formattedBody`, `relation`
+  (`relType`, `eventId`, `key`, `inReplyTo` für Edit, Reaktion, Thread und
+  Antwort), `redacted`, `stateKey` und `txnId` (eigene Transaktions-ID, der
+  Schlüssel des Local Echo). Alles sind schlichte Strings, kein SDK-Typ gelangt
+  in den Vertrag.
+- **Raumliste:** `backend_rooms` liefert zusätzlich Anzeigename, Avatar,
+  Alias, Direkt-/Space-Flag, Mitgliederzahl und die Ungelesen-Zähler des
+  Servers. `backend_invites` liefert Einladungen mit dem Einladenden.
+- **Live:** Das Sync-Delta nennt `invitedRoomIds` und `leftRoomIds`. Kommen
+  Raumschlüssel an (verspätet, aus dem Backup oder von einem anderen Gerät),
+  schickt der Sidecar `{ roomKeys: [...] }`. Der Adapter macht daraus das
+  Ereignis `room_keys`, und die Timeline liest unentschlüsselbare Nachrichten
+  neu.
+- **Senden:** `backend_send_message` nimmt `txnId`. Ein Retry mit derselben ID
+  ist für den Server dieselbe Sendung und erzeugt keine doppelte Nachricht.
+- **Timeline** (`cinny/src/client/nativeRoomTimeline.ts`, auf luis' Store
+  `nativeTimelineStore.ts`): Der Cursor gilt pro Raum. Dieselbe Seite wird
+  nicht doppelt angefragt. Antworten des vorigen Raums landen nie im neuen
+  (Epoche). Sync-Refreshs lesen nur die neueste Seite und beenden die
+  Pagination nicht. Local Echo, Fehler und Retry laufen über die
+  Transaktions-ID.
+- **Abnahme Phase 5** (zwei Sitzungen gleichzeitig): A legt einen
+  verschlüsselten Raum an und lädt B ein. B sieht die Einladung und tritt bei.
+  A sendet 25 Nachrichten, ein Retry behält die Event-ID. B blättert in Seiten
+  zu 10 zurück und sieht alle 25 genau einmal, entschlüsselt und in
+  Reihenfolge. Edit, Reaktion und Redaction kommen als Relation bzw.
+  `redacted` an. Lokal auf macOS gegen Synapse 1.166.0 grün.
+- **Offen:** das Einhängen in `RoomTimeline.tsx` und die Raumlisten unter
+  `pages/client/` hinter dem Fähigkeitsschalter, eine Messung mit großem Konto
+  (Startzeit, gleichzeitige Requests, Speicher) und das Nachladen älterer
+  UTD-Seiten nach `room_keys` (bisher nur die neueste Seite).
+
 ## Element Call
 
 - `CallEmbed` (`cinny/src/app/plugins/call/`) nutzt den **Eltern**-MatrixClient

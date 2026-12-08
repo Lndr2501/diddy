@@ -61,6 +61,7 @@ export const CAPABILITY_COMMANDS: Readonly<
   media: ['backend_media_download', 'backend_media_upload'],
   calls: ['backend_send_to_device', 'backend_openid_token', 'backend_room_state'],
   sso: ['backend_login_flows', 'backend_login_token'],
+  history: ['backend_room_history', 'backend_invites'],
   recovery: [
     'backend_encryption_state',
     'backend_recover',
@@ -95,6 +96,7 @@ export const capabilitiesOf = (commands: ReadonlySet<string>): BackendCapabiliti
     calls: has(CAPABILITY_COMMANDS.calls),
     sso: has(CAPABILITY_COMMANDS.sso),
     recovery: has(CAPABILITY_COMMANDS.recovery),
+    history: has(CAPABILITY_COMMANDS.history),
   };
 };
 
@@ -424,10 +426,17 @@ export class NativeSession implements DesktopMatrixSession {
     }
     // Syncing again: a later loss of the sidecar may be restored once more.
     this.reconnected = false;
+    if (delta.roomKeys) {
+      // Not a sync response: the backend saw new room keys (late keys, backup, other device).
+      this.emit({ type: 'room_keys', roomIds: delta.roomKeys });
+      return;
+    }
     this.emit({
       type: 'sync',
       nextBatch: delta.nextBatch,
       roomIds: (delta.rooms ?? []).map((room) => room.roomId),
+      ...(delta.invitedRoomIds?.length ? { invitedRoomIds: delta.invitedRoomIds } : {}),
+      ...(delta.leftRoomIds?.length ? { leftRoomIds: delta.leftRoomIds } : {}),
     });
   }
 

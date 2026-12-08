@@ -33,6 +33,32 @@ export type BackendRoom = {
   name: string | null;
   topic: string | null;
   encrypted: boolean;
+  // Room list fields of the sidecar (#297); absent on the Tauri shell.
+  displayName?: string | null;
+  avatarUrl?: string | null;
+  canonicalAlias?: string | null;
+  isDirect?: boolean;
+  isSpace?: boolean;
+  joinedMembers?: number;
+  notifications?: number;
+  highlights?: number;
+};
+
+/** A pending invite (sidecar only, #297). */
+export type BackendInvite = {
+  roomId: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  isDirect: boolean;
+  inviter: string | null;
+};
+
+/** `m.relates_to` of a message: edit, reaction (with `key`), thread or reply. */
+export type BackendRelation = {
+  relType: string | null;
+  eventId: string | null;
+  key: string | null;
+  inReplyTo: string | null;
 };
 
 export type BackendMessage = {
@@ -43,15 +69,26 @@ export type BackendMessage = {
   body: string | null;
   timestampMs: number | null;
   utd: boolean;
+  // Since #297 (sidecar): rich text, relation, redaction, state key and our transaction id.
+  formattedBody?: string;
+  relation?: BackendRelation;
+  redacted?: boolean;
+  stateKey?: string;
+  txnId?: string;
+};
+
+/** One history page: oldest first, and the token for the page before it (`null` at the start). */
+export type BackendHistoryPage = {
+  messages: BackendMessage[];
+  prevBatch: string | null;
 };
 
 export const backendLogin = (
   homeserver: string,
   user: string,
   password: string,
-  deviceName: string,
-): Promise<BackendSession> =>
-  invoke('backend_login', { homeserver, user, password, deviceName });
+  deviceName: string
+): Promise<BackendSession> => invoke('backend_login', { homeserver, user, password, deviceName });
 
 /**
  * Restores the session saved by an earlier `backendLogin` (app start).
@@ -86,15 +123,26 @@ export const backendRooms = (): Promise<BackendRoom[]> => invoke('backend_rooms'
 export const backendRoomMessages = (roomId: string, limit?: number): Promise<BackendMessage[]> =>
   invoke('backend_room_messages', { roomId, limit });
 
-/** Sends a plain-text message; resolves to the event id. */
-export const backendSendMessage = (roomId: string, body: string): Promise<string> =>
-  invoke('backend_send_message', { roomId, body });
+/**
+ * Sends a plain-text message; resolves to the event id. With `txnId` a retry is the same send
+ * for the server and never posts twice (sidecar; Tauri ignores it).
+ */
+export const backendSendMessage = (roomId: string, body: string, txnId?: string): Promise<string> =>
+  invoke('backend_send_message', txnId ? { roomId, body, txnId } : { roomId, body });
+
+/** One page of history before `from` (the newest page without it), sidecar only. */
+export const backendRoomHistory = (
+  roomId: string,
+  from?: string | null,
+  limit?: number
+): Promise<BackendHistoryPage> => invoke('backend_room_history', { roomId, from, limit });
+
+export const backendInvites = (): Promise<BackendInvite[]> => invoke('backend_invites');
 
 /** Joins by room id or alias; resolves to the canonical room id. */
 export const backendJoin = (room: string): Promise<string> => invoke('backend_join', { room });
 
-export const backendLeave = (roomId: string): Promise<void> =>
-  invoke('backend_leave', { roomId });
+export const backendLeave = (roomId: string): Promise<void> => invoke('backend_leave', { roomId });
 
 /** Logs out; `localOnly` removes the session from this computer without asking the server. */
 export const backendLogout = (localOnly = false): Promise<void> =>
@@ -121,7 +169,14 @@ export const backendLoginToken = (
 export type BackendEncryptionState = {
   crossSigning: boolean;
   crossSigningComplete: boolean;
-  backup: 'unknown' | 'creating' | 'enabling' | 'resuming' | 'enabled' | 'downloading' | 'disabling';
+  backup:
+    | 'unknown'
+    | 'creating'
+    | 'enabling'
+    | 'resuming'
+    | 'enabled'
+    | 'downloading'
+    | 'disabling';
   /** Whether the server holds a key backup; `null` when the server could not be asked. */
   backupOnServer: boolean | null;
   recovery: 'unknown' | 'enabled' | 'disabled' | 'incomplete';

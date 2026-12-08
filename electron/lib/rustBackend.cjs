@@ -26,6 +26,8 @@ const BACKEND_COMMANDS = Object.freeze([
   'backend_recover',
   'backend_enable_recovery',
   'backend_bootstrap_cross_signing',
+  'backend_room_history',
+  'backend_invites',
   'backend_login',
   'backend_restore',
   'backend_whoami',

@@ -186,7 +186,8 @@ pub fn session_state(state: &BackendState) -> Result<(u64, bool), String> {
     Ok((inner.generation, inner.client.is_some()))
 }
 
-/// Joined-room summary for the frontend room list.
+/// Joined-room summary for the frontend room list. The fields after
+/// `encrypted` came with the native room list (#297).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomSummary {
@@ -194,6 +195,46 @@ pub struct RoomSummary {
     name: Option<String>,
     topic: Option<String>,
     encrypted: bool,
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+    canonical_alias: Option<String>,
+    is_direct: bool,
+    is_space: bool,
+    joined_members: u64,
+    notifications: u64,
+    highlights: u64,
+}
+
+/// A pending invite for the room list.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteSummary {
+    room_id: String,
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+    is_direct: bool,
+    inviter: Option<String>,
+}
+
+/// What a message points at (`m.relates_to`): an edit (`m.replace`), a
+/// reaction (`m.annotation`, with `key`), a thread (`m.thread`) or a reply
+/// (`inReplyTo`). Kept as plain strings so no SDK type leaks into the contract.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationSummary {
+    rel_type: Option<String>,
+    event_id: Option<String>,
+    key: Option<String>,
+    in_reply_to: Option<String>,
+}
+
+/// One page of history: messages oldest first, and the token for the page
+/// before them (`None` at the start of the room).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    messages: Vec<MessageSummary>,
+    prev_batch: Option<String>,
 }
 
 /// One timeline event, reduced to what the UI can display directly.
@@ -207,6 +248,17 @@ pub struct MessageSummary {
     body: Option<String>,
     timestamp_ms: Option<u64>,
     utd: bool,
+    // Since #297: rich text, relations, redaction, state key and the sender's transaction id
+    // (`unsigned.transaction_id`, only on our own events: the local echo's key).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    formatted_body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relation: Option<RelationSummary>,
+    redacted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    txn_id: Option<String>,
 }
 
 /// The persisted session metadata. The access token, the refresh token and
@@ -688,8 +740,9 @@ fn start_sync(client: Client, feed: Arc<SyncFeed>) -> tokio::task::JoinHandle<()
 fn start_session_tasks(client: Client, feed: Arc<SyncFeed>, dir: PathBuf) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         tokio::select! {
-            _ = sync_loop(client.clone(), feed) => {}
-            _ = save_refreshed_tokens(client, dir) => {}
+            _ = sync_loop(client.clone(), feed.clone()) => {}
+            _ = save_refreshed_tokens(client.clone(), dir) => {}
+            _ = watch_room_keys(client, feed) => {}
         }
     })
 }
@@ -722,6 +775,40 @@ async fn save_refreshed_tokens(client: Client, dir: PathBuf) {
             }
         }
     }
+}
+
+/// Tells the page which rooms got new room keys (`{ "roomKeys": [roomId…] }`):
+/// messages there that were undecryptable (`utd`) may be readable now — a key
+/// that arrived late, from another device or from the backup — so the page
+/// reloads them. Never ends on its own while the client lives.
+async fn watch_room_keys(client: Client, feed: Arc<SyncFeed>) {
+    use futures_util::StreamExt;
+    // The OlmMachine exists once the session is restored; until then there is no stream.
+    let stream = loop {
+        if let Some(stream) = client.encryption().room_keys_received_stream().await {
+            break stream;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    let mut stream = std::pin::pin!(stream);
+    while let Some(batch) = stream.next().await {
+        let Ok(keys) = batch else { continue };
+        if let Some(delta) = room_keys_delta(keys.iter().map(|key| key.room_id.as_str())) {
+            feed.push(delta);
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+/// The `roomKeys` delta for a batch of received keys: each room once, in order.
+fn room_keys_delta<'a>(room_ids: impl Iterator<Item = &'a str>) -> Option<serde_json::Value> {
+    let mut rooms: Vec<&str> = Vec::new();
+    for room_id in room_ids {
+        if !rooms.contains(&room_id) {
+            rooms.push(room_id);
+        }
+    }
+    (!rooms.is_empty()).then(|| serde_json::json!({ "roomKeys": rooms }))
 }
 
 /// True when the server ended the session with a soft logout: the device and
@@ -766,6 +853,8 @@ async fn sync_loop(client: Client, feed: Arc<SyncFeed>) {
                         "nextBatch": response.next_batch,
                         "invites": response.rooms.invited.len(),
                         "rooms": rooms,
+                        "invitedRoomIds": response.rooms.invited.keys().map(|id| id.as_str()).collect::<Vec<_>>(),
+                        "leftRoomIds": response.rooms.left.keys().map(|id| id.as_str()).collect::<Vec<_>>(),
                     }));
                 }
                 Err(error) => {
@@ -903,23 +992,60 @@ fn summarize_fields(
         body: text("body"),
         timestamp_ms,
         utd,
+        formatted_body: text("formatted_body"),
+        relation: content.and_then(relation_of),
+        redacted: false,
+        state_key: None,
+        txn_id: None,
     }
+}
+
+/// Reads `m.relates_to` of a content. `None` when the event relates to nothing.
+fn relation_of(content: &serde_json::Value) -> Option<RelationSummary> {
+    let relates = content.get("m.relates_to")?;
+    let text = |value: Option<&serde_json::Value>| value.and_then(|v| v.as_str()).map(str::to_owned);
+    let relation = RelationSummary {
+        rel_type: text(relates.get("rel_type")),
+        event_id: text(relates.get("event_id")),
+        key: text(relates.get("key")),
+        in_reply_to: text(relates.get("m.in_reply_to").and_then(|r| r.get("event_id"))),
+    };
+    (relation != RelationSummary::default()).then_some(relation)
+}
+
+/// [`summarize_fields`] plus what only the whole event knows: the state key,
+/// whether it was redacted and our own transaction id.
+fn summarize_value(event: &serde_json::Value, timestamp_ms: Option<u64>, utd: bool) -> MessageSummary {
+    fn text(value: Option<&serde_json::Value>) -> &str {
+        value.and_then(|v| v.as_str()).unwrap_or_default()
+    }
+    let mut summary = summarize_fields(
+        text(event.get("event_id")),
+        text(event.get("sender")),
+        text(event.get("type")),
+        event.get("content"),
+        timestamp_ms,
+        utd,
+    );
+    let unsigned = event.get("unsigned");
+    summary.redacted = unsigned.and_then(|u| u.get("redacted_because")).is_some();
+    summary.state_key = event.get("state_key").and_then(|v| v.as_str()).map(str::to_owned);
+    summary.txn_id = unsigned
+        .and_then(|u| u.get("transaction_id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    summary
 }
 
 /// Reduces one timeline event to display fields. Works off the raw JSON so it
 /// survives event types the facade does not model yet.
 fn summarize_event(event: &TimelineEvent) -> MessageSummary {
-    let raw = event.kind.raw();
-    let field = |name: &str| raw.get_field::<serde_json::Value>(name).ok().flatten();
-    let text_field = |name: &str| raw.get_field::<String>(name).ok().flatten().unwrap_or_default();
-    summarize_fields(
-        &text_field("event_id"),
-        &text_field("sender"),
-        &text_field("type"),
-        field("content").as_ref(),
-        event.timestamp.map(|t| i64::from(t.0) as u64),
-        event.kind.is_utd(),
-    )
+    let value = event
+        .kind
+        .raw()
+        .deserialize_as::<serde_json::Value>()
+        .unwrap_or(serde_json::Value::Null);
+    summarize_value(&value, event.timestamp.map(|t| i64::from(t.0) as u64), event.kind.is_utd())
 }
 
 /// Puts message summaries in timeline order: the SDK's backward pagination
@@ -1585,20 +1711,75 @@ pub async fn backend_whoami(state: &BackendState) -> Result<SessionInfo, String>
     })
 }
 
-/// Joined rooms with name, topic and encryption state.
+/// Joined rooms with name, topic, encryption state and what the room list
+/// shows: display name, avatar, alias, direct/space flags, member count and
+/// the server's unread counts.
 pub async fn backend_rooms(state: &BackendState) -> Result<Vec<RoomSummary>, String> {
     let client = client_of(state)?;
     let mut rooms = Vec::new();
     for room in client.joined_rooms() {
         let (name, topic) = room_titles(&room).await;
+        let counts = room.unread_notification_counts();
         rooms.push(RoomSummary {
             room_id: room.room_id().to_string(),
             name,
             topic,
             encrypted: matches!(room.encryption_state(), EncryptionState::Encrypted),
+            display_name: room.cached_display_name().map(|n| n.to_string()),
+            avatar_url: room.avatar_url().map(|u| u.to_string()),
+            canonical_alias: room.canonical_alias().map(|a| a.to_string()),
+            is_direct: room.is_direct().await.unwrap_or(false),
+            is_space: room.is_space(),
+            joined_members: room.joined_members_count(),
+            notifications: counts.notification_count,
+            highlights: counts.highlight_count,
         });
     }
     Ok(rooms)
+}
+
+/// Rooms the account is invited to, with who invited it.
+pub async fn backend_invites(state: &BackendState) -> Result<Vec<InviteSummary>, String> {
+    let client = client_of(state)?;
+    let mut invites = Vec::new();
+    for room in client.invited_rooms() {
+        let inviter = room
+            .invite_details()
+            .await
+            .ok()
+            .and_then(|invite| invite.inviter.map(|member| member.user_id().to_string()));
+        invites.push(InviteSummary {
+            room_id: room.room_id().to_string(),
+            display_name: room.cached_display_name().map(|n| n.to_string()),
+            avatar_url: room.avatar_url().map(|u| u.to_string()),
+            is_direct: room.is_direct().await.unwrap_or(false),
+            inviter,
+        });
+    }
+    Ok(invites)
+}
+
+/// One page of history before `from` (the newest page without it), oldest
+/// first, with the token for the page before it. Repeating a request with the
+/// same token returns the same events, so a retry never duplicates.
+pub async fn backend_room_history(
+    state: &BackendState,
+    room_id: &str,
+    from: Option<&str>,
+    limit: Option<u32>,
+) -> Result<HistoryPage, String> {
+    let room = room_of(state, room_id)?;
+    let mut options = MessagesOptions::backward();
+    options.from = from.map(str::to_owned);
+    let limit = limit.unwrap_or(30).clamp(1, 100);
+    options.limit = matrix_sdk::ruma::UInt::try_from(i64::from(limit)).map_err(|e| format!("limit: {e}"))?;
+    let page = room.messages(options).await.map_err(|e| format!("messages: {e}"))?;
+    // An empty chunk with a token can happen at gaps; no token means the start of the room.
+    let prev_batch = if page.chunk.is_empty() && page.end.as_deref() == from { None } else { page.end };
+    Ok(HistoryPage {
+        messages: chronological(page.chunk.iter().map(summarize_event).collect()),
+        prev_batch,
+    })
 }
 
 /// The body of `backend_room_messages`: the latest messages of a room,
@@ -1632,18 +1813,33 @@ pub async fn backend_room_messages(
 /// The body of `backend_send_message`: sends a plain-text message and returns
 /// the event id. Split out from the command so the acceptance test drives the
 /// same code path.
+#[cfg(test)]
 async fn send_message_core(state: &BackendState, room_id: &str, body: &str) -> Result<String, String> {
+    send_message_with(state, room_id, body, None).await
+}
+
+/// Sends a plain-text message under the page's transaction id, when it gives
+/// one: a retry with the same id is the same send for the server, so a send
+/// that timed out on the way back never posts the message twice.
+async fn send_message_with(state: &BackendState, room_id: &str, body: &str, txn_id: Option<&str>) -> Result<String, String> {
     let room = room_of(state, room_id)?;
-    let response = room
-        .send(RoomMessageEventContent::text_plain(body))
-        .await
-        .map_err(|e| format!("send: {e}"))?;
+    let send = room.send(RoomMessageEventContent::text_plain(body));
+    let send = match txn_id {
+        Some(txn) if !txn.is_empty() => send.with_transaction_id(txn.into()),
+        _ => send,
+    };
+    let response = send.await.map_err(|e| format!("send: {e}"))?;
     Ok(response.event_id.to_string())
 }
 
-/// Sends a plain-text message; returns the event id.
-pub async fn backend_send_message(state: &BackendState, room_id: &str, body: &str) -> Result<String, String> {
-    send_message_core(state, room_id, body).await
+/// Sends a plain-text message; returns the event id. `txn_id` makes retries idempotent.
+pub async fn backend_send_message(
+    state: &BackendState,
+    room_id: &str,
+    body: &str,
+    txn_id: Option<&str>,
+) -> Result<String, String> {
+    send_message_with(state, room_id, body, txn_id).await
 }
 
 /// Joins by room id or alias; returns the canonical room id.
@@ -2575,7 +2771,79 @@ mod tests {
             body: Some(event_id.to_owned()),
             timestamp_ms: None,
             utd: false,
+            formatted_body: None,
+            relation: None,
+            redacted: false,
+            state_key: None,
+            txn_id: None,
         }
+    }
+
+    #[test]
+    fn summaries_carry_relations_redaction_state_key_and_txn_id() {
+        let edit = summarize_value(
+            &json!({
+                "event_id": "$e", "sender": "@a:hs", "type": "m.room.message",
+                "content": {
+                    "msgtype": "m.text", "body": "* fixed", "formatted_body": "<b>fixed</b>",
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$orig" }
+                },
+                "unsigned": { "transaction_id": "diddy-1" }
+            }),
+            Some(5),
+            false,
+        );
+        assert_eq!(edit.formatted_body.as_deref(), Some("<b>fixed</b>"));
+        assert_eq!(edit.txn_id.as_deref(), Some("diddy-1"));
+        let relation = edit.relation.expect("a relation");
+        assert_eq!(relation.rel_type.as_deref(), Some("m.replace"));
+        assert_eq!(relation.event_id.as_deref(), Some("$orig"));
+
+        let reaction = summarize_value(
+            &json!({ "event_id": "$r", "sender": "@b:hs", "type": "m.reaction",
+                "content": { "m.relates_to": { "rel_type": "m.annotation", "event_id": "$e", "key": "👍" } } }),
+            None,
+            false,
+        );
+        assert_eq!(reaction.relation.unwrap().key.as_deref(), Some("👍"));
+
+        let reply = summarize_value(
+            &json!({ "event_id": "$p", "sender": "@b:hs", "type": "m.room.message",
+                "content": { "body": "yes", "m.relates_to": { "m.in_reply_to": { "event_id": "$e" } } } }),
+            None,
+            false,
+        );
+        assert_eq!(reply.relation.unwrap().in_reply_to.as_deref(), Some("$e"));
+
+        let redacted = summarize_value(
+            &json!({ "event_id": "$x", "sender": "@a:hs", "type": "m.room.message", "content": {},
+                "unsigned": { "redacted_because": { "type": "m.room.redaction" } } }),
+            None,
+            false,
+        );
+        assert!(redacted.redacted);
+        assert!(redacted.relation.is_none());
+
+        let member = summarize_value(
+            &json!({ "event_id": "$m", "sender": "@a:hs", "type": "m.room.member", "state_key": "@a:hs",
+                "content": { "membership": "join" } }),
+            None,
+            false,
+        );
+        assert_eq!(member.state_key.as_deref(), Some("@a:hs"));
+        let encoded = serde_json::to_value(&member).unwrap();
+        // Absent extras stay out of the JSON, so stage-1 pages see the same shape as before.
+        assert!(encoded.get("relation").is_none() && encoded.get("txnId").is_none());
+        assert_eq!(encoded["redacted"], false);
+    }
+
+    #[test]
+    fn room_keys_deltas_name_each_room_once() {
+        assert_eq!(
+            room_keys_delta(["!a:hs", "!b:hs", "!a:hs"].into_iter()),
+            Some(json!({ "roomKeys": ["!a:hs", "!b:hs"] }))
+        );
+        assert_eq!(room_keys_delta(std::iter::empty()), None);
     }
 
     #[test]
