@@ -22,6 +22,8 @@ export type NativeActivitySession = {
   subscribe(listener: (event: MatrixBackendEvent) => void): () => void;
 };
 
+const NONE: readonly string[] = Object.freeze([]);
+
 export class NativeRoomActivity {
   private typingByRoom = new Map<string, readonly string[]>();
 
@@ -130,8 +132,6 @@ export class NativeRoomActivity {
     });
   }
 }
-
-const NONE: readonly string[] = Object.freeze([]);
 
 const shared = new WeakMap<object, NativeRoomActivity>();
 
