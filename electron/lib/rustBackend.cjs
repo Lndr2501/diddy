@@ -62,6 +62,7 @@ const BACKEND_COMMANDS = Object.freeze([
   'backend_devices',
   'backend_rename_device',
   'backend_delete_devices',
+  'backend_room_thread',
 ]);
 const COMMAND_SET = new Set(BACKEND_COMMANDS);
 
