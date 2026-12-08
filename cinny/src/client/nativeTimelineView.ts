@@ -12,10 +12,13 @@
  *   rendering for are left out.
  * - Reply fallbacks (`> <@a> quoted`, `<mx-reply>`) are cut from the text; the reply shows its
  *   target as a preview instead.
+ * - Thread replies (`m.thread`) belong to their thread: the main timeline (`scope: 'main'`) leaves
+ *   them out and shows a summary (`threadSummary`) on the root; the thread panel asks for
+ *   `scope: { threadRootId }` and gets the root followed by its replies.
  * - Our own unconfirmed sends come in with the `local:<txnId>` event id of the timeline's local
  *   echo and carry their sending/failed status.
  */
-import type { BackendMediaSource, BackendMessage } from './rustBackend';
+import type { BackendMediaSource, BackendMessage, BackendThreadSummary } from './rustBackend';
 import type { LocalEcho } from './nativeRoomTimeline';
 
 const LOCAL_ID_PREFIX = 'local:';
@@ -60,6 +63,9 @@ export type NativeReplyPreview = {
   kind?: NativeItemKind;
 };
 
+/** The thread a root starts: the server's count, raised by the replies that are loaded. */
+export type NativeThreadSummary = BackendThreadSummary;
+
 export type NativeTimelineItem = {
   eventId: string;
   eventType: string;
@@ -74,6 +80,8 @@ export type NativeTimelineItem = {
   replyTo?: NativeReplyPreview;
   /** Set for a message in a thread: the thread's root. */
   threadRootId?: string;
+  /** Set on a thread's root: how many replies it has and who answered last. */
+  threadSummary?: NativeThreadSummary;
   media?: NativeMedia;
   reactions: NativeReaction[];
   /** Same sender as the item before and close in time: the view may skip the name. */
@@ -84,7 +92,14 @@ export type NativeTimelineItem = {
   txnId?: string;
 };
 
+/**
+ * Which items to build: `all` keeps every message (the default), `main` leaves thread replies out
+ * (their roots stay and carry the summary), `{ threadRootId }` is one thread: the root and replies.
+ */
+export type TimelineScope = 'all' | 'main' | { threadRootId: string };
+
 export type BuildOptions = {
+  scope?: TimelineScope;
   /** The signed-in user id: marks our messages and reactions. */
   userId: string;
   /** Unconfirmed sends by transaction id (`NativeRoomTimelineState.pending`). */
@@ -244,16 +259,62 @@ const previewOf = (
   return { eventId, sender: target.sender, kind, body: kind === 'redacted' ? undefined : text };
 };
 
+const threadRootOf = (message: BackendMessage): string | undefined =>
+  message.relation?.relType === THREAD && !message.redacted
+    ? message.relation.eventId ?? undefined
+    : undefined;
+
+/** Per thread root: the replies that are loaded and the newest of them. */
+const loadedReplies = (
+  messages: readonly BackendMessage[]
+): Map<string, { count: number; latest: BackendMessage }> => {
+  const result = new Map<string, { count: number; latest: BackendMessage }>();
+  messages.forEach((message) => {
+    const root = threadRootOf(message);
+    if (!root || message.eventType !== 'm.room.message') return;
+    const entry = result.get(root);
+    if (!entry) result.set(root, { count: 1, latest: message });
+    else {
+      entry.count += 1;
+      if (timeOf(message) >= timeOf(entry.latest)) entry.latest = message;
+    }
+  });
+  return result;
+};
+
+/** The summary of a root: the server's bundled count, or more when more replies are loaded. */
+const summaryOf = (
+  bundled: BackendThreadSummary | undefined,
+  loaded: { count: number; latest: BackendMessage } | undefined,
+  userId: string
+): NativeThreadSummary | undefined => {
+  if (!bundled && !loaded) return undefined;
+  const count = Math.max(bundled?.count ?? 0, loaded?.count ?? 0);
+  if (count === 0) return undefined;
+  const newer =
+    loaded && (bundled?.latestTs === undefined || timeOf(loaded.latest) > bundled.latestTs);
+  const latest = newer ? loaded.latest : undefined;
+  const mine = loaded?.latest.sender === userId && newer;
+  return {
+    count,
+    participated: bundled?.participated === true || mine === true,
+    latestSender: latest ? latest.sender || userId : bundled?.latestSender,
+    latestTs:
+      latest && typeof latest.timestampMs === 'number' ? latest.timestampMs : bundled?.latestTs,
+  };
+};
+
 /** Folds the loaded events (oldest first) and the unconfirmed sends into display items. */
 export const buildTimelineItems = (
   messages: readonly BackendMessage[],
   options: BuildOptions
 ): NativeTimelineItem[] => {
-  const { userId, pending = {}, collapseWindowMs = 5 * 60 * 1000 } = options;
+  const { userId, pending = {}, collapseWindowMs = 5 * 60 * 1000, scope = 'all' } = options;
   const byId = new Map<string, BackendMessage>();
   messages.forEach((message) => byId.set(message.eventId, message));
   const edits = latestEdits(messages);
   const reactions = reactionsByTarget(messages, userId);
+  const replies = loadedReplies(messages);
 
   const items: NativeTimelineItem[] = [];
   messages.forEach((message) => {
@@ -267,7 +328,21 @@ export const buildTimelineItems = (
     const echo = local ? pending[message.eventId.slice(LOCAL_ID_PREFIX.length)] : undefined;
     const edit = edits.get(message.eventId);
     const {relation} = message;
-    const answered = relation?.inReplyTo ?? undefined;
+    // In a thread the reply relation only keeps old clients working, unless the sender chose a
+    // message to answer (`is_falling_back: false`).
+    const answered =
+      relation?.relType === THREAD && relation.isFallingBack === true
+        ? undefined
+        : relation?.inReplyTo ?? undefined;
+    const threadRootId = threadRootOf(message);
+    if (scope === 'main' && threadRootId) return;
+    if (
+      typeof scope === 'object' &&
+      threadRootId !== scope.threadRootId &&
+      message.eventId !== scope.threadRootId
+    ) {
+      return;
+    }
 
     let body = message.body ?? '';
     let {formattedBody} = message;
@@ -292,7 +367,8 @@ export const buildTimelineItems = (
       edited: edit !== undefined && !redacted,
       mine: local || message.sender === userId,
       replyTo: answered && !redacted ? previewOf(answered, byId, edits) : undefined,
-      threadRootId: relation?.relType === THREAD ? relation.eventId ?? undefined : undefined,
+      threadRootId,
+      threadSummary: redacted ? undefined : summaryOf(message.thread, replies.get(message.eventId), userId),
       media: redacted || message.utd ? undefined : mediaOf(message),
       reactions: reactions.get(message.eventId) ?? [],
       collapse: false,

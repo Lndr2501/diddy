@@ -14,6 +14,8 @@ export type ComposedText = {
   body: string;
   /** The HTML the editor produced; left out when it says no more than the plain text. */
   formattedBody?: string;
+  /** `m.mentions` of the message (users mentioned in the editor, `@room`); left out when empty. */
+  mentions?: { user_ids?: string[]; room?: boolean };
 };
 
 const SHRUG = '¯\\_(ツ)_/¯';
@@ -61,6 +63,8 @@ export const buildTextContent = (input: ComposedText): RelationMessageContent | 
     content.format = 'org.matrix.custom.html';
     content.formatted_body = formatted;
   }
+  const { mentions } = input;
+  if (mentions && (mentions.user_ids?.length || mentions.room)) content['m.mentions'] = mentions;
   return content;
 };
 
