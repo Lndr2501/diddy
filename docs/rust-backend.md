@@ -388,6 +388,18 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   (`BackupDownloadStrategy::AfterDecryptionFailure`). Schlüssel, Passwort und
   Token stehen nie in Fehlertexten (`redact_secret`, redigiertes
   Argument-Parsing).
+- **Geräte (#312, nur Desktop):** `backend_devices` listet die eigenen Geräte
+  (`deviceId`, `displayName`, `verified`, `lastSeenTs`, `lastSeenIp`,
+  `isCurrent`), `backend_rename_device` setzt den Namen. `backend_delete_devices`
+  braucht User-Interactive-Auth in zwei Aufrufen: ohne `auth` antwortet es
+  `{ deleted: false, uia: { flows, session, … } }`, mit
+  `auth: { password, session }` löscht es (`{ deleted: true }`); ein falsches
+  Passwort liefert die Challenge erneut. Das Passwort steht nur im Argument
+  dieses Aufrufs, nie in Logs, Fehlertexten (`redact_secret`) oder
+  `session.json`. Das aktuelle Gerät lässt sich hier nicht löschen (Logout).
+  „Backup auf dem Server“, „Gerät verifiziert“ und „Backup aktiv“
+  (`backup == "enabled"`) liefert schon `backend_encryption_state`. Code in
+  `rust-core/src/devices.rs`. iOS und Android haben native Geräteverwaltung.
 - **Migration** (`cinny/src/client/nativeMigration.ts`): Das JS-Gerät wird nie
   übernommen. Sein Krypto-Store liegt in IndexedDB, und ein Key-Pool darf nicht
   von zwei SDK-Clients geschrieben werden. Gibt es für das Konto eine native
