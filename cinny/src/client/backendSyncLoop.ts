@@ -1,3 +1,5 @@
+import type { BackendError } from './matrixBackendContract';
+
 /**
  * The `backend_wait_sync` wait loop of the Rust backend bridge
  * (src-tauri/src/backend.rs), split out of rustBackend.ts so it can be
@@ -51,12 +53,16 @@ export type BackendSyncDelta = {
   invites?: number;
   rooms?: Array<{ roomId: string; newEvents: number; limited: boolean }>;
   error?: string;
+  failure?: BackendError;
+  gap?: boolean;
   idle?: boolean;
   stopped?: boolean;
   /** With `stopped`: the server soft-logged the session out; the same account can log in again. */
   softLogout?: boolean;
   /** Rooms that got invites / that were left in this sync (sidecar, #297). */
   invitedRoomIds?: string[];
+  /** Global account data event types changed in this sync. */
+  accountData?: string[];
   leftRoomIds?: string[];
   /** Rooms with newly received room keys: undecryptable messages there may decrypt now. */
   roomKeys?: string[];

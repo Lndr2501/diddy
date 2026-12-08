@@ -14,6 +14,7 @@ import {
 } from '../hooks/useDeviceVerificationStatus';
 import type { NativeSession } from '../../client/nativeSession';
 import { formatNativeError } from '../../client/nativeErrorText';
+import { asNativeError } from '../../client/nativeBackendError';
 import { useTranslation } from 'react-i18next';
 
 type LogoutDialogProps = {
@@ -30,6 +31,8 @@ const NativeLogoutDialog = forwardRef<
   );
   const ongoingLogout = logoutState.status === AsyncStatus.Loading;
   const failed = logoutState.status === AsyncStatus.Error;
+  const canRemoveLocally =
+    failed && asNativeError(logoutState.error).code === 'logout_unconfirmed';
 
   return (
     <Dialog variant="Surface" className={sheetCss.Alert} ref={ref}>
@@ -56,7 +59,7 @@ const NativeLogoutDialog = forwardRef<
           >
             <Text size="B400">{failed ? 'Try Again' : 'Logout'}</Text>
           </Button>
-          {failed && (
+          {canRemoveLocally && (
             <Button
               className={sheetCss.Pill}
               variant="Critical"

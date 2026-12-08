@@ -71,6 +71,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+use crate::command_error::{is_auth_error, ApiFailure, CommandError};
 use crate::diag;
 
 /// One per backend process: the client, the running sync task and its delta feed.
@@ -101,14 +102,14 @@ struct BackendInner {
     sync_feed: Option<Arc<SyncFeed>>,
     /// The store directory of the running session; logout deletes it.
     store_dir: Option<PathBuf>,
+    cross_signing_session: Option<String>,
 }
 
 /// Carries sync deltas from the sync loop to the frontend. Deltas queue up
-/// (at most 32, oldest dropped) so none is lost while no `backend_wait_sync`
-/// call is pending; `notify` wakes the pending call right away.
+/// (at most 32). Overflow signals that the frontend needs a new snapshot.
 #[derive(Default)]
 pub(crate) struct SyncFeed {
-    queue: Mutex<VecDeque<serde_json::Value>>,
+    queue: Mutex<SyncQueue>,
     notify: tokio::sync::Notify,
     /// Set when the feed will never produce another delta: the sync loop ended
     /// (logout, replaced session or a dead token) or `stop_running` replaced
@@ -117,14 +118,21 @@ pub(crate) struct SyncFeed {
     stopped: AtomicBool,
 }
 
+#[derive(Default)]
+struct SyncQueue {
+    deltas: VecDeque<serde_json::Value>,
+    gap: bool,
+}
+
 impl SyncFeed {
     pub(crate) fn push(&self, delta: serde_json::Value) {
         {
             let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            if queue.len() >= 32 {
-                queue.pop_front();
+            if queue.deltas.len() >= 32 {
+                queue.deltas.pop_front();
+                queue.gap = true;
             }
-            queue.push_back(delta);
+            queue.deltas.push_back(delta);
         }
         self.notify.notify_one();
     }
@@ -230,6 +238,23 @@ pub struct RelationSummary {
     event_id: Option<String>,
     key: Option<String>,
     in_reply_to: Option<String>,
+    /// `m.relates_to.is_falling_back`: a thread message's `m.in_reply_to` only
+    /// keeps old clients working, it is no real reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_falling_back: Option<bool>,
+}
+
+/// The server's bundled aggregation of a thread root (`unsigned.m.relations.m.thread`):
+/// how many replies the thread has, who answered last and when, and whether we took part.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSummary {
+    count: u64,
+    participated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_sender: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_ts: Option<u64>,
 }
 
 /// One page of history: messages oldest first, and the token for the page
@@ -267,6 +292,13 @@ pub struct MessageSummary {
     /// `file`, `info` and `filename` as sent, the source for `backend_media_download` (#298).
     #[serde(skip_serializing_if = "Option::is_none")]
     media: Option<serde_json::Value>,
+    /// Present on a thread root: the server's reply count and last reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread: Option<ThreadSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_content: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    redacts: Option<String>,
 }
 
 /// The persisted session metadata. The access token, the refresh token and
@@ -328,6 +360,18 @@ impl SecretStore {
             }
         }
         Self::save_to_file_in(file_dir, secrets)
+    }
+
+    fn replace_secrets(&self, secrets: &SessionSecrets) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &self.dir_name()) {
+            if entry.get_password().is_ok() {
+                // A fallback would be shadowed by the old Keychain entry on restore.
+                let json = serde_json::to_string(secrets).map_err(|e| e.to_string())?;
+                return entry.set_password(&json).map_err(|e| e.to_string());
+            }
+        }
+        self.save_with_file_dir(&self.dir, secrets)
     }
 
     fn load(&self) -> Option<SessionSecrets> {
@@ -656,6 +700,7 @@ async fn stop_running(state: &BackendState) -> Result<(Option<Client>, Option<Pa
         inner.generation += 1;
         // Bytes fetched or staged for the old session never reach the next one.
         state.media.clear();
+        inner.cross_signing_session = None;
         (
             inner.sync_task.take(),
             inner.sync_feed.take(),
@@ -675,62 +720,6 @@ async fn stop_running(state: &BackendState) -> Result<(Option<Client>, Option<Pa
     Ok((client, dir))
 }
 
-fn error_kind_label(kind: &ErrorKind) -> &'static str {
-    match kind {
-        ErrorKind::UnknownToken { .. } => "M_UNKNOWN_TOKEN",
-        ErrorKind::MissingToken => "M_MISSING_TOKEN",
-        ErrorKind::Forbidden { .. } => "M_FORBIDDEN",
-        ErrorKind::NotFound => "M_NOT_FOUND",
-        ErrorKind::LimitExceeded { .. } => "M_LIMIT_EXCEEDED",
-        ErrorKind::Unauthorized => "M_UNAUTHORIZED",
-        ErrorKind::BadJson => "M_BAD_JSON",
-        ErrorKind::NotJson => "M_NOT_JSON",
-        ErrorKind::Unrecognized => "M_UNRECOGNIZED",
-        ErrorKind::UserDeactivated => "M_USER_DEACTIVATED",
-        ErrorKind::GuestAccessForbidden => "M_GUEST_ACCESS_FORBIDDEN",
-        ErrorKind::ResourceLimitExceeded { .. } => "M_RESOURCE_LIMIT_EXCEEDED",
-        ErrorKind::Unknown => "M_UNKNOWN",
-        _ => "M_OTHER",
-    }
-}
-
-/// Summarises a sync error by class, HTTP status, and known Matrix errcode without logging raw
-/// server response bodies or free-form server text to the persistent diagnostic log.
-fn summarize_sync_error(error: &matrix_sdk::Error) -> String {
-    match error {
-        matrix_sdk::Error::AuthenticationRequired => "authentication_required".to_string(),
-        matrix_sdk::Error::Http(http) => {
-            let status = http.as_client_api_error().map(|api| api.status_code.as_u16());
-            let code = http.client_api_error_kind().map(error_kind_label);
-            match (status, code) {
-                (Some(s), Some(c)) => format!("http {s} ({c})"),
-                (Some(s), None) => format!("http {s}"),
-                (None, Some(c)) => format!("http ({c})"),
-                (None, None) => "http".to_string(),
-            }
-        }
-        matrix_sdk::Error::CryptoStoreError(_) => "crypto_store".to_string(),
-        matrix_sdk::Error::StateStore(_) => "state_store".to_string(),
-        matrix_sdk::Error::EventCache(_) => "event_cache".to_string(),
-        _ => "sdk_error".to_string(),
-    }
-}
-
-/// True when a sync error means the session is dead server-side and retrying
-/// cannot help: the token is gone (`M_UNKNOWN_TOKEN` / `M_MISSING_TOKEN`,
-/// HTTP 401) or the client holds no session tokens any more.
-fn is_auth_error(error: &matrix_sdk::Error) -> bool {
-    if let matrix_sdk::Error::Http(http) = error {
-        if let Some(kind) = http.client_api_error_kind() {
-            return matches!(kind, ErrorKind::UnknownToken { .. } | ErrorKind::MissingToken);
-        }
-    }
-    matches!(error, matrix_sdk::Error::AuthenticationRequired)
-        // Belt and braces: some error paths only surface the errcode in the message.
-        || error.to_string().contains("M_UNKNOWN_TOKEN")
-        || error.to_string().contains("M_MISSING_TOKEN")
-}
-
 /// Long-polling sync loop: queues one delta per sync response for the
 /// frontend. Transient errors back off exponentially (5 s doubling up to
 /// 60 s) and are queued as `{ error }` deltas; the loop keeps running so a
@@ -747,13 +736,21 @@ fn start_sync(client: Client, feed: Arc<SyncFeed>) -> tokio::task::JoinHandle<()
 /// watcher that writes refreshed tokens back to the session's secrets
 /// ([`save_refreshed_tokens`]). Both end together, so `stop_running` stops them
 /// with one abort.
-fn start_session_tasks(client: Client, feed: Arc<SyncFeed>, dir: PathBuf) -> tokio::task::JoinHandle<()> {
+fn start_session_tasks(
+    client: Client,
+    feed: Arc<SyncFeed>,
+    dir: PathBuf,
+    media: crate::media::MediaTransfers,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        tokio::select! {
-            _ = sync_loop(client.clone(), feed.clone()) => {}
-            _ = save_refreshed_tokens(client.clone(), dir) => {}
-            _ = watch_room_keys(client, feed) => {}
-        }
+        // Keep reclaiming transfers even if a terminal sync error ends the feed.
+        tokio::join!(media.reap_idle(), async {
+            tokio::select! {
+                _ = sync_loop(client.clone(), feed.clone()) => {}
+                _ = save_refreshed_tokens(client.clone(), dir) => {}
+                _ = watch_room_keys(client, feed) => {}
+            }
+        });
     })
 }
 
@@ -844,6 +841,7 @@ async fn sync_loop(client: Client, feed: Arc<SyncFeed>) {
             if feed.is_stopped() {
                 break;
             }
+            let mut session_changes = client.subscribe_to_session_changes();
             match client.sync_once(settings.clone()).await {
                 Ok(response) => {
                     backoff = Duration::from_secs(5);
@@ -880,21 +878,40 @@ async fn sync_loop(client: Client, feed: Arc<SyncFeed>) {
                     if !ephemeral.is_empty() {
                         delta["ephemeral"] = serde_json::json!(ephemeral);
                     }
+                    let account_data = response.account_data.iter().filter_map(|event| {
+                        event.get_field::<String>("type").ok().flatten()
+                    }).collect::<Vec<_>>();
+                    delta["accountData"] = serde_json::json!(account_data);
                     feed.push(delta);
                 }
                 Err(error) => {
-                    diag::diag_log(format!("backend: sync error: {}", summarize_sync_error(&error)));
-                    if is_auth_error(&error) {
+                    // On failed automatic refresh the SDK returns the refresh error and
+                    // broadcasts the original soft-logout bit separately.
+                    let soft_logout = is_soft_logout(&error)
+                        || matches!(&error, matrix_sdk::Error::Http(http)
+                            if matches!(http.as_ref(), matrix_sdk::HttpError::RefreshToken(_)))
+                            && std::iter::from_fn(|| session_changes.try_recv().ok()).any(|change| {
+                                matches!(change, matrix_sdk::SessionChange::UnknownToken { soft_logout: true })
+                            });
+                    let terminal = soft_logout || is_auth_error(&error);
+                    let failure = if terminal {
+                        ApiFailure::sdk("auth_failed", "The homeserver ended this session", false, &error)
+                    } else {
+                        ApiFailure::sdk("unknown", "Sync failed", true, &error)
+                    };
+                    diag::diag_log(format!("backend: sync error: {failure}"));
+                    if terminal {
                         // The token is dead: a terminal delta, then stop.
                         feed.push(serde_json::json!({
                             "stopped": true,
-                            "error": error.to_string(),
-                            "softLogout": is_soft_logout(&error),
+                            "error": "authentication_required",
+                            "failure": failure,
+                            "softLogout": soft_logout,
                         }));
                         feed.stop();
                         break;
                     }
-                    feed.push(serde_json::json!({ "error": error.to_string() }));
+                    feed.push(serde_json::json!({ "error": failure.message(), "failure": failure }));
                     tokio::time::sleep(backoff).await;
                     backoff = (backoff * 2).min(Duration::from_secs(60));
                 }
@@ -905,11 +922,11 @@ async fn sync_loop(client: Client, feed: Arc<SyncFeed>) {
 
 /// Removes one delta from the feed, if any.
 fn pop_delta(feed: &SyncFeed) -> Result<Option<serde_json::Value>, String> {
-    Ok(feed
-        .queue
-        .lock()
-        .map_err(|_| "backend state poisoned".to_string())?
-        .pop_front())
+    let mut queue = feed.queue.lock().map_err(|_| "backend state poisoned".to_string())?;
+    if std::mem::take(&mut queue.gap) {
+        return Ok(Some(serde_json::json!({ "gap": true })));
+    }
+    Ok(queue.deltas.pop_front())
 }
 
 /// The body of `backend_wait_sync` with the ceiling injectable, so the
@@ -1023,7 +1040,33 @@ fn summarize_fields(
         state_key: None,
         txn_id: None,
         media: content.and_then(media_of),
+        thread: None,
+        new_content: content
+            .and_then(|c| c.get("m.new_content"))
+            .filter(|v| v.is_object())
+            .cloned(),
+        redacts: None,
     }
+}
+
+/// Reads the bundled thread aggregation of a root event. `None` for an event
+/// without replies in a thread.
+fn thread_of(unsigned: &serde_json::Value) -> Option<ThreadSummary> {
+    let thread = unsigned.get("m.relations")?.get("m.thread")?;
+    let count = thread.get("count")?.as_u64()?;
+    let latest = thread.get("latest_event");
+    Some(ThreadSummary {
+        count,
+        participated: thread
+            .get("current_user_participated")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        latest_sender: latest
+            .and_then(|e| e.get("sender"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        latest_ts: latest.and_then(|e| e.get("origin_server_ts")).and_then(|v| v.as_u64()),
+    })
 }
 
 /// The attachment part of a content: present when it has a `url` or a `file`.
@@ -1049,6 +1092,7 @@ fn relation_of(content: &serde_json::Value) -> Option<RelationSummary> {
         event_id: text(relates.get("event_id")),
         key: text(relates.get("key")),
         in_reply_to: text(relates.get("m.in_reply_to").and_then(|r| r.get("event_id"))),
+        is_falling_back: relates.get("is_falling_back").and_then(|v| v.as_bool()),
     };
     (relation != RelationSummary::default()).then_some(relation)
 }
@@ -1067,6 +1111,14 @@ fn summarize_value(event: &serde_json::Value, timestamp_ms: Option<u64>, utd: bo
         timestamp_ms,
         utd,
     );
+    if summary.event_type == "m.room.redaction" {
+        summary.redacts = event
+            .get("content")
+            .and_then(|c| c.get("redacts"))
+            .and_then(|v| v.as_str())
+            .or_else(|| event.get("redacts").and_then(|v| v.as_str()))
+            .map(str::to_owned);
+    }
     let unsigned = event.get("unsigned");
     summary.redacted = unsigned.and_then(|u| u.get("redacted_because")).is_some();
     summary.state_key = event.get("state_key").and_then(|v| v.as_str()).map(str::to_owned);
@@ -1074,12 +1126,13 @@ fn summarize_value(event: &serde_json::Value, timestamp_ms: Option<u64>, utd: bo
         .and_then(|u| u.get("transaction_id"))
         .and_then(|v| v.as_str())
         .map(str::to_owned);
+    summary.thread = unsigned.and_then(thread_of);
     summary
 }
 
 /// Reduces one timeline event to display fields. Works off the raw JSON so it
 /// survives event types the facade does not model yet.
-fn summarize_event(event: &TimelineEvent) -> MessageSummary {
+pub(crate) fn summarize_event(event: &TimelineEvent) -> MessageSummary {
     let value = event
         .kind
         .raw()
@@ -1287,13 +1340,25 @@ async fn send_login(
     homeserver: &str,
     method: LoginMethod<'_>,
     device_name: &str,
-) -> Result<matrix_sdk::ruma::api::client::session::login::v3::Response, String> {
-    let client = build_login_client(homeserver).await?;
+    device_id: Option<&str>,
+) -> Result<matrix_sdk::ruma::api::client::session::login::v3::Response, ApiFailure> {
+    let client = build_login_client(homeserver)
+        .await
+        .map_err(|_| ApiFailure::new("unknown", "Could not connect to the homeserver for login", true))?;
+    let mut request = login_request(method, device_name);
+    if let Some(device_id) = device_id {
+        request.device_id = Some(device_id.into());
+        request.initial_device_display_name = None;
+    }
     client
-        .send(login_request(method, device_name))
+        .send(request)
         .with_request_config(RequestConfig::short_retry())
         .await
-        .map_err(|e| format!("login: {e}"))
+        .map_err(|error| {
+            let failure = ApiFailure::login(&error.into());
+            diag::diag_log(format!("backend: login failed: {failure}"));
+            failure
+        })
 }
 
 /// Builds the persistent session of a successful login in `dir`.
@@ -1484,6 +1549,7 @@ struct LogoutPause {
 /// The store directory of a *different* user is kept, so switching accounts
 /// does not lose the other account's data. Logging the old device out
 /// server-side is not attempted: the local session is gone either way.
+#[cfg(test)]
 async fn run_login(
     state: &BackendState,
     base: &Path,
@@ -1492,7 +1558,11 @@ async fn run_login(
     password: &str,
     device_name: &str,
 ) -> Result<SessionInfo, String> {
-    run_login_with(state, base, homeserver, LoginMethod::Password { user, password }, device_name).await
+    let _lifecycle = state.lifecycle.lock().await;
+    let response = send_login(homeserver, LoginMethod::Password { user, password }, device_name, None)
+        .await
+        .map_err(|error| error.to_string())?;
+    complete_new_login(state, base, homeserver, response).await
 }
 
 /// The login of [`run_login`] for any [`LoginMethod`].
@@ -1502,14 +1572,20 @@ async fn run_login_with(
     homeserver: &str,
     method: LoginMethod<'_>,
     device_name: &str,
-) -> Result<SessionInfo, String> {
-    // The lifecycle lock: held for the whole operation, store deletion and
-    // creation included. A concurrent logout or restore waits for it.
+) -> Result<SessionInfo, ApiFailure> {
     let _lifecycle = state.lifecycle.lock().await;
+    let response = send_login(homeserver, method, device_name, None).await?;
+    complete_new_login(state, base, homeserver, response)
+        .await
+        .map_err(|_| ApiFailure::new("store_unusable", "Could not save the new session", true))
+}
 
-    // 1. The login request itself: no store, no session, no crypto.
-    let response = send_login(homeserver, method, device_name).await?;
-
+async fn complete_new_login(
+    state: &BackendState,
+    base: &Path,
+    homeserver: &str,
+    response: matrix_sdk::ruma::api::client::session::login::v3::Response,
+) -> Result<SessionInfo, String> {
     // 2. Canonical identity from the response: the store is keyed by the
     //    normalised homeserver and the canonical full user id.
     let homeserver = normalize_homeserver(homeserver)?;
@@ -1600,17 +1676,26 @@ async fn run_login_with(
         }
     };
 
+    install_session(state, client, dir, stored)
+}
+
+fn install_session(
+    state: &BackendState,
+    client: Client,
+    dir: PathBuf,
+    stored: StoredSession,
+) -> Result<SessionInfo, String> {
     let feed = Arc::new(SyncFeed::default());
-    let task = start_session_tasks(client.clone(), feed.clone(), dir.clone());
     let mut inner = inner_of(state)?;
+    let task = start_session_tasks(client.clone(), feed.clone(), dir.clone(), state.media.clone());
     inner.sync_task = Some(task);
     inner.sync_feed = Some(feed);
     inner.client = Some(client);
     inner.store_dir = Some(dir);
     Ok(SessionInfo {
-        user_id: stored.user_id.clone(),
-        device_id: stored.device_id.clone(),
-        homeserver,
+        user_id: stored.user_id,
+        device_id: stored.device_id,
+        homeserver: stored.homeserver,
         session: inner.generation,
     })
 }
@@ -1623,8 +1708,63 @@ pub async fn backend_login(
     user: &str,
     password: &str,
     device_name: &str,
-) -> Result<SessionInfo, String> {
-    run_login(state, base, homeserver, user, password, device_name).await
+) -> Result<SessionInfo, ApiFailure> {
+    run_login_with(state, base, homeserver, LoginMethod::Password { user, password }, device_name).await
+}
+
+/// Re-authenticates the saved identity after a soft logout. The existing
+/// SQLite store and its passphrase stay in place, even if any step fails.
+pub async fn backend_reauthenticate(
+    state: &BackendState,
+    base: &Path,
+    homeserver: &str,
+    user_id: &str,
+    password: Option<&str>,
+    token: Option<&str>,
+) -> Result<SessionInfo, ApiFailure> {
+    let _lifecycle = state.lifecycle.lock().await;
+    let store_error = || ApiFailure::new("store_unusable", "Could not reopen the saved session", true);
+    let homeserver = normalize_homeserver(homeserver).map_err(|_| store_error())?;
+    let user_id = canonical_user_id(user_id).map_err(|_| store_error())?;
+    let dir = store_dir_at(base, &homeserver, &user_id).map_err(|_| store_error())?;
+    let stored = read_session(&dir)
+        .filter(|stored| !stored.device_id.is_empty() && session_matches(&dir, &user_id, &homeserver))
+        .ok_or_else(store_error)?;
+    let meta = session_meta_of(&stored).map_err(|_| store_error())?;
+    if !dir.join("diddy-sdk.db").is_dir() {
+        return Err(store_error());
+    }
+    {
+        let inner = inner_of(state).map_err(|_| store_error())?;
+        if inner.store_dir.as_ref().is_some_and(|active| active != &dir) {
+            return Err(ApiFailure::new("stale_session", "Another session is active", false));
+        }
+    }
+    let store = SecretStore::new(dir.clone());
+    let mut secrets = store.load().ok_or_else(store_error)?;
+    let method = match (password, token) {
+        (Some(password), None) => LoginMethod::Password { user: &user_id, password },
+        (None, Some(token)) => LoginMethod::Token { token },
+        _ => return Err(ApiFailure::new("unknown", "One login credential is required", false)),
+    };
+    let response = send_login(&homeserver, method, "", Some(&stored.device_id)).await?;
+    if response.user_id != meta.user_id || response.device_id != meta.device_id {
+        return Err(ApiFailure::new("auth_failed", "The homeserver returned a different account or device", false));
+    }
+
+    // Stop old tasks before reopening SQLite and before replacing their tokens on disk.
+    stop_running(state).await.map_err(|_| store_error())?;
+    let client = build_client(&homeserver, &dir, &secrets.store_passphrase)
+        .await
+        .map_err(|_| store_error())?;
+    let tokens = SessionTokens { access_token: response.access_token, refresh_token: response.refresh_token };
+    client.restore_session(MatrixSession { meta, tokens: tokens.clone() })
+        .await
+        .map_err(|_| store_error())?;
+    secrets.access_token = tokens.access_token;
+    secrets.refresh_token = tokens.refresh_token;
+    store.replace_secrets(&secrets).map_err(|_| store_error())?;
+    install_session(state, client, dir, stored).map_err(|_| store_error())
 }
 
 /// Restores a persisted session (next app start) and starts the sync loop.
@@ -1703,19 +1843,7 @@ async fn run_restore(state: &BackendState, base: &Path, homeserver: &str, user: 
         .await
         .map_err(|e| format!("restore: {e}"))?;
 
-    let feed = Arc::new(SyncFeed::default());
-    let task = start_session_tasks(client.clone(), feed.clone(), dir.clone());
-    let mut inner = inner_of(state)?;
-    inner.sync_task = Some(task);
-    inner.sync_feed = Some(feed);
-    inner.client = Some(client);
-    inner.store_dir = Some(dir);
-    Ok(SessionInfo {
-        user_id: stored.user_id.clone(),
-        device_id: stored.device_id.clone(),
-        homeserver: stored.homeserver.clone(),
-        session: inner.generation,
-    })
+    install_session(state, client, dir, stored)
 }
 
 /// `base` is the app data directory; the stores live under `base/backend/`.
@@ -1914,42 +2042,43 @@ pub async fn backend_leave(state: &BackendState, room_id: &str) -> Result<(), St
 /// directory goes away.
 #[cfg(test)]
 async fn run_logout(state: &BackendState, hooks: LifecycleHooks) -> Result<(), String> {
-    run_logout_with(state, hooks, false).await
+    run_logout_with(state, hooks, false).await.map_err(|error| error.to_string())
 }
 
-/// [`run_logout`]; with `local_only` the server is not asked to end the
-/// device (the user removes the session from this computer only, or the
-/// server cannot be reached) — the local store is deleted all the same.
-async fn run_logout_with(state: &BackendState, hooks: LifecycleHooks, local_only: bool) -> Result<(), String> {
+/// Confirms the server logout before clearing this device. Local removal
+/// is a separate, explicit choice and does not contact the homeserver.
+async fn run_logout_with(state: &BackendState, hooks: LifecycleHooks, local_only: bool) -> Result<(), CommandError> {
     let _lifecycle = state.lifecycle.lock().await;
-    // A logout meant for an earlier session must not end the one that replaced it.
-    check_expected_session(&*inner_of(state)?)?;
-    // Stop the sync task before sending the server logout or removing the store.
-    let (client, dir) = stop_running(state).await?;
+    let client = {
+        let inner = inner_of(state)?;
+        check_expected_session(&inner)?;
+        // Only a server logout needs a client here. Any clone kept past this
+        // point holds the SQLite store open, and Windows cannot delete it then.
+        if local_only { None } else { inner.client.clone() }
+    };
+    if let Some(client) = client {
+        const MESSAGE: &str =
+            "The homeserver could not confirm logout. Removing this device only can leave the server session active.";
+        // Report the logout result before the desktop command times out at 60 seconds.
+        tokio::time::timeout(Duration::from_secs(45), client.matrix_auth().logout())
+            .await
+            .map_err(|_| ApiFailure::new("logout_unconfirmed", MESSAGE, true))?
+            .map_err(|error| ApiFailure::sdk("logout_unconfirmed", MESSAGE, true, &error.into()))?;
+    }
+
+    let (_, dir) = stop_running(state).await?;
     if let Some(pause) = hooks.logout_pause {
-        // Test seam: freeze here, between taking the session apart and
-        // touching the store, while still holding the lifecycle lock.
+        // Test seam: hold the lifecycle lock until the local store can be removed.
         let _ = pause.paused.send(());
         let _ = pause.release.await;
     }
-    if let Some(client) = client {
-        // Best effort: the local session is gone either way. Drop our client
-        // before removing the directory. SDK tasks and the connection pool
-        // may take another turn to release their SQLite handles.
-        if !local_only {
-            let _ = client.matrix_auth().logout().await;
-        }
-        drop(client);
-    }
     if let Some(dir) = dir {
-        // Only the directory taken from the state above — never one that
-        // appeared at the path in the meantime.
         remove_session_store(&dir).await?;
     }
     Ok(())
 }
 
-pub async fn backend_logout(state: &BackendState, local_only: bool) -> Result<(), String> {
+pub async fn backend_logout(state: &BackendState, local_only: bool) -> Result<(), CommandError> {
     run_logout_with(state, LifecycleHooks::default(), local_only).await
 }
 
@@ -1961,7 +2090,7 @@ pub async fn backend_login_token(
     homeserver: &str,
     token: &str,
     device_name: &str,
-) -> Result<SessionInfo, String> {
+) -> Result<SessionInfo, ApiFailure> {
     run_login_with(state, base, homeserver, LoginMethod::Token { token }, device_name).await
 }
 
@@ -2003,19 +2132,20 @@ fn login_flows_of(homeserver: String, flows: &[matrix_sdk::ruma::api::client::se
 
 /// Resolves a server name or URL (`.well-known` discovery, like the login
 /// page) and asks it how it can be logged into. No store, no session.
-pub async fn backend_login_flows(server: &str) -> Result<LoginFlows, String> {
+pub async fn backend_login_flows(server: &str) -> Result<LoginFlows, ApiFailure> {
     let client = Client::builder()
         .server_name_or_homeserver_url(server.trim())
         .user_agent(user_agent())
         .build()
         .await
-        .map_err(|e| format!("discovery: {e}"))?;
+        .map_err(|_| ApiFailure::new("unknown", "Could not discover the homeserver", true))?;
     let types = client
         .matrix_auth()
         .get_login_types()
         .await
-        .map_err(|e| format!("login types: {e}"))?;
-    let homeserver = normalize_homeserver(client.homeserver().as_str())?;
+        .map_err(|error| ApiFailure::sdk("unknown", "Could not check the sign-in methods", true, &error.into()))?;
+    let homeserver = normalize_homeserver(client.homeserver().as_str())
+        .map_err(|_| ApiFailure::new("unknown", "Invalid homeserver URL", false))?;
     Ok(login_flows_of(homeserver, &types.flows))
 }
 
@@ -2080,35 +2210,51 @@ pub async fn backend_encryption_state(state: &BackendState) -> Result<Encryption
 /// Unlocks secret storage with the recovery key or passphrase: imports the
 /// cross-signing keys and the backup key, so this (new) device can read the
 /// history the backup holds. The key itself is never logged or echoed.
-pub async fn backend_recover(state: &BackendState, key: &str) -> Result<(), String> {
+pub async fn backend_recover(state: &BackendState, key: &str) -> Result<(), CommandError> {
+    let _lifecycle = state.lifecycle.lock().await;
     let client = client_of(state)?;
     client
         .encryption()
         .recovery()
-        .recover(key.trim())
+        .recover(key)
         .await
-        .map_err(|e| format!("recover: {}", redact_secret(&e.to_string(), key)))
+        .map_err(|error| recovery_failure("Could not unlock secret storage", &error).into())
 }
 
 /// Sets up recovery: secret storage, a server-side key backup and the
 /// cross-signing secrets in it. Waits until the room keys this device holds
 /// are uploaded, then returns the new recovery key, which the page shows once
 /// (an optional passphrase unlocks it as well).
-pub async fn backend_enable_recovery(state: &BackendState, passphrase: Option<&str>) -> Result<String, String> {
+pub async fn backend_enable_recovery(state: &BackendState, passphrase: Option<&str>) -> Result<String, CommandError> {
+    let _lifecycle = state.lifecycle.lock().await;
     let client = client_of(state)?;
-    let recovery = client.encryption().recovery();
+    let encryption = client.encryption();
+    let has_secret_storage = encryption
+        .secret_storage()
+        .is_enabled()
+        .await
+        .map_err(|error| ApiFailure::sdk("unknown", "Could not check secret storage", true, &error))?;
+    if has_secret_storage {
+        return Err(ApiFailure::new("unknown", "Secret storage already exists", false).into());
+    }
+    let recovery = encryption.recovery();
     let enable = recovery.enable().wait_for_backups_to_upload();
     let enable = match passphrase {
         Some(passphrase) if !passphrase.is_empty() => enable.with_passphrase(passphrase),
         _ => enable,
     };
-    enable.await.map_err(|e| {
-        let message = e.to_string();
-        format!(
-            "enable recovery: {}",
-            passphrase.map_or(message.clone(), |secret| redact_secret(&message, secret))
-        )
-    })
+    enable.await.map_err(|error| recovery_failure("Could not set up secret storage and backup", &error).into())
+}
+
+fn recovery_failure(message: &'static str, error: &matrix_sdk::encryption::recovery::RecoveryError) -> ApiFailure {
+    use matrix_sdk::encryption::{recovery::RecoveryError, secret_storage::SecretStorageError};
+
+    match error {
+        RecoveryError::Sdk(error) | RecoveryError::SecretStorage(SecretStorageError::Sdk(error)) => {
+            ApiFailure::sdk("unknown", message, false, error)
+        }
+        _ => ApiFailure::new("unknown", message, false),
+    }
 }
 
 /// The session generation a media transfer belongs to: the running one, after
@@ -2131,13 +2277,14 @@ pub async fn backend_media_download(
 ) -> Result<crate::media::TransferInfo, String> {
     let (client, session) = media_session(state)?;
     let request = crate::media::request_for(source, thumbnail)?;
-    let data = client
-        .media()
-        .get_media_content(&request, true)
+    let media = client.media();
+    let data = tokio::time::timeout(Duration::from_secs(60), media.get_media_content(&request, true))
         .await
+        .map_err(|_| "media download timed out".to_string())?
         .map_err(|e| format!("media download: {e}"))?;
-    // The session may have changed while the bytes came in: then they are not for the page.
-    if session_state(state)?.0 != session {
+    // Hold the generation check through insertion, so logout cannot miss the new handle.
+    let inner = inner_of(state)?;
+    if inner.generation != session {
         return Err("stale session: the download finished after a session change".to_string());
     }
     state.media.open_download(session, data)
@@ -2154,8 +2301,12 @@ pub fn backend_media_close(state: &BackendState, handle: u64) -> Result<(), Stri
 }
 
 pub fn backend_media_upload_begin(state: &BackendState, mimetype: &str, size: u64) -> Result<crate::media::TransferInfo, String> {
-    let (_, session) = media_session(state)?;
-    state.media.open_upload(session, mimetype, size)
+    let inner = inner_of(state)?;
+    check_expected_session(&inner)?;
+    if inner.client.is_none() {
+        return Err("backend not started".to_string());
+    }
+    state.media.open_upload(inner.generation, mimetype, size)
 }
 
 pub fn backend_media_upload_append(state: &BackendState, handle: u64, offset: u64, data: &str) -> Result<u64, String> {
@@ -2213,40 +2364,57 @@ pub async fn backend_send_event(
     Ok(response.event_id.to_string())
 }
 
-/// Creates the cross-signing identity when the account has none yet. The
-/// server may require the password (user-interactive auth); without it the
-/// first attempt reports `M_FORBIDDEN`/`401` and the page asks for it.
-pub async fn backend_bootstrap_cross_signing(state: &BackendState, password: Option<&str>) -> Result<(), String> {
-    use matrix_sdk::ruma::api::client::uiaa::{AuthData, Password as UiaPassword};
+/// Creates the account's cross-signing identity. If the server requires UIA,
+/// the retry sends the password and the session from the first challenge.
+pub async fn backend_bootstrap_cross_signing(
+    state: &BackendState,
+    auth: Option<crate::devices::DeviceAuth>,
+) -> Result<serde_json::Value, CommandError> {
+    let _lifecycle = state.lifecycle.lock().await;
     let client = client_of(state)?;
-    let auth = match (password, client.user_id()) {
-        (Some(password), Some(user)) => Some(AuthData::Password(UiaPassword::new(
-            UserIdentifier::UserIdOrLocalpart(user.to_string()),
-            password.to_owned(),
-        ))),
-        _ => None,
-    };
-    client
-        .encryption()
-        .bootstrap_cross_signing_if_needed(auth)
-        .await
-        .map_err(|e| {
-            let message = e.to_string();
-            let message = match password {
-                Some(password) => redact_secret(&message, password),
-                None => message,
-            };
-            format!("cross-signing: {message}")
-        })
-}
-
-/// Removes a secret from an error text, in case a library quotes its input.
-pub(crate) fn redact_secret(message: &str, secret: &str) -> String {
-    let secret = secret.trim();
-    if secret.is_empty() {
-        message.to_owned()
+    let user = client.user_id().ok_or_else(|| "backend not started".to_string())?;
+    let encryption = client.encryption();
+    let pending = inner_of(state)?.cross_signing_session.clone();
+    if let Some(auth) = &auth {
+        if pending.is_none() || auth.session != pending {
+            return Err(ApiFailure::new("unknown", "Start cross-signing authentication again", true).into());
+        }
     } else {
-        message.replace(secret, "[redacted]")
+        // A previous attempt can leave a local cross-signing identity before
+        // the server accepts its keys. Check the server even after a restart.
+        use matrix_sdk::ruma::api::client::keys::get_keys::v3::Request;
+        let mut query = Request::new();
+        query.device_keys.insert(user.to_owned(), Vec::new());
+        let keys = client.send(query).await.map_err(|error| {
+            ApiFailure::sdk("unknown", "Could not check the cross-signing keys", true, &error.into())
+        })?;
+        if keys.master_keys.contains_key(user) {
+            inner_of(state)?.cross_signing_session = None;
+            return Ok(serde_json::json!({ "bootstrapped": true }));
+        }
+        if !keys.failures.is_empty() {
+            return Err(ApiFailure::new("unknown", "Could not check the cross-signing keys", true).into());
+        }
+    }
+    // This reuses the SDK's locally created keys for each attempt, including the UIA retry.
+    let auth_data = auth.as_ref().map(|auth| crate::devices::password_auth(user.as_str(), auth));
+    let result = encryption.bootstrap_cross_signing(auth_data).await;
+    match result {
+        Ok(()) => {
+            inner_of(state)?.cross_signing_session = None;
+            Ok(serde_json::json!({ "bootstrapped": true }))
+        }
+
+        Err(error) => {
+            if let Some(uia) = error
+                .as_uiaa_response()
+                .and_then(|info| crate::devices::uia_challenge(info, auth.as_ref()))
+            {
+                inner_of(state)?.cross_signing_session = uia["session"].as_str().map(str::to_owned);
+                return Ok(serde_json::json!({ "uia": uia }));
+            }
+            Err(ApiFailure::sdk("unknown", "Could not set up cross-signing", false, &error).into())
+        }
     }
 }
 
@@ -2297,6 +2465,7 @@ mod directory_tests;
 #[cfg(test)]
 mod tests {
     mod presence;
+    mod threads;
 
     use super::*;
     use serde_json::{json, Value};
@@ -2735,16 +2904,6 @@ mod tests {
     // --- sync feed and wait behaviour ----------------------------------------------
 
     #[tokio::test]
-    async fn feed_queues_in_order_and_drops_oldest_beyond_32() {
-        let feed = SyncFeed::default();
-        for i in 0..33u32 {
-            feed.push(json!({ "seq": i }));
-        }
-        assert_eq!(pop_delta(&feed).unwrap().unwrap(), json!({ "seq": 1 }));
-        assert_eq!(pop_delta(&feed).unwrap().unwrap(), json!({ "seq": 2 }));
-    }
-
-    #[tokio::test]
     async fn wait_returns_queued_deltas_first() {
         let feed = SyncFeed::default();
         feed.push(json!({ "seq": 1 }));
@@ -2936,7 +3095,79 @@ mod tests {
             state_key: None,
             txn_id: None,
             media: None,
+            thread: None,
+            new_content: None,
+            redacts: None,
         }
+    }
+
+    #[test]
+    fn summaries_carry_edit_content_and_redaction_targets() {
+        let edit = summarize_value(
+            &json!({
+                "type": "m.room.message",
+                "content": {
+                    "body": "* fallback",
+                    "m.new_content": { "msgtype": "m.text", "body": "actual edit" }
+                }
+            }),
+            Some(1),
+            false,
+        );
+        assert_eq!(json!(edit)["newContent"]["body"], "actual edit");
+
+        for event in [
+            json!({ "type": "m.room.redaction", "redacts": "$old", "content": {} }),
+            json!({ "type": "m.room.redaction", "content": { "redacts": "$old" } }),
+        ] {
+            let redaction = summarize_value(&event, Some(2), false);
+            assert_eq!(json!(redaction)["redacts"], "$old");
+        }
+    }
+
+    #[test]
+    fn a_thread_root_carries_the_servers_reply_count() {
+        let root = summarize_value(
+            &json!({
+                "event_id": "$root", "sender": "@a:hs", "type": "m.room.message",
+                "content": { "msgtype": "m.text", "body": "start" },
+                "unsigned": { "m.relations": { "m.thread": {
+                    "count": 3, "current_user_participated": true,
+                    "latest_event": { "sender": "@b:hs", "origin_server_ts": 99 }
+                } } }
+            }),
+            Some(5),
+            false,
+        );
+        assert_eq!(
+            root.thread,
+            Some(ThreadSummary {
+                count: 3,
+                participated: true,
+                latest_sender: Some("@b:hs".to_owned()),
+                latest_ts: Some(99),
+            })
+        );
+        let plain = summarize_value(
+            &json!({ "event_id": "$p", "sender": "@a:hs", "type": "m.room.message",
+                     "content": { "body": "x" }, "unsigned": { "m.relations": {} } }),
+            None,
+            false,
+        );
+        assert_eq!(plain.thread, None);
+        let reply = summarize_value(
+            &json!({
+                "event_id": "$r", "sender": "@b:hs", "type": "m.room.message",
+                "content": { "body": "re", "m.relates_to": {
+                    "rel_type": "m.thread", "event_id": "$root", "is_falling_back": true,
+                    "m.in_reply_to": { "event_id": "$root" } } }
+            }),
+            None,
+            false,
+        );
+        let relation = reply.relation.expect("a relation");
+        assert_eq!(relation.rel_type.as_deref(), Some("m.thread"));
+        assert_eq!(relation.is_falling_back, Some(true));
     }
 
     #[test]
@@ -3270,12 +3501,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn secrets_are_redacted_from_error_texts() {
-        assert_eq!(redact_secret("bad key EsTc abcd", " EsTc abcd "), "bad key [redacted]");
-        assert_eq!(redact_secret("nothing", ""), "nothing");
-    }
-
     #[tokio::test]
     async fn a_token_login_creates_the_session_like_a_password_login() {
         let mock = MockHomeserver::start(vec![login_response("@alice:example.com", "DEV-T1")]);
@@ -3293,8 +3518,215 @@ mod tests {
             .expect("a login request");
         assert!(login.contains("\"type\":\"m.login.token\""), "{login}");
         assert!(login.contains("\"refresh_token\":true"), "{login}");
-        assert!(store_dir_at(&base, &mock.url, "@alice:example.com").unwrap().exists());
+        let dir = store_dir_at(&base, &mock.url, "@alice:example.com").unwrap();
+        let metadata = std::fs::read_to_string(session_path(&dir)).unwrap();
+        assert!(!metadata.contains("loginToken123"));
+        let fields: Value = serde_json::from_str(&metadata).unwrap();
+        assert_eq!(fields.as_object().unwrap().len(), 3);
         backend_logout(&state, true).await.expect("logout");
+    }
+
+    #[tokio::test]
+    async fn authentication_errors_exclude_server_supplied_text_and_create_no_session() {
+        let mock = MockHomeserver::with_routes(vec![], |method, path, _| {
+            (method == "POST" && path.ends_with("/login")).then(|| (403, json!({
+                "errcode": "M_FORBIDDEN",
+                "error": "fixture-password fixture-one-time-token",
+            })))
+        });
+        let base = temp_dir("private-login");
+        let state = BackendState::default();
+        let password = backend_login(&state, &base, &mock.url, "alice", "fixture-password", "Diddy")
+            .await
+            .unwrap_err();
+        let sso = backend_login_token(&state, &base, &mock.url, "fixture-one-time-token", "Diddy")
+            .await
+            .unwrap_err();
+        let password = serde_json::to_value(password).unwrap();
+        assert_eq!(serde_json::to_value(sso).unwrap(), password);
+        assert_eq!(password, json!({
+            "code": "auth_failed",
+            "message": "The homeserver rejected the login",
+            "retryable": false,
+            "status": 403,
+            "errcode": "M_FORBIDDEN",
+        }));
+        assert!(!base.join("backend").exists());
+    }
+
+    #[tokio::test]
+    async fn recovery_errors_exclude_server_supplied_text_and_existing_secret_storage_is_kept() {
+        let mock = MockHomeserver::with_routes(vec![], |method, path, _| {
+            if method == "GET" && path.ends_with("/m.secret_storage.default_key") {
+                Some((200, json!({ "key": "fixture-key-id" })))
+            } else if method == "GET" && path.ends_with("/m.secret_storage.key.fixture-key-id") {
+                Some((403, json!({ "errcode": "M_FORBIDDEN", "error": "fixture-private-recovery-key" })))
+            } else {
+                None
+            }
+        });
+        let client = build_login_client(&mock.url).await.unwrap();
+        client.restore_session(MatrixSession {
+            meta: SessionMeta {
+                user_id: "@alice:example.com".try_into().unwrap(),
+                device_id: "DEV".into(),
+            },
+            tokens: SessionTokens { access_token: "fixture-access-token".to_owned(), refresh_token: None },
+        }).await.unwrap();
+        let state = BackendState::default();
+        install_test_client(&state, client);
+        let error = backend_recover(&state, "fixture-private-recovery-key").await.unwrap_err();
+        let error = serde_json::to_value(error).unwrap();
+        assert_eq!(error["message"], "Could not unlock secret storage");
+        assert_eq!(error["status"], 403);
+        assert_eq!(error["errcode"], "M_FORBIDDEN");
+        assert!(!error.to_string().contains("fixture-private-recovery-key"));
+        let error = backend_enable_recovery(&state, Some("fixture-private-recovery-key")).await.unwrap_err();
+        assert_eq!(serde_json::to_value(error).unwrap()["message"], "Secret storage already exists");
+        assert!(!mock.requests().iter().any(|request| request.starts_with("PUT")));
+    }
+
+    #[tokio::test]
+    async fn soft_logout_reauthenticates_only_the_saved_device_and_keeps_its_keys() {
+        let user = "@alice:example.com";
+        let device = "DEV";
+        let mut renewed = login_response(user, device);
+        renewed["access_token"] = json!("renewed-access-token");
+        renewed["refresh_token"] = json!("renewed-refresh-token");
+        let expired = Arc::new(AtomicBool::new(true));
+        let sync_expired = expired.clone();
+        let mock = MockHomeserver::with_routes(
+            vec![
+                login_response(user, device),
+                login_response("@other:example.com", device),
+                login_response(user, "WRONG-DEVICE"),
+                renewed,
+            ],
+            move |_, path, _| {
+                if path.contains("/sync") && sync_expired.load(Ordering::SeqCst) {
+                    return Some((401, json!({"errcode": "M_UNKNOWN_TOKEN", "error": "expired", "soft_logout": true})));
+                }
+                if path.ends_with("/refresh") {
+                    return Some((403, json!({"errcode": "M_FORBIDDEN", "error": "refresh expired"})));
+                }
+                None
+            },
+        );
+        let base = temp_dir("reauth");
+        let state = BackendState::default();
+        let initial = run_login(&state, &base, &mock.url, user, "fixture-password", "Diddy").await.unwrap();
+        let dir = store_dir_at(&base, &mock.url, user).unwrap();
+        let store = SecretStore::new(dir.clone());
+        let initial_secrets = store.load().unwrap();
+        let initial_key = client_of(&state).unwrap().encryption().ed25519_key().await.unwrap();
+
+        let terminal = tokio::time::timeout(Duration::from_secs(5), backend_wait_sync(&state)).await.unwrap().unwrap();
+        assert_eq!(terminal["stopped"], true);
+        assert_eq!(terminal["softLogout"], true, "{terminal}");
+
+        for _ in 0..2 {
+            let error = backend_reauthenticate(&state, &base, &mock.url, user, Some("fixture-password"), None)
+                .await.unwrap_err();
+            assert_eq!(serde_json::to_value(error).unwrap()["code"], "auth_failed");
+            assert_eq!(store.load().unwrap(), initial_secrets);
+            assert_eq!(session_state(&state).unwrap(), (initial.session, true));
+        }
+
+        expired.store(false, Ordering::SeqCst);
+        let same = backend_reauthenticate(&state, &base, &mock.url, user, None, Some("fixture-token")).await.unwrap();
+        assert_eq!(same.device_id, initial.device_id);
+        let saved = store.load().unwrap();
+        assert_eq!(saved.store_passphrase, initial_secrets.store_passphrase);
+        assert_eq!(saved.access_token, "renewed-access-token");
+        assert_eq!(saved.refresh_token.as_deref(), Some("renewed-refresh-token"));
+        assert_eq!(client_of(&state).unwrap().encryption().ed25519_key().await.as_deref(), Some(initial_key.as_str()));
+        let requests = mock.requests();
+        let bodies: Vec<Value> = requests.iter().filter_map(|line| {
+            let (request, body) = line.split_once("/login ")?;
+            request.starts_with("POST").then(|| serde_json::from_str(body).unwrap())
+        }).collect();
+        assert_eq!(bodies.len(), 4);
+        assert!(bodies[0]["device_id"].is_null());
+        for body in &bodies[1..] {
+            assert_eq!(body["device_id"], "DEV");
+        }
+        backend_logout(&state, true).await.unwrap();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn server_logout_failure_keeps_the_session_and_explicit_local_removal_skips_the_server() {
+        let mock = MockHomeserver::with_routes(
+            vec![login_response("@alice:example.com", "DEV")],
+            |method, path, _| (method == "POST" && path.ends_with("/logout"))
+                .then(|| (403, json!({"errcode": "M_FORBIDDEN", "error": "arbitrary server text"}))),
+        );
+        let base = temp_dir("logout-unconfirmed");
+        let state = BackendState::default();
+        let session = run_login(&state, &base, &mock.url, "@alice:example.com", "pw", "Diddy").await.unwrap();
+        let dir = store_dir_at(&base, &mock.url, "@alice:example.com").unwrap();
+        let error = backend_logout(&state, false).await.unwrap_err();
+        let error = serde_json::to_value(error).unwrap();
+        assert_eq!(error["code"], "logout_unconfirmed");
+        assert_eq!(error["status"], 403);
+        assert!(!error.to_string().contains("arbitrary server text"));
+        assert_eq!(session_state(&state).unwrap(), (session.session, true));
+        assert!(session_path(&dir).exists());
+        assert!(SecretStore::new(dir.clone()).load().is_some());
+        backend_logout(&state, true).await.unwrap();
+        assert!(!dir.exists());
+        assert_eq!(mock.requests().iter().filter(|line| line.starts_with("POST") && line.contains("/logout ")).count(), 1);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn sync_emits_global_account_data_without_room_changes_then_stops_on_plain_401() {
+        let responses = AtomicU32::new(0);
+        let mock = MockHomeserver::with_routes(vec![], move |_, path, _| {
+            if !path.contains("/sync") { return None; }
+            if responses.fetch_add(1, Ordering::SeqCst) == 0 {
+                Some((200, json!({
+                    "next_batch": "account-data-update",
+                    "account_data": { "events": [
+                        { "type": "m.direct", "content": {} },
+                        { "type": "app.diddy.example", "content": {"value": true} }
+                    ]}
+                })))
+            } else {
+                Some((401, json!({ "error": "arbitrary server text" })))
+            }
+        });
+        let client = build_login_client(&mock.url).await.unwrap();
+        client.restore_session(MatrixSession {
+            meta: SessionMeta { user_id: "@alice:example.com".try_into().unwrap(), device_id: "DEV".into() },
+            tokens: SessionTokens { access_token: "fixture-token".into(), refresh_token: None },
+        }).await.unwrap();
+        let feed = Arc::new(SyncFeed::default());
+        let task = start_sync(client, feed.clone());
+        let delta = wait_sync(&feed, Duration::from_secs(3)).await.unwrap();
+        assert_eq!(delta["nextBatch"], "account-data-update");
+        assert_eq!(delta["rooms"], json!([]));
+        assert_eq!(delta["accountData"], json!(["m.direct", "app.diddy.example"]));
+        let terminal = wait_sync(&feed, Duration::from_secs(3)).await.unwrap();
+        assert_eq!(terminal["stopped"], true, "{terminal}");
+        assert_eq!(terminal["failure"]["code"], "auth_failed");
+        assert_eq!(terminal["failure"]["status"], 401);
+        assert!(terminal["failure"].get("errcode").is_none());
+        assert!(!terminal.to_string().contains("arbitrary server text"));
+        tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn overflow_signals_a_gap_before_delivering_retained_deltas() {
+        let feed = SyncFeed::default();
+        for seq in 0..35 {
+            feed.push(json!({ "seq": seq }));
+        }
+        assert_eq!(pop_delta(&feed).unwrap(), Some(json!({"gap": true})));
+        for seq in 3..35 {
+            assert_eq!(pop_delta(&feed).unwrap(), Some(json!({"seq": seq})));
+        }
+        assert_eq!(pop_delta(&feed).unwrap(), None);
     }
 
     #[tokio::test]
@@ -3335,9 +3767,9 @@ mod tests {
     async fn encryption_and_recovery_need_a_session() {
         let state = BackendState::default();
         assert_eq!(backend_encryption_state(&state).await.unwrap_err(), "backend not started");
-        assert_eq!(backend_recover(&state, "key").await.unwrap_err(), "backend not started");
+        assert_eq!(backend_recover(&state, "key").await.unwrap_err().to_string(), "backend not started");
         assert_eq!(
-            backend_bootstrap_cross_signing(&state, Some("pw")).await.unwrap_err(),
+            backend_bootstrap_cross_signing(&state, None).await.unwrap_err().to_string(),
             "backend not started"
         );
     }

@@ -276,6 +276,30 @@ test('backend errors reject with the plain message; garbage lines are ignored', 
   assert.ok(logs.some((line) => line.includes('request rejected without id')));
 });
 
+test('structured sidecar errors keep HTTP status and Matrix errcode', async () => {
+  const { backend, children } = setup();
+  const call = backend.invoke('backend_reauthenticate', {
+    homeserver: 'https://hs',
+    user: '@alice:hs',
+    password: 'fixture-password',
+  });
+  await tick();
+  const child = children[0];
+  const request = child.requests[0] ?? (await child.nextRequest());
+  const error = {
+    code: 'auth_failed',
+    message: 'The homeserver rejected the login',
+    retryable: false,
+    status: 403,
+    errcode: 'M_FORBIDDEN',
+  };
+  child.reply({ id: request.id, ok: false, error });
+  await assert.rejects(call, (failure) => {
+    assert.deepEqual(failure.details, error);
+    return failure.message === error.message;
+  });
+});
+
 test('an oversized answer fails its own call and the stream keeps working', async () => {
   const { backend, children, logs } = setup({ maxResponseChars: 256 });
   const big = backend.invoke('backend_rooms');
@@ -413,6 +437,29 @@ test('close() resolves as soon as the sidecar exits by itself on stdin EOF', asy
   await setup().backend.close();
 });
 
+test('stop closes the session without preventing a later start in the same window', async () => {
+  const { backend, children } = setup({ killGraceMs: 10000 });
+  const wait = backend.invoke('backend_wait_sync');
+  const rejected = assert.rejects(wait, /Rust backend/);
+  await tick();
+  const child = children[0];
+  const stopping = backend.stop();
+  const who = backend.invoke('backend_whoami');
+  await rejected;
+  await tick();
+  assert.equal(child.stdinEnded, true);
+  assert.equal(children.length, 1, 'a new process waits for the old store to close');
+  child.exit(0);
+  await stopping;
+  await tick();
+  const next = children[1];
+  const request = next.requests[0] ?? (await next.nextRequest());
+  next.reply({ id: request.id, ok: true, value: 'restored' });
+  assert.equal(await who, 'restored');
+  next.once('stdin-end', () => next.exit(0));
+  await backend.close();
+});
+
 test('passwords and other arguments never reach the log', async () => {
   const secret = 'hunter2-very-secret';
   const { backend, children, logs } = setup();
@@ -430,6 +477,14 @@ test('passwords and other arguments never reach the log', async () => {
   child.stderr.write('backend: sync error: something\n');
   child.reply({ id: request.id, ok: false, error: 'login: M_FORBIDDEN' });
   await assert.rejects(login, { message: 'login: M_FORBIDDEN' });
+  for (const [command, secretArg] of [['backend_login_token', 'token'], ['backend_recover', 'key']]) {
+    const operation = backend.invoke(command, { [secretArg]: secret });
+    const privateRequest = await child.nextRequest();
+    assert.equal(privateRequest.cmd, command);
+    assert.equal(privateRequest.args[secretArg], secret);
+    child.reply({ id: privateRequest.id, ok: false, error: 'request failed' });
+    await assert.rejects(operation, { message: 'request failed' });
+  }
   // A timeout and a crash with a login pending log too — still without arguments.
   const slow = createRustBackend({
     binary: '/b',
@@ -570,6 +625,7 @@ test('backpressure queues writes, drops timed-out requests before writing, and c
 
 test('main.cjs restricts backend_* commands to the main window and waits for close on will-quit', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  assert.match(main, /native_session_deactivate: mainWindowCommand\(\(\) => rustBackend\.stop\(\)\)/);
   assert.match(main, /profilesByContents\.has\(sender\?\.id\)/);
   assert.match(main, /windows\.get\('main'\)\?\.webContents !== sender/);
   assert.match(main, /will-quit', \(event\) =>/);
@@ -625,7 +681,7 @@ test('the real diddy-backend answers through this client', { skip: !realBinary &
     await assert.rejects(backend.invoke('backend_restore', { homeserver: 'https://hs.example', user: 'alice' }), /full user id/);
     await assert.rejects(
       backend.invoke('backend_login', { homeserver: 'http://127.0.0.1:1', user: '@a:b', password: 'pw-123456' }),
-      /missing field `deviceName`/
+      /Invalid backend arguments/
     );
   } finally {
     await backend.close();

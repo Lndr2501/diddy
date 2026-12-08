@@ -59,26 +59,36 @@ export type ReplyTarget = {
   eventId: string;
   /** Set when the answer goes into a thread: the thread's root event. */
   threadRootId?: string;
+  /**
+   * Only with `threadRootId`: the answered event is just the newest of the thread (a plain thread
+   * message), not a message the user chose to answer. Sent as `is_falling_back: true`.
+   */
+  fallback?: boolean;
 };
 
 /**
  * A reply: the message plus `m.in_reply_to`. In a thread the relation is
  * `m.thread` on the root with `is_falling_back: false`, as the composer sends it.
  */
-export const buildReplyContent = (
-  content: RelationMessageContent,
-  target: ReplyTarget
-): Record<string, unknown> => {
-  const message = requireContent(content);
+export const replyRelation = (target: ReplyTarget): Record<string, unknown> => {
   const relatesTo: Record<string, unknown> = {
     'm.in_reply_to': { event_id: requireText('replyToEventId', target?.eventId) },
   };
   if (target.threadRootId !== undefined) {
     relatesTo.event_id = requireText('threadRootId', target.threadRootId);
     relatesTo.rel_type = 'm.thread';
-    relatesTo.is_falling_back = false;
+    relatesTo.is_falling_back = target.fallback === true;
   }
-  return { ...message, 'm.relates_to': relatesTo };
+  return relatesTo;
+};
+
+/** The reply (or thread) relation of a message: the content plus `m.relates_to`. */
+export const buildReplyContent = (
+  content: RelationMessageContent,
+  target: ReplyTarget
+): Record<string, unknown> => {
+  const message = requireContent(content);
+  return { ...message, 'm.relates_to': replyRelation(target) };
 };
 
 /**

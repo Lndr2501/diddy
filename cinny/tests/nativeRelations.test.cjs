@@ -18,6 +18,7 @@ vm.runInNewContext(compiled, { exports: mod, require, Promise }, { filename });
 const {
   RelationInputError,
   buildReplyContent,
+  replyRelation,
   buildEditContent,
   buildReactionContent,
   sendReply,
@@ -160,4 +161,26 @@ test('senders reject bad input without calling the sidecar', async () => {
     'replyToEventId'
   );
   assert.equal(session.calls.length, 0);
+});
+
+test('a plain thread message answers the newest message of the thread as a fallback', () => {
+  const built = plain(
+    buildReplyContent(
+      { msgtype: 'm.text', body: 'hi' },
+      { eventId: '$last:x', threadRootId: '$root:x', fallback: true }
+    )
+  );
+  assert.deepEqual(built['m.relates_to'], {
+    'm.in_reply_to': { event_id: '$last:x' },
+    event_id: '$root:x',
+    rel_type: 'm.thread',
+    is_falling_back: true,
+  });
+});
+
+test('the reply relation alone can be built for events without a msgtype (stickers)', () => {
+  assert.deepEqual(plain(replyRelation({ eventId: '$e:x' })), {
+    'm.in_reply_to': { event_id: '$e:x' },
+  });
+  assert.equal(plain(replyRelation({ eventId: '$e:x', threadRootId: '$r:x' })).is_falling_back, false);
 });

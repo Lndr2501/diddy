@@ -60,6 +60,16 @@ export type BackendRelation = {
   eventId: string | null;
   key: string | null;
   inReplyTo: string | null;
+  /** On a thread message: the `m.in_reply_to` is only a fallback, not a real reply. */
+  isFallingBack?: boolean;
+};
+
+/** The server's reply count of a thread root (`unsigned.m.relations.m.thread`). */
+export type BackendThreadSummary = {
+  count: number;
+  participated: boolean;
+  latestSender?: string;
+  latestTs?: number;
 };
 
 export type BackendMessage = {
@@ -78,6 +88,12 @@ export type BackendMessage = {
   txnId?: string;
   /** An attachment's `url` or encrypted `file`, `info` and `filename` (#298). */
   media?: Record<string, unknown>;
+  /** On a thread root: the reply count and last reply. */
+  thread?: BackendThreadSummary;
+  /** Authoritative replacement content of an edit. */
+  newContent?: Record<string, unknown>;
+  /** Target of an m.room.redaction event. */
+  redacts?: string;
 };
 
 /** One history page: oldest first, and the token for the page before it (`null` at the start). */
@@ -139,6 +155,21 @@ export const backendRoomHistory = (
   from?: string | null,
   limit?: number
 ): Promise<BackendHistoryPage> => invoke('backend_room_history', { roomId, from, limit });
+
+/** A page of a thread: the root (first page only), replies with their edits and reactions, oldest first. */
+export type BackendThreadPage = {
+  root?: BackendMessage;
+  messages: BackendMessage[];
+  prevBatch: string | null;
+};
+
+/** The replies of the thread under `rootId` (the newest page without `from`), sidecar only. */
+export const backendRoomThread = (
+  roomId: string,
+  rootId: string,
+  from?: string | null,
+  limit?: number
+): Promise<BackendThreadPage> => invoke('backend_room_thread', { roomId, rootId, from, limit });
 
 export const backendInvites = (): Promise<BackendInvite[]> => invoke('backend_invites');
 
@@ -272,8 +303,8 @@ export const backendEnableRecovery = (passphrase?: string): Promise<{ recoveryKe
   invoke('backend_enable_recovery', passphrase ? { passphrase } : undefined);
 
 /** Creates the cross-signing identity if the account has none; the server may want the password. */
-export const backendBootstrapCrossSigning = (password?: string): Promise<void> =>
-  invoke('backend_bootstrap_cross_signing', password ? { password } : undefined);
+export const backendBootstrapCrossSigning = (auth?: BackendPasswordAuth): Promise<BackendBootstrapResult> =>
+  invoke('backend_bootstrap_cross_signing', auth ? { auth } : undefined);
 
 /** One of the account's own devices (sidecar only). */
 export type BackendDevice = {
@@ -297,11 +328,16 @@ export type BackendUiaInfo = {
   flows: Array<{ stages?: string[] }>;
   completed?: string[];
   params?: unknown;
-  session?: string;
+  session?: string | null;
   /** Set when the previous attempt failed (e.g. `M_FORBIDDEN` for a wrong password). */
   errcode?: string;
+  status?: number;
   error?: string;
 };
+
+export type BackendPasswordAuth = { password: string; session?: string };
+
+export type BackendBootstrapResult = { bootstrapped: true } | { uia: BackendUiaInfo };
 
 export type BackendDeleteDevicesResult =
   | { deleted: true }
@@ -315,7 +351,7 @@ export type BackendDeleteDevicesResult =
  */
 export const backendDeleteDevices = (
   deviceIds: string[],
-  auth?: { password: string; session?: string }
+  auth?: BackendPasswordAuth
 ): Promise<BackendDeleteDevicesResult> =>
   invoke('backend_delete_devices', auth ? { deviceIds, auth } : { deviceIds });
 
@@ -412,3 +448,10 @@ export const backendSetTyping = (
 
 export const backendRoomMembers = (roomId: string): Promise<BackendRoomMember[]> =>
   invoke('backend_room_members', { roomId });
+
+/** Reuses the device identity and encrypted store saved for this account. */
+export const backendReauthenticate = (
+  homeserver: string,
+  user: string,
+  credential: { password: string } | { token: string }
+): Promise<BackendSession> => invoke('backend_reauthenticate', { homeserver, user, ...credential });

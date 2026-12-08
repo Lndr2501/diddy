@@ -11,7 +11,8 @@
  *   Tauri shell has no `backend_info`; it is reported with the ten stage-1
  *   commands.
  * - Login, restore, logout, suspend and shutdown run one after another. Every
- *   one of them moves the local epoch on, and data calls carry the backend's
+ *   one of them moves the local epoch on, except an unconfirmed logout.
+ *   Data calls carry the backend's
  *   session number: an answer that belongs to an earlier session never
  *   reaches the caller (`stale_session`), and the backend refuses a late call
  *   for a replaced session before it touches the new one.
@@ -29,9 +30,14 @@ import {
   classifyBackendError,
 } from './matrixBackendContract';
 import { BackendSyncDelta, runBackendSyncLoop } from './backendSyncLoop';
-import { NativeBackendError, asNativeError, staleError } from './nativeBackendError';
+import { NativeBackendError, asNativeError, asPrivateNativeError, staleError } from './nativeBackendError';
 import type { DesktopMatrixSession, SessionIdentity } from './matrixSession';
-import type { BackendEncryptionState, BackendLoginFlows } from './rustBackend';
+import type {
+  BackendBootstrapResult,
+  BackendEncryptionState,
+  BackendLoginFlows,
+  BackendPasswordAuth,
+} from './rustBackend';
 
 export type NativeInvoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -95,6 +101,20 @@ export type NativeSupport = {
   capabilities: BackendCapabilities;
 };
 
+// Commands used by the renderer's login, room list, timeline and composer.
+export const NATIVE_RENDERER_COMMANDS = [
+  ...CAPABILITY_COMMANDS.login,
+  ...CAPABILITY_COMMANDS.restore,
+  ...CAPABILITY_COMMANDS.rooms,
+  ...CAPABILITY_COMMANDS.sync,
+  ...CAPABILITY_COMMANDS.history,
+  'backend_logout',
+  'backend_room_state',
+  'backend_get_account_data',
+  'backend_send_message',
+  'backend_send_event',
+] as const;
+
 type BackendInfo = { protocol: number; commands: string[]; session: number; active: boolean };
 type SessionAnswer = SessionIdentity & { session?: number };
 
@@ -157,6 +177,11 @@ export class NativeSession implements DesktopMatrixSession {
     return this.state;
   }
 
+  /** A renderer may keep account data only while this generation is active. */
+  activeGeneration(): number | undefined {
+    return this.state === 'syncing' ? this.epoch : undefined;
+  }
+
   identity(): SessionIdentity | undefined {
     if (!this.current) return undefined;
     const { userId, deviceId, homeserver } = this.current;
@@ -189,9 +214,12 @@ export class NativeSession implements DesktopMatrixSession {
     try {
       const info = await this.deps.invoke<BackendInfo>('backend_info');
       const commands = new Set(Array.isArray(info?.commands) ? info.commands : []);
+      const protocol = typeof info?.protocol === 'number' ? info.protocol : 1;
+      const available = protocol >= 2 && NATIVE_RENDERER_COMMANDS.every((cmd) => commands.has(cmd));
       this.support = {
-        available: true,
-        protocol: typeof info?.protocol === 'number' ? info.protocol : 1,
+        available,
+        ...(!available ? { reason: 'not_installed' as const } : {}),
+        protocol,
         commands,
         capabilities: capabilitiesOf(commands),
       };
@@ -203,7 +231,7 @@ export class NativeSession implements DesktopMatrixSession {
         return this.support;
       }
     }
-    // No `backend_info`: a stage-1 backend (the Tauri shell). Usable when whoami answers.
+    // Stage 1 remains callable through the bridge but cannot back the native renderer.
     try {
       await this.deps.invoke('backend_whoami');
     } catch (err) {
@@ -215,7 +243,8 @@ export class NativeSession implements DesktopMatrixSession {
     }
     const commands = new Set(STAGE1_COMMANDS);
     this.support = {
-      available: true,
+      available: false,
+      reason: 'not_installed',
       protocol: 1,
       commands,
       capabilities: capabilitiesOf(commands),
@@ -237,6 +266,14 @@ export class NativeSession implements DesktopMatrixSession {
     return this.start('backend_login_token', { homeserver, token, deviceName });
   }
 
+  reauthenticate(
+    homeserver: string,
+    user: string,
+    credential: { password: string } | { token: string }
+  ): Promise<SessionIdentity> {
+    return this.start('backend_reauthenticate', { homeserver, user, ...credential });
+  }
+
   restore(homeserver: string, user: string): Promise<SessionIdentity> {
     return this.start('backend_restore', { homeserver, user });
   }
@@ -255,8 +292,11 @@ export class NativeSession implements DesktopMatrixSession {
   }
 
   /** Unlocks the key backup of the account with the recovery key or passphrase. */
-  recover(key: string): Promise<void> {
-    return this.call('backend_recover', { key });
+  async recover(key: string): Promise<void> {
+    await this.call('backend_recover', { key }).catch((err) => {
+      throw asPrivateNativeError(err, 'Could not unlock secret storage');
+    });
+    this.emit({ type: 'recovery_unlocked' });
   }
 
   /** Sets up recovery and the key backup; resolves to the recovery key to show once. */
@@ -264,30 +304,32 @@ export class NativeSession implements DesktopMatrixSession {
     const answer = await this.call<{ recoveryKey: string }>(
       'backend_enable_recovery',
       passphrase ? { passphrase } : {}
-    );
+    ).catch((err) => {
+      throw asPrivateNativeError(err, 'Could not set up secret storage and backup');
+    });
+    this.emit({ type: 'recovery_enabled' });
     return answer.recoveryKey;
   }
 
-  bootstrapCrossSigning(password?: string): Promise<void> {
-    return this.call('backend_bootstrap_cross_signing', password ? { password } : {});
+  bootstrapCrossSigning(auth?: BackendPasswordAuth): Promise<BackendBootstrapResult> {
+    return this.call<BackendBootstrapResult>('backend_bootstrap_cross_signing', auth ? { auth } : {})
+      .catch((err) => {
+        throw asPrivateNativeError(err, 'Could not set up cross-signing');
+      });
   }
 
-  /**
-   * Logs out and deletes this device's store. `localOnly` does not ask the
-   * server (no network, or the user removes the session from this computer only).
-   */
+  /** Ends the server session before signing out, unless local removal was selected. */
   logout(localOnly = false): Promise<void> {
-    return this.step(async (epoch) => {
-      this.setState('stopped');
+    return this.enqueueLifecycle(async () => {
       try {
         await this.deps.invoke('backend_logout', this.bound(localOnly ? { localOnly } : {}));
-      } finally {
-        if (this.epoch === epoch) {
-          this.current = undefined;
-          this.setState('signed_out');
-          this.emit({ type: 'stopped', reason: 'logout' });
-        }
+      } catch (err) {
+        throw asNativeError(err);
       }
+      this.epoch += 1;
+      this.current = undefined;
+      this.setState('signed_out');
+      this.emit({ type: 'stopped', reason: 'logout' });
     });
   }
 
@@ -303,7 +345,7 @@ export class NativeSession implements DesktopMatrixSession {
 
   resume(): Promise<void> {
     return this.step(async (epoch) => {
-      if (this.current) this.startLoop(epoch);
+      if (this.current && this.state !== 'reauth_required') this.startLoop(epoch);
     });
   }
 
@@ -321,7 +363,8 @@ export class NativeSession implements DesktopMatrixSession {
    * session while the call was out.
    */
   async call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
-    const { epoch } = this;
+    const epoch = this.activeGeneration();
+    if (epoch === undefined) throw new NativeBackendError(staleError());
     if (this.support && !this.support.commands.has(cmd)) {
       throw new NativeBackendError({
         code: 'not_installed',
@@ -333,10 +376,10 @@ export class NativeSession implements DesktopMatrixSession {
     try {
       value = await this.deps.invoke<T>(cmd, this.bound(args));
     } catch (err) {
-      if (this.epoch !== epoch) throw new NativeBackendError(staleError());
+      if (this.activeGeneration() !== epoch) throw new NativeBackendError(staleError());
       throw asNativeError(err);
     }
-    if (this.epoch !== epoch) throw new NativeBackendError(staleError());
+    if (this.activeGeneration() !== epoch) throw new NativeBackendError(staleError());
     return value;
   }
 
@@ -349,16 +392,20 @@ export class NativeSession implements DesktopMatrixSession {
 
   /** Runs one lifecycle step after the ones before it, in a new epoch. */
   private step<T>(run: (epoch: number) => Promise<T>): Promise<T> {
-    const next = this.lifecycle.then(() => {
+    return this.enqueueLifecycle(() => {
       this.epoch += 1;
       return run(this.epoch);
     });
+  }
+
+  private enqueueLifecycle<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.lifecycle.then(run);
     this.lifecycle = next.catch(() => undefined);
     return next;
   }
 
   private start(
-    cmd: 'backend_login' | 'backend_login_token' | 'backend_restore',
+    cmd: 'backend_login' | 'backend_login_token' | 'backend_restore' | 'backend_reauthenticate',
     args: Record<string, unknown>
   ) {
     return this.step(async (epoch) => {
@@ -368,13 +415,14 @@ export class NativeSession implements DesktopMatrixSession {
         if (!this.support) await this.probe();
         answer = await this.deps.invoke<SessionAnswer>(cmd, args);
       } catch (err) {
-        const error = asNativeError(err);
+        const error =
+          cmd === 'backend_restore'
+            ? asNativeError(err)
+            : asPrivateNativeError(err, 'Could not log in');
         if (this.epoch === epoch) {
-          this.setState(this.current ? 'error' : 'signed_out');
-          this.emit({
-            type: 'error',
-            error: { code: error.code, message: error.message, retryable: error.retryable },
-          });
+          if (cmd === 'backend_reauthenticate') this.setState('reauth_required');
+          else this.setState(this.current ? 'error' : 'signed_out');
+          this.emit({ type: 'error', error: classifyBackendError(error) });
         }
         throw error;
       }
@@ -407,8 +455,8 @@ export class NativeSession implements DesktopMatrixSession {
           );
           if (delta.stopped) stopped = true;
           if (delta.softLogout) softLogout = true;
-          if (delta.stopped && delta.error) {
-            ended = classifyBackendError(delta.error);
+          if (delta.stopped && (delta.failure || delta.error)) {
+            ended = classifyBackendError(delta.failure ?? delta.error);
           }
           return delta;
         } catch (err) {
@@ -431,16 +479,20 @@ export class NativeSession implements DesktopMatrixSession {
   }
 
   private onDelta(delta: BackendSyncDelta) {
-    if (delta.error) {
+    if (delta.failure || delta.error) {
       // A failed sync the backend recovers from by itself (it backs off and retries).
       this.emit({
         type: 'error',
-        error: { ...classifyBackendError(delta.error), retryable: true },
+        error: { ...classifyBackendError(delta.failure ?? delta.error), retryable: true },
       });
       return;
     }
     // Syncing again: a later loss of the sidecar may be restored once more.
     this.reconnected = false;
+    if (delta.gap) {
+      this.emit({ type: 'sync_gap' });
+      return;
+    }
     if (delta.toDevice?.length) this.emit({ type: 'to_device', messages: delta.toDevice });
     if (delta.rtcEvents?.length) this.emit({ type: 'rtc', events: delta.rtcEvents });
     if (delta.roomKeys) {
@@ -452,6 +504,8 @@ export class NativeSession implements DesktopMatrixSession {
       type: 'sync',
       nextBatch: delta.nextBatch,
       roomIds: (delta.rooms ?? []).map((room) => room.roomId),
+      activityRoomIds: (delta.rooms ?? []).filter((room) => room.newEvents > 0).map((room) => room.roomId),
+      ...(delta.accountData?.length ? { accountData: delta.accountData } : {}),
       ...(delta.invitedRoomIds?.length ? { invitedRoomIds: delta.invitedRoomIds } : {}),
       ...(delta.leftRoomIds?.length ? { leftRoomIds: delta.leftRoomIds } : {}),
       ...(delta.ephemeral?.length ? { ephemeral: delta.ephemeral } : {}),
@@ -468,13 +522,18 @@ export class NativeSession implements DesktopMatrixSession {
       this.restore(identity.homeserver, identity.userId).catch(() => undefined);
       return;
     }
+    if (error.code === 'auth_failed' && softLogout && identity) {
+      this.setState('reauth_required');
+      this.emit({ type: 'error', error });
+      this.emit({ type: 'stopped', reason: 'soft_logout' });
+      return;
+    }
     this.setState(error.code === 'auth_failed' ? 'signed_out' : 'error');
-    this.emit({ type: 'error', error });
     if (error.code === 'auth_failed') {
       this.current = undefined;
-      // A soft logout keeps the device: the UI offers a new login for the same account.
-      this.emit({ type: 'stopped', reason: softLogout ? 'soft_logout' : error.message });
+      this.emit({ type: 'stopped', reason: error.message });
     }
+    this.emit({ type: 'error', error });
   }
 
   private setState(state: BackendSessionState) {

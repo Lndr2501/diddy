@@ -1,4 +1,5 @@
-import { createBrowserRouter, createHashRouter } from 'react-router-dom';
+import React from 'react';
+import { createBrowserRouter, createHashRouter, RouterProvider } from 'react-router-dom';
 import type { ClientConfig } from '../../../hooks/useClientConfig';
 import { nativeRoutes } from './nativeRoutes';
 
@@ -6,7 +7,7 @@ type NativeRouter = ReturnType<typeof createBrowserRouter>;
 let router: NativeRouter | undefined;
 
 /**
- * The router of an app that booted on the Rust backend (Router.tsx: `createRouter`). Built once:
+ * The router of an app that booted on the Rust backend. Built once:
  * App asks again on a window resize, and a new router would restart the native session boot.
  */
 export const createNativeRouter = (clientConfig: ClientConfig): NativeRouter => {
@@ -18,3 +19,7 @@ export const createNativeRouter = (clientConfig: ClientConfig): NativeRouter => 
   }
   return router;
 };
+
+export default function NativeRouterProvider({ clientConfig }: { clientConfig: ClientConfig }) {
+  return <RouterProvider router={createNativeRouter(clientConfig)} />;
+}

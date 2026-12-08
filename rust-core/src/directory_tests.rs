@@ -263,7 +263,7 @@ async fn profiles_are_read_and_written_field_by_field() {
         .invoke("backend_get_profile", json!({"userId": "@ghost:hs"}))
         .await
         .unwrap_err();
-    assert!(error.contains("M_NOT_FOUND"), "{error}");
+    assert!(error.to_string().contains("M_NOT_FOUND"), "{error}");
 
     // Only the display name: the avatar request is never sent.
     backend
@@ -310,7 +310,7 @@ async fn directory_commands_need_a_session() {
         ("backend_get_profile", json!({"userId": USER})),
         ("backend_set_profile", json!({"displayName": "x"})),
     ] {
-        assert_eq!(backend.invoke(cmd, args).await.unwrap_err(), "backend not started", "{cmd}");
+        assert_eq!(backend.invoke(cmd, args).await.unwrap_err().to_string(), "backend not started", "{cmd}");
     }
     std::fs::remove_dir_all(backend.data_dir()).unwrap();
 }

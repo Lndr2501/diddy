@@ -61,6 +61,11 @@ const electronCommands = () => {
 // Commands of the native session that only the sidecar serves: Tauri keeps the ten stage-1 backend
 // commands, and macOS moves to the Electron shell (#301) instead of growing a second implementation.
 const SIDECAR_ONLY = new Set(BACKEND_COMMANDS.filter((name) => libRs && !tauriCommands().includes(name)));
+const ELECTRON_NATIVE_COMMANDS = new Set([
+  'native_sso_start',
+  'native_sso_cancel',
+  'native_session_deactivate',
+]);
 
 test('the parsers find the command lists', { skip }, () => {
   assert.ok(tauriCommands().length >= 10);
@@ -82,12 +87,14 @@ test('the macOS-only allow-list only names real Tauri commands, and Linux does n
   }
 });
 
-test('Electron does not offer commands that Tauri lacks, except the Linux-only hotkey ones', { skip }, () => {
+test('Electron only adds its documented shell and sidecar commands', { skip }, () => {
   const tauri = new Set(tauriCommands());
   const extra = electronCommands().filter(
-    (name) => !tauri.has(name) && !LINUX_ONLY.has(name) && !SIDECAR_ONLY.has(name)
+    (name) =>
+      !tauri.has(name) && !LINUX_ONLY.has(name) && !SIDECAR_ONLY.has(name) && !ELECTRON_NATIVE_COMMANDS.has(name)
   );
   assert.deepEqual(extra, []);
+  for (const name of ELECTRON_NATIVE_COMMANDS) assert.ok(electronCommands().includes(name));
 });
 
 test('the Linux-only allow-list only names real Electron commands that Tauri does not have', { skip }, () => {

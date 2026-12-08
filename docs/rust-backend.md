@@ -325,7 +325,7 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   Er ist noch nicht in die Oberfläche eingehängt. Die Standardaktivierung
   regelt #302.
 - **Fähigkeiten:** Sie gelten nur, wenn das laufende Backend sie ankündigt.
-  `backend_info` (Vertragsversion 2, nur im Sidecar) liefert `protocol`,
+  `backend_info` (Vertragsversion 3, nur im Sidecar) liefert `protocol`,
   `commands`, `session` und `active`. Eine Fähigkeit zählt erst, wenn alle ihre
   Befehle da sind (`CAPABILITY_COMMANDS`). Kennt das Backend `backend_info`
   nicht, also die Tauri-Shell, meldet der Adapter Vertragsversion 1 mit den
@@ -370,27 +370,36 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   liefert die Login-Typen samt SSO-Anbietern. `backend_login_token` meldet mit
   dem einmaligen `m.login.token` an, den ein SSO-Ablauf zurückgibt. Beide
   nutzen denselben Ablauf wie der Passwort-Login (`run_login_with`): erst die
-  Anfrage ohne Store, dann der Store. OIDC (MSC3861) ist noch nicht
-  angebunden. Server mit OIDC-only bleiben vorerst beim JS-Client.
+  Anfrage ohne Store, dann der Store. Electron öffnet die Matrix-SSO-URL im
+  Systembrowser. Ein temporärer Loopback-Port mit einmaligem Callback-Pfad
+  liefert den Token an das wartende Login-Formular. Das Hauptfenster lädt
+  keine URL mit Token. Abbruch, Zeitablauf und Fensterschließung beenden den
+  Listener. Der Homeserver muss Loopback-Redirects erlauben. OIDC (MSC3861)
+  ist noch nicht angebunden.
 - **Abgelaufene Tokens:** Der Login fordert ein Refresh-Token an, der Client
   erneuert abgelaufene Access-Tokens (`handle_refresh_tokens`), und
   `save_refreshed_tokens` schreibt das neue Paar in Keychain bzw.
   `secrets.json`. Ein totes Token beendet die Sitzung wie bisher. Bei einem Soft
-  Logout trägt das Abschluss-Delta `softLogout: true`, und die UI bietet einen
-  neuen Login für dasselbe Konto an.
-- **Abmelden:** `backend_logout` mit `localOnly: true` fragt den Server nicht
-  und löscht nur den lokalen Store. Das ist für Offline-Fälle und für
-  „nur auf diesem Gerät entfernen“.
+  Logout trägt das Abschluss-Delta `softLogout: true`. Die UI merkt sich die
+  ausstehende Wiederanmeldung für den nächsten Start. `backend_reauthenticate`
+  sendet die gespeicherte Geräte-ID mit, prüft Benutzer- und Geräte-ID der
+  Antwort und ersetzt die Tokens im bestehenden Store.
+- **Abmelden:** `backend_logout` wartet auf die Bestätigung des Homeservers,
+  bevor es die Sitzung beendet und den Store löscht. Bei
+  `logout_unconfirmed` kann die Oberfläche erneut versuchen oder mit
+  `localOnly: true` den Store auf diesem Gerät löschen.
 - **Schlüssel:** `backend_encryption_state` liefert Cross-Signing, Backup
   (lokal und auf dem Server), Recovery-Status und ob das Gerät verifiziert ist.
   `backend_recover` entsperrt Secret Storage und das Backup mit
   Wiederherstellungsschlüssel oder Passphrase. `backend_enable_recovery`
   richtet beides ein und gibt den Schlüssel einmal zurück.
-  `backend_bootstrap_cross_signing` legt die Identität an, mit Passwort für die
-  UI-Auth. Fehlende Raumschlüssel holt der Client einzeln aus dem Backup
-  (`BackupDownloadStrategy::AfterDecryptionFailure`). Schlüssel, Passwort und
-  Token stehen nie in Fehlertexten (`redact_secret`, redigiertes
-  Argument-Parsing).
+  `backend_bootstrap_cross_signing` liefert bei UIA zunächst
+  `{ uia: { flows, session } }` und nimmt danach `auth: { password, session }`. Fehlende Raumschlüssel holt der Client einzeln aus dem Backup
+  (`BackupDownloadStrategy::AfterDecryptionFailure`). Nach dem Entsperren
+  versucht die offene Zeitleiste fehlgeschlagene Entschlüsselungen erneut.
+  Anmeldung, Recovery und UIA verwenden feste Meldungen mit HTTP-Status und
+  bekannten Matrix-Fehlercodes.
+  Ein bestehender Secret Store wird beim Einrichten von Recovery nicht ersetzt.
 - **Geräte (#312, nur Desktop):** `backend_devices` listet die eigenen Geräte
   (`deviceId`, `displayName`, `verified`, `lastSeenTs`, `lastSeenIp`,
   `isCurrent`), `backend_rename_device` setzt den Namen. `backend_delete_devices`
@@ -398,8 +407,8 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   `{ deleted: false, uia: { flows, session, … } }`, mit
   `auth: { password, session }` löscht es (`{ deleted: true }`); ein falsches
   Passwort liefert die Challenge erneut. Das Passwort steht nur im Argument
-  dieses Aufrufs, nie in Logs, Fehlertexten (`redact_secret`) oder
-  `session.json`. Das aktuelle Gerät lässt sich hier nicht löschen (Logout).
+  dieses Aufrufs. Die UIA-Antwort enthält nur die benötigten Felder und feste
+  Fehlermeldungen. Das aktuelle Gerät lässt sich hier nicht löschen (Logout).
   „Backup auf dem Server“, „Gerät verifiziert“ und „Backup aktiv“
   (`backup == "enabled"`) liefert schon `backend_encryption_state`. Code in
   `rust-core/src/devices.rs`. iOS und Android haben native Geräteverwaltung.
@@ -407,10 +416,10 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   übernommen. Sein Krypto-Store liegt in IndexedDB, und ein Key-Pool darf nicht
   von zwei SDK-Clients geschrieben werden. Gibt es für das Konto eine native
   Sitzung, wird sie wiederhergestellt. Sonst meldet sich die native Sitzung als
-  **neues Gerät** an und holt den Verlauf über Recovery oder Verifikation
-  (`recoveryStep`). Die JS-Sitzung und ihre Daten bleiben bis dahin unberührt.
-  Das ist der Rückweg. `canRemoveJsData` erlaubt das Aufräumen erst, wenn der
-  Verlauf lesbar ist.
+  **neues Gerät** an und holt den Verlauf über Recovery (`recoveryStep`).
+  Beim Überspringen bietet ein Banner die Wiederherstellung weiterhin an.
+  Ohne Sicherung lässt sich Recovery einrichten. Die gespeicherte JS-Sitzung
+  samt Schlüsseln dient als Rückweg.
 - **Store je Konto:** Verzeichnis und Keychain-Eintrag sind wie in Stufe 1 über
   Homeserver und kanonische Benutzer-ID geschlüsselt. Die Abnahme prüft, dass
   Login, Restore und Logout eines Kontos den Store des anderen nicht berühren.
@@ -421,10 +430,10 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   Phase 1 lesbar. Der Workflow `Backend acceptance` führt jetzt auch die vier
   Phasen des Sidecar-Kerns aus. Am 08.12.2026 lief das lokal auf macOS gegen
   Synapse 1.166.0 und die echte Keychain grün durch.
-- **Offen:** OIDC, die Anbindung an die bestehende Login- und Recovery-UI
-  (`pages/auth/`, `BackupRestore.tsx`, `DeviceVerification.tsx`) hinter dem
-  Fähigkeitsschalter, die Geräteverifikation per Emoji-Vergleich über den
-  Sidecar, offene SQLite-Dateien unter Windows im echten Prozess.
+- **Offen:** OIDC, die interaktive Geräteverifikation über den Sidecar und
+  offene SQLite-Dateien unter Windows im echten Prozess. Der Client zeigt
+  den Verifizierungsstatus an. Die Recovery-API erwartet Secret Storage
+  für den Import der gesicherten Schlüssel.
 
 ## Räume, Live-Sync und Verlauf (#297)
 
@@ -441,7 +450,9 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
 - **Raumliste:** `backend_rooms` liefert zusätzlich Anzeigename, Avatar,
   Alias, Direkt-/Space-Flag, Mitgliederzahl und die Ungelesen-Zähler des
   Servers. `backend_invites` liefert Einladungen mit dem Einladenden.
-- **Live:** Das Sync-Delta nennt `invitedRoomIds` und `leftRoomIds`. Kommen
+- **Live:** Das Sync-Delta nennt `invitedRoomIds`, `leftRoomIds` und geänderte
+  globale Ereignistypen in `accountData`. Nach einem Überlauf der Warteschlange
+  löst `gap: true` einen neuen Abruf der Raumliste und der aktiven Timeline aus. Kommen
   Raumschlüssel an (verspätet, aus dem Backup oder von einem anderen Gerät),
   schickt der Sidecar `{ roomKeys: [...] }`. Der Adapter macht daraus das
   Ereignis `room_keys`, und die Timeline liest unentschlüsselbare Nachrichten
@@ -489,10 +500,42 @@ Mit `useNativeSession()` (nur auf dem Rust-Pfad) zeigt `NativeRoomView`
   `m.read.private` bei `hideActivity`).
 - **Routen:** `nativeRoomRoutes.tsx` hängt `/home/:room`, `/direct/:room` und `/:space/:room` vor die
   Bereichs-Platzhalter in `nativeRoutes.tsx`.
-- **Offen:** Threads (Nachrichten im Thread stehen in der Hauptliste), Anhänge senden, Mentions,
-  Emoji-Board und Sticker im Composer, Anzeige fremder Tipp- und Lesezustände, Profilnamen und Avatare
-  (kommen mit den Mitgliedern), Löschen fremder Nachrichten (braucht Rechte), Raumalias in der URL,
-  Edits, die nur ein `m.new_content` ohne Präfix tragen (der Sidecar liefert nur `body`).
+- **Anhänge** (`nativeAttachments.ts`, `NativeUploads.tsx`): Dateien über das Plus-Menü, per Drag-and-drop auf den
+  Raum und per Einfügen (Bild aus der Zwischenablage). `NativeAttachmentSender` lädt sie nacheinander über die
+  Medien-Kommandos (`uploadNativeMedia`) hoch, mit Fortschritt und Abbrechen; ein fehlgeschlagener Upload bleibt mit
+  Fehlertext für „Retry“ stehen. Das Event hat dieselbe Form wie im JS-Composer (`msgtype` nach MIME-Typ, `body` und
+  `filename`, `info`, `url`, in verschlüsselten Räumen das verschlüsselte `file`). Bilder tragen Größe, Blurhash und
+  bei großen Bildern eine hochgeladene Vorschau (`thumbnail_url` bzw. `thumbnail_file`); schlägt die Vorschau fehl,
+  geht das Bild ohne sie raus. Videos tragen Größe und Dauer, noch keine Vorschau. Ob verschlüsselt wird, fragt der
+  Sender erst, wenn die Datei dran ist: Die Raumliste, sonst `m.room.encryption` im Raumzustand (`roomNeedsEncryption`);
+  scheitert die Frage, scheitert die Datei, statt unverschlüsselt hochzuladen. Danach geht das Event über
+  `sendContent` raus (Local Echo, „Not sent“, Retry mit derselben Transaktions-ID); das Echo zeigt das Medium schon aus der
+  hochgeladenen Quelle. Die Warteschlange gehört der Sitzung, ein Raumwechsel bricht einen Upload nicht ab.
+- **Erwähnungen** (`nativeMentions.ts`, `NativeAutocomplete.tsx`): `@` sucht in den Raummitgliedern
+  (`backend_room_members`; beigetreten, eingeladen, anklopfend), `@room`, eine getippte Nutzer-ID ohne Treffer;
+  `#` sucht in den Räumen der Raumliste (Name, Alias); `:` in Unicode-Emoji und eigenen Emojis. Die Mentions des
+  Editors landen als `m.mentions` im Event, die Antwort auf jemand anderen erwähnt ihn mit.
+- **Emoji, eigene Emojis, Sticker** (`NativeEmojiBoard.tsx`, `nativeImagePacks.ts`): Das Board hat die Tabs Emoji und
+  Sticker. Die Pakete (MSC2545) liest `loadNativePacks` über `backend_get_account_data` (`im.ponies.user_emotes`,
+  `im.ponies.emote_rooms`) und `backend_room_state` (`im.ponies.room_emotes`), einmal pro Raum; ein Raum, den wir nicht
+  lesen können, fehlt einfach. Ein Sticker geht als `m.sticker` (`body`, `url`, `info`) über `NativeRoomTimeline.sendEvent`
+  mit Local Echo. Ohne „Zuletzt benutzt“ (das liegt im JS-Pfad in matrix-js-sdk-Kontodaten), ohne Raumpakete aus
+  übergeordneten Spaces.
+- **Threads** (`backend_room_thread`, `rust-core/src/threads.rs`, `nativeThread.ts`, `NativeThreadPanel.tsx`): Die
+  Hauptliste (`scope: 'main'` in `buildTimelineItems`) zeigt keine Thread-Antworten mehr; die Wurzel trägt eine Zeile
+  „N replies · last by …“ (die gebündelte Zählung des Servers, `unsigned.m.relations.m.thread`, angehoben auf die
+  geladenen Antworten) und öffnet das Panel. Das Panel liest die Antworten über `backend_room_thread
+  { roomId, rootId, from?, limit? }`: der Sidecar fragt `/relations/{root}` rückwärts mit `recurse` (Edits und
+  Reaktionen der Antworten kommen mit, soweit der Server es kann) und liefert auf der ersten Seite die Wurzel
+  (`root`), dazu `prevBatch` für ältere Antworten (bei der Rückwärtsseite das `next_batch` des Servers). Das Panel
+  bleibt über das Sync des Raums aktuell. Eine Nachricht im Thread geht mit `m.thread` raus (`is_falling_back: true`,
+  die Antwort zeigt auf die neueste Thread-Nachricht; wer eine Nachricht gezielt beantwortet, bekommt
+  `is_falling_back: false`), mit Anhängen, Mentions, Emoji und Stickern wie im Raum. Neu im Vertrag:
+  `message.thread` (Zählung der Wurzel) und `relation.isFallingBack`.
+- **Offen:** Anzeige fremder Tipp- und Lesezustände, Profilnamen und Avatare (kommen mit den Mitgliedern),
+  Löschen fremder Nachrichten (braucht Rechte), Raumalias in der URL, Edits, die nur ein `m.new_content` ohne Präfix
+  tragen (der Sidecar liefert nur `body`), Videovorschau beim Upload, Thread-Abos und Thread-Ungelesen-Zähler, Befehle
+  (`/`) und Bot-Karten im nativen Composer, Entwürfe und „Später senden“.
 
 ## Medien und Anhänge (#298)
 
@@ -514,7 +557,8 @@ Mit `useNativeSession()` (nur auf dem Rust-Pfad) zeigt `NativeRoomView`
   temporären Dateien und kein Token in einer URL.
 - **Download:** `backend_media_download { source, thumbnail? }` nimmt `url`
   oder das verschlüsselte `file` des Events. Das SDK entschlüsselt und prüft
-  den SHA-256 der Daten.
+  den SHA-256 der Daten. Der Download hat ein Zeitlimit von 60 Sekunden.
+  Offene Transfers laufen nach 60 Sekunden ohne Zugriff ab.
 - **Upload:** `backend_media_upload_finish { handle, encrypt }` antwortet mit
   `url` oder, für verschlüsselte Räume, mit `file`. Das Event geht über
   `backend_send_event { roomId, eventType, content, txnId }` raus. Ein Retry
@@ -575,11 +619,52 @@ Auf der nativen Sitzung kommen diese Operationen aus dem Sidecar
   live bekommt. A schickt den Medienschlüssel Olm-verschlüsselt an B's Gerät,
   und B sieht ihn verschlüsselt, von A's Gerät. A holt ein OpenID-Token.
   Lokal auf macOS gegen Synapse 1.166.0 grün.
-- **Offen:** verzögerte Events, das Umschalten von `CallWidgetDriver` und
-  `CallEmbed` auf diesen Transport hinter dem Fähigkeitsschalter, die
-  Gerätelisten-Aktualisierung bei Mitgliederwechsel für die Schlüsselrotation
-  im nativen Pfad, ein Zwei-Desktop-Call und der Gegentest mit iOS/Android auf
-  echten Geräten.
+### Calls in der nativen Oberfläche (#299)
+
+Nur mit `useNativeSession()`; der JS-Pfad (`CallEmbed`, `CallWidgetDriver`,
+`CallEmbedProvider`) bleibt unverändert.
+
+- **Beitreten/Verlassen:** `NativeCallBar` im Kopf des nativen Raums
+  (`features/room/native/`) startet Sprach- oder Videocall. `NativeCallProvider`
+  (`hooks/useNativeCall.tsx`, im nativen Layout) hält den Call in einem
+  schwebenden Fenster, das beim Raumwechsel bleibt. `NativeCallEmbed`
+  (`plugins/call/`) öffnet dieselbe Element-Call-Seite wie `CallEmbed`, aber mit
+  `NativeCallWidgetDriver` und `NativeRtcTransport` statt matrix-js-sdk:
+  Mitgliedschaft per `backend_send_state`, Medienschlüssel nur per
+  Olm-verschlüsseltem To-Device. Endet die Brücke (Sitzungswechsel, Abmelden),
+  endet der Call (`NativeRtcTransport.onClose`).
+- **Capabilities:** Verzögerte Events (MSC4140) und Datei-Upload/-Download
+  (MSC4039) werden nicht gewährt (`nativeCallCapabilities`). Element Call nutzt
+  dann seinen Rückfall (Mitgliedschaft endet mit dem eigenen Leave-Event des
+  Calls, nicht mit einem verzögerten Event des Servers). Zeitleisten- und
+  Relationen-Lesen antworten leer; Raumstatus und Live-Ereignisse reichen dem
+  Call.
+- **Medienschlüssel an der Seite:** `toDeviceFeeder.ts` übernimmt die Regeln des
+  JS-Pfads: Schlüssel für einen anderen Raum oder eine ersetzte Mitgliedschaft
+  (schneller Rejoin) werden verworfen, bis zur Freigabe der Capabilities
+  gehalten, bei fehlender Bestätigung der Seite wiederholt (2 s bis 60 s) und
+  in Reihenfolge ausgeliefert. Abgelehnte Schlüssel (unverschlüsselt, falsches
+  Gerät, falscher Raum) erscheinen als Hinweis in der Call-Leiste und im
+  Diagnose-Log.
+- **Wer ist im Call:** `nativeCallStatus.ts` liest `org.matrix.msc3401.call.member`
+  einmal pro Raum (`backend_room_state`) und folgt den `rtcEvents`; leerer Inhalt
+  oder abgelaufenes `expires` beendet die Mitgliedschaft. Die Raumliste zeigt das
+  „Live“-Abzeichen, der Raumkopf die Teilnehmer.
+- **Diddy-Funktionen im Call:** Rauschfilter, Soundboard-Einmischung, Ping/
+  Stream-Statistik, Systemton bei Bildschirmfreigabe, Kamera-/Lautstärke-Merker
+  und Theme laufen im Call-Fenster und brauchen den JS-Client nicht; sie sind
+  wie auf dem JS-Pfad eingebunden.
+- **Noch nicht mit dem Rust-Backend** (Hinweis in der Oberfläche
+  `NATIVE_CALL_LIMITS_TEXT`): Klingeln bei DM-Anrufen und eingehende Anrufe
+  (`RTCNotification`), Push an geschlossene Geräte (`sendCallPush`), Companion,
+  Watch Together, Push-to-Talk und Soundboard-Hotkeys, Ping-Anzeige in der
+  Diddy-Leiste. Dazu: LiveKit-Erkennung per Well-Known (die Knöpfe sind immer
+  da; fehlt der Dienst, meldet Element Call es selbst).
+- **Offen:** verzögerte Events im Sidecar, die Gerätelisten-Aktualisierung bei
+  Mitgliederwechsel für die Schlüsselrotation im nativen Pfad, ein Zwei-Desktop-
+  Call und der Gegentest mit iOS/Android auf echten Geräten. Live-Calls wurden
+  hier nicht getestet (nur Unit-Tests gegen Fakes: `cinny/tests/nativeCall.test.cjs`,
+  `nativeRtcTransport.test.cjs`).
 
 ## Element Call
 
@@ -730,10 +815,11 @@ Ohne Sidecar bootet immer das JS-SDK, was auch gespeichert ist.
 - `NativeClientRoot` fragt den Sidecar (`probe()`), liest die gespeicherte native
   Identität (`diddy_rust_backend_identity`: Homeserver + Benutzer-ID, keine
   Geheimnisse) und folgt `planNativeMigration`: Identität da → `restore`; nur eine
-  JS-Sitzung da → Passwort-Anmeldung als **neues Gerät** (Formular mit Konto
-  vorbelegt, die JS-Sitzung bleibt unberührt); nichts da → leeres Formular.
-  Single Sign-on und die Schlüsselwiederherstellung des neuen Geräts
-  (`recoveryStep`) sind in dieser Stufe nicht verdrahtet.
+  JS-Sitzung da → Anmeldung als **neues Gerät** mit vorbelegtem Konto;
+  nichts da → leeres Formular. Über den Homeserver angebotene Passwort-
+  und SSO-Methoden sind in Electron verfügbar. Bei einer neuen Sitzung
+  fragt Diddy nach dem Recovery-Schlüssel, wenn verschlüsselte Schlüssel
+  auf dem Server liegen und das Gerät sie noch nicht nutzen kann.
 - Danach liefert `MatrixSessionProvider` die native Sitzung:
   `useMatrixSession()?.kind === 'rust'`, und `useNativeSession()` (in
   `app/hooks/useMatrixSession.ts`) gibt sie zurück — nur bei `kind === 'rust'`,
@@ -751,8 +837,8 @@ Leiste oben zeigt „Rust-Backend (experimentell)“, die Benutzer-ID, Abmelden 
 **„Zurück zum Standard-Backend“**: das schaltet den Schalter aus und startet
 neu; die gespeicherte native Sitzung bleibt für einen späteren Versuch.
 
-**Was heute geht:** Start, Anmeldung per Passwort, Wiederherstellung nach
-Neustart, Abmelden und der Rückweg — mit der echten nativen Sitzung. Die
+**Was heute geht:** Start, Anmeldung per Passwort oder SSO, Recovery,
+Wiederherstellung nach Neustart, Abmelden und der Rückweg — mit der echten nativen Sitzung. Die
 Raumliste, Zeitleiste, Medien und Calls sind als Bausteine da
 (`nativeRoomTimeline.ts`, `nativeMedia.ts`, `nativeRtcTransport.ts`), aber noch
 nicht in den Bereichen verdrahtet. Die Einstellungsseiten brauchen den JS-Client

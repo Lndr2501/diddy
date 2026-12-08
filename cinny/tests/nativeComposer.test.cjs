@@ -207,3 +207,16 @@ test('a failed receipt is reported and tried again for the next call', async () 
   await tick();
   assert.equal(sends, 2);
 });
+
+test('mentions go into m.mentions, and nothing is added for nobody', () => {
+  const mentioned = plain(
+    buildTextContent({ body: 'hi @b', mentions: { user_ids: ['@b:hs'] } })
+  );
+  assert.deepEqual(mentioned['m.mentions'], { user_ids: ['@b:hs'] });
+  assert.deepEqual(plain(buildTextContent({ body: 'all', mentions: { room: true } }))['m.mentions'], {
+    room: true,
+  });
+  assert.equal(buildTextContent({ body: 'hi', mentions: {} })['m.mentions'], undefined);
+  assert.equal(buildTextContent({ body: 'hi', mentions: { user_ids: [] } })['m.mentions'], undefined);
+  assert.equal(buildTextContent({ body: 'hi' })['m.mentions'], undefined);
+});

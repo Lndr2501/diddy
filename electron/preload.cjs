@@ -6,7 +6,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('__TAURI_INTERNALS__', {
   invoke: async (cmd, args) => {
     const result = await ipcRenderer.invoke('diddy:invoke', String(cmd), args ?? {});
-    // Tauri rejects with the plain error text; the page shows it to the user.
+    // Preserve the command's error value, including structured sidecar failures.
     if (!result.ok) throw result.error;
     return result.value;
   },

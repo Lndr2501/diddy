@@ -751,18 +751,19 @@ export class NativeRoomListStore {
 
   async markAsRead(roomId: string, privateReceipt: boolean): Promise<void> {
     const receiptType: BackendReceiptType = privateReceipt ? 'm.read.private' : 'm.read';
+    const activity = this.activityTsByRoom[roomId];
     const messages = await this.safeCall<BackendMessage[]>('backend_room_messages', {
       roomId,
       limit: 1,
     });
     const latest = messages && messages.length > 0 ? messages[messages.length - 1] : undefined;
-    if (latest?.eventId) {
-      await this.session.call<void>('backend_send_receipt', {
-        roomId,
-        eventId: latest.eventId,
-        receiptType,
-      });
-    }
+    if (!latest?.eventId) return;
+    await this.session.call<void>('backend_send_receipt', {
+      roomId,
+      eventId: latest.eventId,
+      receiptType,
+    });
+    if (this.activityTsByRoom[roomId] !== activity) return;
     this.locallyReadRooms.add(roomId);
     this.publish();
   }
@@ -800,9 +801,25 @@ export class NativeRoomListStore {
       return;
     }
 
+    if (event.type === 'sync_gap') {
+      this.typingByRoom = Object.create(null);
+      this.locallyReadRooms.clear();
+      this.checkedTagRooms.clear();
+      this.refresh({
+        rooms: true,
+        invites: true,
+        accountData: true,
+        loadTags: true,
+        spaceIds: Object.keys(this.spaceChildrenBySpace),
+      }).catch(() => undefined);
+      return;
+    }
+
     if (event.type !== 'sync') return;
 
     const changedRoomIds = event.roomIds ?? [];
+    const directChanged = event.accountData?.includes(M_DIRECT);
+    const changedAccountData = directChanged || event.accountData?.includes(IN_CINNY_SPACES);
     const invitedRoomIds = event.invitedRoomIds ?? [];
     const leftRoomIds = event.leftRoomIds ?? [];
     const hadInviteJoined = changedRoomIds.some((id) => !!this.invitesById[id]);
@@ -817,8 +834,6 @@ export class NativeRoomListStore {
 
     if (changedRoomIds.length > 0) {
       changedRoomIds.forEach((roomId) => {
-        this.bumpActivity(roomId);
-        this.locallyReadRooms.delete(roomId);
         if (this.invitesById[roomId]) {
           delete this.invitesById[roomId];
         }
@@ -826,32 +841,45 @@ export class NativeRoomListStore {
       stateMutated = true;
     }
 
-    if (event.ephemeral?.length) {
-      if (this.applyEphemeral(event.ephemeral)) {
-        stateMutated = true;
-      }
-    }
+    event.activityRoomIds?.forEach((roomId) => {
+      this.bumpActivity(roomId);
+      this.locallyReadRooms.delete(roomId);
+      stateMutated = true;
+    });
+
+    const myUserId = this.session.identity()?.userId;
+    const mainReadReceipt = event.ephemeral?.some((item) =>
+      item.receipts?.some(({ userId, threadId }) =>
+        userId === myUserId && (threadId === undefined || threadId === 'main')
+      )
+    );
+    if (event.ephemeral?.length && this.applyTyping(event.ephemeral)) stateMutated = true;
 
     if (stateMutated) this.publish();
 
+    // A receipt can point to an older event. Use the sidecar's unread counts
+    // for receipts from sync, including the distinction between room and thread.
     const needRooms =
-      changedRoomIds.length > 0 || leftRoomIds.length > 0 || !this.loaded;
+      changedRoomIds.length > 0 ||
+      leftRoomIds.length > 0 ||
+      mainReadReceipt ||
+      directChanged ||
+      !this.loaded;
     const needInvites =
       invitedRoomIds.length > 0 || leftRoomIds.length > 0 || hadInviteJoined || !this.loaded;
 
-    if (needRooms || needInvites || changedSpaces.length > 0) {
+    if (needRooms || needInvites || changedSpaces.length > 0 || changedAccountData) {
       this.refresh({
         rooms: needRooms,
         invites: needInvites,
-        accountData: hasNewRooms,
+        accountData: hasNewRooms || changedAccountData,
         spaceIds: changedSpaces.length > 0 ? changedSpaces : undefined,
         loadTags: hasNewRooms,
       }).catch(() => undefined);
     }
   }
 
-  private applyEphemeral(ephemeral: BackendRoomEphemeral[]): boolean {
-    const myUserId = this.session.identity()?.userId;
+  private applyTyping(ephemeral: BackendRoomEphemeral[]): boolean {
     let changed = false;
     ephemeral.forEach((item) => {
       if (item.typingUserIds !== undefined) {
@@ -862,12 +890,6 @@ export class NativeRoomListStore {
           }
         } else {
           this.typingByRoom[item.roomId] = [...item.typingUserIds];
-          changed = true;
-        }
-      }
-      if (myUserId && item.receipts?.some((r) => r.userId === myUserId)) {
-        if (!this.locallyReadRooms.has(item.roomId)) {
-          this.locallyReadRooms.add(item.roomId);
           changed = true;
         }
       }
@@ -951,9 +973,6 @@ export class NativeRoomListStore {
               const nextTotal = room.notifications ?? 0;
               if (nextTotal > prevTotal) {
                 this.locallyReadRooms.delete(room.roomId);
-                if (!this.activityTsByRoom[room.roomId]) {
-                  this.bumpActivity(room.roomId);
-                }
               }
             }
           });
@@ -986,9 +1005,7 @@ export class NativeRoomListStore {
           eventType: M_DIRECT,
         }).then((content) => {
           if (this.disposed || content === undefined) return;
-          if (content !== null) {
-            this.mDirectContent = parseMDirectContent(content);
-          }
+          this.mDirectContent = parseMDirectContent(content);
         })
       );
       tasks.push(
