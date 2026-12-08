@@ -67,7 +67,14 @@ export const CAPABILITY_COMMANDS: Readonly<
     'backend_media_upload_finish',
     'backend_send_event',
   ],
-  calls: ['backend_send_to_device', 'backend_openid_token', 'backend_room_state'],
+  calls: [
+    'backend_room_state',
+    'backend_send_state',
+    'backend_send_event',
+    'backend_redact',
+    'backend_send_to_device',
+    'backend_openid_token',
+  ],
   sso: ['backend_login_flows', 'backend_login_token'],
   history: ['backend_room_history', 'backend_invites'],
   recovery: [
@@ -434,6 +441,8 @@ export class NativeSession implements DesktopMatrixSession {
     }
     // Syncing again: a later loss of the sidecar may be restored once more.
     this.reconnected = false;
+    if (delta.toDevice?.length) this.emit({ type: 'to_device', messages: delta.toDevice });
+    if (delta.rtcEvents?.length) this.emit({ type: 'rtc', events: delta.rtcEvents });
     if (delta.roomKeys) {
       // Not a sync response: the backend saw new room keys (late keys, backup, other device).
       this.emit({ type: 'room_keys', roomIds: delta.roomKeys });

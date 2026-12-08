@@ -22,6 +22,14 @@
  * waiting call, `stopped` the backend stopped (logout, replaced session or
  * dead token).
  */
+export type BackendToDeviceMessage = {
+  type: string;
+  sender: string;
+  senderDevice: string | null;
+  encrypted: boolean;
+  content: Record<string, unknown>;
+};
+
 export type BackendSyncDelta = {
   nextBatch?: string;
   invites?: number;
@@ -36,6 +44,10 @@ export type BackendSyncDelta = {
   leftRoomIds?: string[];
   /** Rooms with newly received room keys: undecryptable messages there may decrypt now. */
   roomKeys?: string[];
+  /** To-device messages for the call bridge; `sender`/`senderDevice` come from Olm when `encrypted`. */
+  toDevice?: BackendToDeviceMessage[];
+  /** MatrixRTC / Element Call room events of this sync. */
+  rtcEvents?: Array<{ roomId: string; event: Record<string, unknown> }>;
 };
 
 export type BackendSyncLoop = {
