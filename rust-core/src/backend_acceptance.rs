@@ -101,7 +101,7 @@ fn env_config() -> AcceptanceEnv {
         base: PathBuf::from(var("DIDDY_ACCEPTANCE_BASE")),
         phase: phase
             .parse()
-            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1, 2, 3 or 4, got {phase:?}")),
+            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 5, got {phase:?}")),
         // The message text carries the git sha, so a CI log records which
         // commit was accepted; a local run stamps "local".
         sha: std::env::var("GITHUB_SHA").unwrap_or_else(|_| "local".to_owned()),
@@ -921,6 +921,281 @@ async fn phase_4(env: &AcceptanceEnv) {
     pass(5, "logout A", "the new device is logged out");
 }
 
+/// Polls `check` every 300 ms until it yields a value or `timeout` passes.
+async fn poll<T, F, Fut>(timeout: Duration, mut check: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<T>, String>>,
+{
+    let deadline = Instant::now() + timeout;
+    let mut last = String::from("not checked yet");
+    loop {
+        match check().await {
+            Ok(Some(value)) => return Ok(value),
+            Ok(None) => {}
+            Err(error) => last = error,
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("not within {} s ({last})", timeout.as_secs()));
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// Phase 5 — rooms, live sync and history (#297), two sessions at once: A
+/// creates an encrypted room and invites B, B sees the invite and joins, A
+/// sends 25 messages (one twice with the same transaction id), B pages the
+/// history back in pages of 10 without duplicates, and an edit, a reaction
+/// and a redaction come through as relations / `redacted`.
+async fn phase_5(env: &AcceptanceEnv) {
+    let base = &env.base;
+    let a = BackendState::default();
+    let b = BackendState::default();
+    let hs = &env.homeserver;
+
+    // Step 1 — both accounts are logged in at the same time.
+    let info_a = must(
+        1,
+        "login A",
+        run_login(&a, base, hs, &env.a_user, &env.a_pass, "acceptance A").await,
+    );
+    let info_b = must(
+        1,
+        "login B",
+        run_login(&b, base, hs, &env.b_user, &env.b_pass, "acceptance B").await,
+    );
+    pass(1, "two sessions", &format!("{} and {}", info_a.user_id, info_b.user_id));
+
+    // Step 2 — A creates an encrypted room and invites B; B's invite list shows it.
+    let client_a = must(2, "A's client", client_of(&a));
+    let mut request = create_room_api::Request::new();
+    request.name = Some("Diddy acceptance history".to_owned());
+    request.preset = Some(RoomPreset::TrustedPrivateChat);
+    request.invite = vec![must(
+        2,
+        "B's user id",
+        info_b
+            .user_id
+            .parse()
+            .map_err(|e: matrix_sdk::ruma::IdParseError| e.to_string()),
+    )];
+    request.initial_state =
+        vec![
+            InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults())
+                .to_raw_any(),
+        ];
+    let room = must(
+        2,
+        "create the room",
+        client_a.create_room(request).await.map_err(|e| e.to_string()),
+    );
+    let room_id = room.room_id().to_string();
+    let invite = must(
+        2,
+        "B sees the invite",
+        poll(Duration::from_secs(30), || async {
+            Ok(backend_invites(&b).await?.into_iter().find(|i| i.room_id == room_id))
+        })
+        .await,
+    );
+    check(
+        2,
+        "B sees the invite",
+        invite.inviter.as_deref() == Some(info_a.user_id.as_str()),
+        &format!("the invite names A as inviter ({:?})", invite.inviter),
+    );
+    pass(
+        2,
+        "invite",
+        &format!("B is invited to {room_id} by {:?}", invite.inviter),
+    );
+
+    // Step 3 — B joins; both see the room as joined.
+    must(3, "B joins", backend_join(&b, &room_id).await.map(|_| ()));
+    must(
+        3,
+        "B's room list has the room",
+        poll(Duration::from_secs(30), || async {
+            Ok(backend_rooms(&b)
+                .await?
+                .into_iter()
+                .find(|r| r.room_id == room_id && r.encrypted))
+        })
+        .await,
+    );
+    // A must see B joined before sending, so the room key is shared with B's device.
+    let room_a = must(3, "A's room", room_of(&a, &room_id));
+    must(
+        3,
+        "A sees B joined",
+        poll(Duration::from_secs(30), || async {
+            Ok((room_a.joined_members_count() >= 2).then_some(()))
+        })
+        .await,
+    );
+    pass(3, "join", "B joined the encrypted room");
+
+    // Step 4 — 25 messages; one send repeated with the same transaction id is one event.
+    let mut sent = Vec::new();
+    for n in 0..25 {
+        let txn = format!("acceptance-{}-{n}", env.sha);
+        let event = must(
+            4,
+            "send",
+            backend_send_message(&a, &room_id, &format!("history {n}"), Some(&txn)).await,
+        );
+        sent.push(event);
+    }
+    let again = must(
+        4,
+        "resend with the same transaction id",
+        backend_send_message(&a, &room_id, "history 24", Some(&format!("acceptance-{}-24", env.sha))).await,
+    );
+    check(
+        4,
+        "resend with the same transaction id",
+        again == sent[24],
+        &format!("the retry answered {again}, the first send {}", sent[24]),
+    );
+    pass(
+        4,
+        "send with transaction ids",
+        "25 messages; the retry kept the same event id",
+    );
+
+    // Step 5 — B pages back in pages of 10: every message once, in order, decrypted.
+    let mut from: Option<String> = None;
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..20 {
+        let page = must(
+            5,
+            "history page",
+            poll(Duration::from_secs(30), || {
+                let from = from.clone();
+                let room_id = room_id.clone();
+                let b = &b;
+                async move {
+                    let page = backend_room_history(b, &room_id, from.as_deref(), Some(10)).await?;
+                    // Wait until the keys reached B: no undecryptable message among ours.
+                    let pending = page.messages.iter().any(|m| m.utd);
+                    Ok((!pending).then_some(page))
+                }
+            })
+            .await,
+        );
+        let mut older: Vec<String> = page
+            .messages
+            .iter()
+            .filter(|m| m.event_type == "m.room.message")
+            .filter_map(|m| m.body.clone())
+            .filter(|body| body.starts_with("history "))
+            .collect();
+        older.append(&mut seen);
+        seen = older;
+        match page.prev_batch {
+            Some(token) => from = Some(token),
+            None => break,
+        }
+        if seen.len() >= 25 && page.messages.is_empty() {
+            break;
+        }
+    }
+    let expected: Vec<String> = (0..25).map(|n| format!("history {n}")).collect();
+    check(
+        5,
+        "history pages",
+        seen == expected,
+        &format!("B read {} messages back: {seen:?}", seen.len()),
+    );
+    pass(
+        5,
+        "history pages",
+        "B paged back all 25 messages once, oldest first, decrypted",
+    );
+
+    // Step 6 — edit, reaction and redaction reach B through the data contract.
+    use matrix_sdk::ruma::events::{
+        reaction::ReactionEventContent, relation::Annotation, room::message::ReplacementMetadata,
+    };
+    let target: matrix_sdk::ruma::OwnedEventId = must(
+        6,
+        "target event id",
+        sent[3]
+            .parse()
+            .map_err(|e: matrix_sdk::ruma::IdParseError| e.to_string()),
+    );
+    let edit = RoomMessageEventContent::text_plain("* history 3 edited")
+        .make_replacement(ReplacementMetadata::new(target.clone(), None));
+    must(
+        6,
+        "edit",
+        room_a.send(edit).await.map(|_| ()).map_err(|e| e.to_string()),
+    );
+    must(
+        6,
+        "reaction",
+        room_a
+            .send(ReactionEventContent::new(Annotation::new(
+                target.clone(),
+                "👍".to_owned(),
+            )))
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+    );
+    let doomed: matrix_sdk::ruma::OwnedEventId = must(
+        6,
+        "redacted event id",
+        sent[5]
+            .parse()
+            .map_err(|e: matrix_sdk::ruma::IdParseError| e.to_string()),
+    );
+    must(
+        6,
+        "redact",
+        room_a
+            .redact(&doomed, None, None)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+    );
+    let target_id = sent[3].clone();
+    let doomed_id = sent[5].clone();
+    must(
+        6,
+        "B sees edit, reaction and redaction",
+        poll(Duration::from_secs(30), || {
+            let room_id = room_id.clone();
+            let target_id = target_id.clone();
+            let doomed_id = doomed_id.clone();
+            let b = &b;
+            async move {
+                let page = backend_room_history(b, &room_id, None, Some(50)).await?;
+                let rel = |rel_type: &str| {
+                    page.messages.iter().any(|m| {
+                        m.relation.as_ref().is_some_and(|r| {
+                            r.rel_type.as_deref() == Some(rel_type) && r.event_id.as_deref() == Some(target_id.as_str())
+                        })
+                    })
+                };
+                let redacted = page.messages.iter().any(|m| m.event_id == doomed_id && m.redacted);
+                Ok((rel("m.replace") && rel("m.annotation") && redacted).then_some(()))
+            }
+        })
+        .await,
+    );
+    pass(
+        6,
+        "relations",
+        "B sees the edit and the reaction as relations and the redacted message",
+    );
+
+    // Step 7 — clean up: both log out.
+    must(7, "logout B", backend_logout(&b, false).await);
+    must(7, "logout A", backend_logout(&a, false).await);
+    pass(7, "logout", "both sessions logged out");
+}
+
 /// The automated acceptance (docs/rust-backend.md, "Abnahme auf einem Mac —
 /// automatisiert"): one phase per `cargo test` process — that is what makes
 /// "the app restarts" a real restart. `DIDDY_ACCEPTANCE_PHASE` selects the
@@ -942,6 +1217,7 @@ async fn acceptance() {
         2 => phase_2(&env).await,
         3 => phase_3(&env).await,
         4 => phase_4(&env).await,
-        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1, 2, 3 or 4, got {other}"),
+        5 => phase_5(&env).await,
+        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 5, got {other}"),
     }
 }

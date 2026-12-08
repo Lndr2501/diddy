@@ -46,7 +46,7 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 17] = [
+pub const COMMANDS: [&str; 19] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -54,6 +54,8 @@ pub const COMMANDS: [&str; 17] = [
     "backend_recover",
     "backend_enable_recovery",
     "backend_bootstrap_cross_signing",
+    "backend_room_history",
+    "backend_invites",
     "backend_login",
     "backend_restore",
     "backend_whoami",
@@ -170,6 +172,18 @@ struct RoomMessagesArgs {
 struct SendMessageArgs {
     room_id: String,
     body: String,
+    #[serde(default)]
+    txn_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoomHistoryArgs {
+    room_id: String,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -287,7 +301,7 @@ impl Backend {
             "backend_send_message" => {
                 // The message body is private: no serde detail that could quote it.
                 let a: SendMessageArgs = parse_args(cmd, args, true)?;
-                to_value(backend::backend_send_message(state, &a.room_id, &a.body).await?)
+                to_value(backend::backend_send_message(state, &a.room_id, &a.body, a.txn_id.as_deref()).await?)
             }
             "backend_join" => {
                 let a: JoinArgs = parse_args(cmd, args, false)?;
@@ -312,6 +326,11 @@ impl Backend {
                 let a: LoginFlowsArgs = parse_args(cmd, args, false)?;
                 to_value(backend::backend_login_flows(&a.homeserver).await?)
             }
+            "backend_room_history" => {
+                let a: RoomHistoryArgs = parse_args(cmd, args, false)?;
+                to_value(backend::backend_room_history(state, &a.room_id, a.from.as_deref(), a.limit).await?)
+            }
+            "backend_invites" => to_value(backend::backend_invites(state).await?),
             "backend_encryption_state" => to_value(backend::backend_encryption_state(state).await?),
             "backend_recover" => {
                 let a: RecoverArgs = parse_args(cmd, args, true)?;

@@ -37,6 +37,8 @@ export type BackendCapabilities = {
   sso: boolean;
   /** Key backup and secret-storage recovery for a new device. */
   recovery: boolean;
+  /** Paged history with cursors and the invite list (#297). */
+  history: boolean;
 };
 
 /**
@@ -73,7 +75,16 @@ export type BackendError = {
  */
 export type MatrixBackendEvent =
   | { type: 'state'; state: BackendSessionState }
-  | { type: 'sync'; nextBatch?: string; roomIds: string[] }
+  | {
+      type: 'sync';
+      nextBatch?: string;
+      roomIds: string[];
+      /** Rooms that got an invite / that were left in this sync (sidecar). */
+      invitedRoomIds?: string[];
+      leftRoomIds?: string[];
+    }
+  /** New room keys arrived: undecryptable messages in these rooms may decrypt now. */
+  | { type: 'room_keys'; roomIds: string[] }
   | { type: 'error'; error: BackendError }
   | { type: 'stopped'; reason?: string };
 
@@ -235,4 +246,5 @@ export const RUST_STAGE1_CAPABILITIES: Readonly<BackendCapabilities> = Object.fr
   calls: false,
   sso: false,
   recovery: false,
+  history: false,
 });

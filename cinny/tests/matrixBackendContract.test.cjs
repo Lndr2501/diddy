@@ -279,4 +279,5 @@ test('RUST_STAGE1_CAPABILITIES: stage 1 covers login, restore, sync, rooms and m
   assert.equal(RUST_STAGE1_CAPABILITIES.calls, false);
   assert.equal(RUST_STAGE1_CAPABILITIES.sso, false);
   assert.equal(RUST_STAGE1_CAPABILITIES.recovery, false);
+  assert.equal(RUST_STAGE1_CAPABILITIES.history, false);
 });

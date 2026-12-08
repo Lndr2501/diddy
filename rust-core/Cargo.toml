@@ -48,6 +48,8 @@ matrix-sdk-sqlite = "0.16.1"
 # a Keychain entry.
 sha2 = "0.10"
 url = "2.5.8"
+# StreamExt for the room-key stream (backend.rs, `watch_room_keys`); already in the SDK's tree.
+futures-util = { version = "0.3.34", default-features = false }
 
 # TLS: the system stack where there is one in the OS (macOS Security.framework,
 # Windows SChannel — what the Tauri build uses on macOS) ...
