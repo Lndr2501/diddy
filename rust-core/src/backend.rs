@@ -538,8 +538,9 @@ fn inner_of(state: &BackendState) -> Result<std::sync::MutexGuard<'_, BackendInn
 ///
 /// `abort()` alone does not stop the task *now*: cancellation lands at the
 /// task's next await point, and until then the sync loop may still touch the
-/// sqlite store. Awaiting the JoinHandle is what makes the store quiescent,
-/// so the caller can delete or reopen its directory as soon as this returns.
+/// sqlite store. Awaiting the JoinHandle stops that loop before the caller
+/// reopens or removes the store. SDK background tasks can release their
+/// connections after the loop and the caller's client have been dropped.
 /// The std-mutex guard is held only for taking the fields out — never across
 /// the `.await` below.
 async fn stop_running(state: &BackendState) -> Result<(Option<Client>, Option<PathBuf>), String> {
@@ -859,7 +860,7 @@ async fn rename_dir_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to)
 }
 
-fn remove_dir_all_retry(dir: &Path) -> std::io::Result<()> {
+async fn remove_dir_all_retry(dir: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         let mut delay = Duration::from_millis(15);
@@ -870,7 +871,9 @@ fn remove_dir_all_retry(dir: &Path) -> std::io::Result<()> {
                 Ok(()) => return Ok(()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
                 Err(error) if is_transient_lock_error(&error) && waited < max_wait => {
-                    std::thread::sleep(delay);
+                    // SDK tasks can still hold SQLite connections after the
+                    // client is dropped. Let them run between delete attempts.
+                    tokio::time::sleep(delay).await;
                     waited += delay;
                     delay = (delay * 2).min(Duration::from_millis(100));
                 }
@@ -900,9 +903,11 @@ fn remove_dir_all_retry(dir: &Path) -> std::io::Result<()> {
 /// An already missing directory is not an error. A directory that *survives*
 /// the removal is: building a new session on top of a half-deleted store would
 /// mix two devices' data.
-fn remove_session_store(dir: &Path) -> Result<(), String> {
+async fn remove_session_store(dir: &Path) -> Result<(), String> {
     SecretStore::new(dir.to_path_buf()).delete();
-    remove_dir_all_retry(dir).map_err(|error| format!("backend: could not remove {}: {error}", dir.display()))
+    remove_dir_all_retry(dir)
+        .await
+        .map_err(|error| format!("backend: could not remove {}: {error}", dir.display()))
 }
 
 /// True when the `session.json` in `dir` names exactly `user_id` (canonically)
@@ -1036,14 +1041,14 @@ async fn create_session_store(
     let passphrase = new_store_passphrase();
     let stage_result = build_persistent_session(homeserver, dir, &staging, stored, &tokens, &passphrase).await;
     if let Err(error) = stage_result {
-        let _ = remove_dir_all_retry(&staging);
+        let _ = remove_dir_all_retry(&staging).await;
         SecretStore::new(dir.to_path_buf()).delete();
         return Err(error);
     }
     // Publish the completed store only after SQLite initialization, session.json and secrets are
     // all on disk, so an abrupt shutdown during login never leaves a half-populated store at `dir`.
     if let Err(e) = rename_dir_retry(&staging, dir).await {
-        let _ = remove_dir_all_retry(&staging);
+        let _ = remove_dir_all_retry(&staging).await;
         SecretStore::new(dir.to_path_buf()).delete();
         return Err(format!("publish backend store: {e}"));
     }
@@ -1064,7 +1069,7 @@ async fn create_session_store(
     match reopen {
         Ok(client) => Ok(client),
         Err(error) => {
-            let cleanup = remove_session_store(dir);
+            let cleanup = remove_session_store(dir).await;
             Err(match cleanup {
                 Ok(()) => error,
                 Err(cleanup_error) => format!("{error} (cleanup also failed: {cleanup_error})"),
@@ -1258,7 +1263,7 @@ async fn run_login(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "store".to_string());
         let backup = parent.join(format!(".{name}.backup-{}-{idx}", std::process::id()));
-        let _ = remove_dir_all_retry(&backup);
+        let _ = remove_dir_all_retry(&backup).await;
         if let Err(error) = rename_dir_retry(&stale, &backup).await {
             for (orig, moved, _) in backups.into_iter().rev() {
                 let _ = rename_dir_retry(&moved, &orig).await;
@@ -1272,7 +1277,7 @@ async fn run_login(
     let client = match create_session_store(&homeserver, &dir, &stored, tokens).await {
         Ok(client) => {
             for (_, backup, _) in backups {
-                let _ = remove_dir_all_retry(&backup);
+                let _ = remove_dir_all_retry(&backup).await;
             }
             client
         }
@@ -1376,7 +1381,7 @@ async fn run_restore(state: &BackendState, base: &Path, homeserver: &str, user: 
             // The passphrase no longer matches the store: drop both halves.
             // Safe to delete: the session.json check above proved this
             // directory holds the requested session.
-            remove_session_store(&dir)?;
+            remove_session_store(&dir).await?;
             return Err(format!("stored session unusable, log in again ({error})"));
         }
         Err(error) => return Err(format!("backend client build: {error}")),
@@ -1527,8 +1532,7 @@ pub async fn backend_leave(state: &BackendState, room_id: &str) -> Result<(), St
 /// directory goes away.
 async fn run_logout(state: &BackendState, hooks: LifecycleHooks) -> Result<(), String> {
     let _lifecycle = state.lifecycle.lock().await;
-    // The sync task is aborted *and awaited*, and the client dropped only
-    // when it goes out of scope below — the store is quiescent from here on.
+    // Stop the sync task before sending the server logout or removing the store.
     let (client, dir) = stop_running(state).await?;
     if let Some(pause) = hooks.logout_pause {
         // Test seam: freeze here, between taking the session apart and
@@ -1537,16 +1541,16 @@ async fn run_logout(state: &BackendState, hooks: LifecycleHooks) -> Result<(), S
         let _ = pause.release.await;
     }
     if let Some(client) = client {
-        // Best effort: the local session is gone either way. The client is
-        // dropped right here, so no sqlite file is still open when the
-        // directory below is deleted.
+        // Best effort: the local session is gone either way. Drop our client
+        // before removing the directory. SDK tasks and the connection pool
+        // may take another turn to release their SQLite handles.
         let _ = client.matrix_auth().logout().await;
         drop(client);
     }
     if let Some(dir) = dir {
         // Only the directory taken from the state above — never one that
         // appeared at the path in the meantime.
-        remove_session_store(&dir)?;
+        remove_session_store(&dir).await?;
     }
     Ok(())
 }
@@ -1847,8 +1851,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    #[test]
-    fn remove_session_store_deletes_the_directory_and_the_secrets() {
+    #[tokio::test]
+    async fn remove_session_store_deletes_the_directory_and_the_secrets() {
         let dir = temp_dir("cleanup");
         std::fs::write(dir.join("matrix-sdk-state.sqlite3"), b"store").unwrap();
         write_session(&dir, &stored_session("@alice:example.com", "DEV1")).unwrap();
@@ -1861,15 +1865,38 @@ mod tests {
             })
             .expect("the secrets save");
 
-        remove_session_store(&dir).expect("a store directory can be removed");
+        remove_session_store(&dir).await.expect("a store directory can be removed");
         assert!(!dir.exists(), "the directory is gone");
         // The secrets went with it: the Keychain entry on macOS, the
         // `secrets.json` file (which lived inside the removed directory)
         // everywhere else.
         assert_eq!(SecretStore::new(dir.clone()).load(), None);
         // Removing a store that is not there is not an error.
-        remove_session_store(&dir).expect("a missing directory is fine");
+        remove_session_store(&dir).await.expect("a missing directory is fine");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn removing_a_store_yields_while_another_task_holds_a_file_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = temp_dir("locked-store");
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .open(dir.join("locked.sqlite"))
+            .expect("create a file without sharing delete access");
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(file);
+        });
+
+        let result = remove_session_store(&dir).await;
+        release.await.expect("the task releases its file");
+        result.expect("the store is removed after the file closes");
+        assert!(!dir.exists());
     }
 
     #[tokio::test]
@@ -1908,14 +1935,14 @@ mod tests {
         );
 
         // Removing the store makes the directory usable from scratch again.
-        remove_session_store(&dir).expect("the store is removed");
+        remove_session_store(&dir).await.expect("the store is removed");
         assert!(!dir.exists());
         drop(
             build_client("http://localhost:1", &dir, "passphrase-c")
                 .await
                 .expect("a fresh store builds"),
         );
-        remove_session_store(&dir).unwrap();
+        remove_session_store(&dir).await.unwrap();
     }
 
     #[tokio::test]
@@ -1949,7 +1976,7 @@ mod tests {
                 .expect("a store builds"),
         );
         assert!(std::fs::read_dir(&dir).unwrap().count() > 0, "the sqlite stores appear");
-        remove_session_store(&dir).unwrap();
+        remove_session_store(&dir).await.unwrap();
     }
 
     // --- join `via` selection ----------------------------------------------------
