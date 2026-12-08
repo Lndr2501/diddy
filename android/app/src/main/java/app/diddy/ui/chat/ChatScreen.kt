@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -82,11 +84,13 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleEventEffect
+import app.diddy.R
 import app.diddy.app.MatrixToLink
 import app.diddy.app.Sounds
 import app.diddy.matrix.BotCommandStore
@@ -596,6 +600,14 @@ private fun MessageActionsSheet(
             }
             HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Theme.text.copy(alpha = 0.07f))
             if (eventId != null) {
+                val saved = account.savedMessages.state.contains(controller.roomId, eventId)
+                ActionItem(
+                    stringResource(if (saved) R.string.saved_messages_remove_action else R.string.saved_messages_save_action),
+                    if (saved) Icons.Filled.BookmarkRemove else Icons.Outlined.BookmarkAdd,
+                ) {
+                    onDismiss()
+                    account.scope.launch { account.savedMessages.toggle(controller.roomId, eventId) }
+                }
                 if (controller.nav.canPin) {
                     val pinned = controller.nav.isPinned(eventId)
                     ActionItem(if (pinned) "Unpin Message" else "Pin Message", Icons.Outlined.PushPin) {

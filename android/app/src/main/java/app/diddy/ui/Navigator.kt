@@ -18,6 +18,7 @@ sealed class Sheet {
     data object CreateRoom : Sheet()
     data object CreateServer : Sheet()
     data object MessageSearch : Sheet()
+    data object SavedMessages : Sheet()
     data class Media(val roomId: String) : Sheet()
     data object Explore : Sheet()
     data object AddServer : Sheet()

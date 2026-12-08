@@ -4,4 +4,32 @@
     <string name="x_post_play_video">Video abspielen</string>
     <string name="x_post_video_failed">Dieses Video kann nicht abgespielt werden</string>
     <string name="x_post_image">Bild von %1$s</string>
+    <string name="saved_messages_title">Gespeicherte Nachrichten</string>
+    <string name="saved_messages_close">Schließen</string>
+    <string name="saved_messages_save_action">Nachricht speichern</string>
+    <string name="saved_messages_remove_action">Aus Gespeichert entfernen</string>
+    <string name="saved_messages_open">Öffnen</string>
+    <string name="saved_messages_empty_title">Keine gespeicherten Nachrichten</string>
+    <string name="saved_messages_empty_body">Halte eine Nachricht gedrückt und wähle „Nachricht speichern“. Deine Lesezeichen werden zwischen deinen Geräten synchronisiert.</string>
+    <plurals name="saved_messages_limit_reached">
+        <item quantity="one">Du kannst höchstens %1$d Nachricht speichern. Entferne zuerst eine aus „Gespeichert“.</item>
+        <item quantity="other">Du kannst höchstens %1$d Nachrichten speichern. Entferne zuerst eine aus „Gespeichert“.</item>
+    </plurals>
+    <string name="saved_messages_loading">Nachricht wird geladen</string>
+    <string name="saved_messages_decrypting">Nachricht wird entschlüsselt</string>
+    <string name="saved_messages_not_in_room">Du bist nicht mehr in diesem Raum. Diese Nachricht kann nicht angezeigt werden.</string>
+    <string name="saved_messages_deleted">Diese Nachricht wurde gelöscht.</string>
+    <string name="saved_messages_load_failed">Diese Nachricht konnte nicht geladen werden. Du kannst das Lesezeichen entfernen.</string>
+    <string name="saved_messages_unavailable">Diese Nachricht ist für dich nicht mehr verfügbar. Du kannst das Lesezeichen entfernen.</string>
+    <string name="saved_messages_preview_message">Nachricht</string>
+    <string name="saved_messages_preview_photo">Foto</string>
+    <string name="saved_messages_preview_photo_named">Foto: %1$s</string>
+    <string name="saved_messages_preview_video">Video</string>
+    <string name="saved_messages_preview_audio">Audio</string>
+    <string name="saved_messages_preview_voice">Sprachnachricht</string>
+    <string name="saved_messages_preview_file">Datei</string>
+    <string name="saved_messages_preview_file_named">Datei: %1$s</string>
+    <string name="saved_messages_preview_location">Standort</string>
+    <string name="saved_messages_preview_sticker">Sticker</string>
+    <string name="saved_messages_preview_encrypted">Verschlüsselte Nachricht (Schlüssel auf diesem Gerät nicht verfügbar)</string>
 </resources>

@@ -140,6 +140,8 @@ class MatrixAccount(val record: AccountRecord, val client: Client) {
     var railEntries by mutableStateOf<List<RailEntry>>(emptyList())
     /** That account data as stored, so writing keeps what only desktop knows. */
     var railContent: Map<String, Any?> = emptyMap()
+    /** Saved messages (bookmarks) synced via `app.diddy.saved_messages`. */
+    val savedMessages = SavedMessagesStore(MatrixAccountSavedMessagesTransport(this))
     var syncState by mutableStateOf(SyncServiceState.IDLE)
         private set
     var syncEverRan by mutableStateOf(false)
@@ -261,8 +263,9 @@ class MatrixAccount(val record: AccountRecord, val client: Client) {
             })
 
             sync.start()
-            // Name and picture come from the server; the app must not wait for them to open.
+            // Name, picture and saved messages come from the server; the app must not wait for them to open.
             main { refreshProfile() }
+            main { savedMessages.refresh(reportError = false) }
         } catch (e: Exception) {
             syncState = SyncServiceState.ERROR
         }
@@ -287,11 +290,16 @@ class MatrixAccount(val record: AccountRecord, val client: Client) {
         // The channel lists only need a fresh look now and then.
         if (channelsLoadedAt?.let { Date().time - it.time > 120_000 } != false) loadAllChannels()
         refreshRail()
+        savedMessages.refresh(reportError = false)
     }
 
     private fun syncStateChanged(state: SyncServiceState) {
+        val previous = syncState
         syncState = state
-        if (state == SyncServiceState.RUNNING) syncEverRan = true
+        if (state == SyncServiceState.RUNNING) {
+            syncEverRan = true
+            if (previous != SyncServiceState.RUNNING) main { savedMessages.refresh(reportError = false) }
+        }
         if (state == SyncServiceState.RUNNING && alertsFrom == null) {
             alertsFrom = Date(System.currentTimeMillis() + 5_000)
             // Give the room list a moment to fill before looking for the Diddy Options room.
