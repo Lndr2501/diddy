@@ -48,7 +48,14 @@ test('the Tauri save dialog is offered in the Tauri macOS shell only', () => {
 
 test('call sites that need the Electron commands skip the Tauri macOS shell only', () => {
   const read = (file) => fs.readFileSync(path.join(__dirname, '../src/app', file), 'utf8');
-  for (const file of ['i18n.ts', 'components/CallEmbedProvider.tsx', 'components/AgentVoiceSync.tsx']) {
+  for (const file of [
+    'i18n.ts',
+    'components/CallEmbedProvider.tsx',
+    'components/AgentVoiceSync.tsx',
+    'plugins/systemHotkey.ts',
+    'features/settings/general/AgentVoiceSettings.tsx',
+    'features/settings/general/PushToTalkSettings.tsx',
+  ]) {
     assert.match(read(file), /isTauriMacShell\(\)/, file);
     assert.doesNotMatch(read(file), /canInvoke\(\) \|\| isMacOS\(\)/, file);
   }

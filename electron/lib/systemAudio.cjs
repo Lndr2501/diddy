@@ -95,16 +95,20 @@ function createSystemAudio({ helper, send, createChannel, deliverPort = () => {}
       if (session.ready && session.resolve && current === session) session.resolve();
     });
     child.stdout.on('data', (data) => {
-      if (current !== session || !session.ready) return;
+      if (current !== session) return;
+      // Always reframe from byte 0 so a chunk split before READY cannot shift later PCM frames;
+      // complete messages arriving before READY are simply dropped.
       const bytes = Buffer.concat([session.pending, data]);
       let offset = 0;
       while (offset + MESSAGE_BYTES <= bytes.length) {
-        if (session.port && session.inFlight < MAX_IN_FLIGHT) {
-          session.inFlight++;
-          // A copy: a view into the pipe's pooled buffer would serialize the whole pool.
-          session.port.postMessage(Uint8Array.from(bytes.subarray(offset, offset + MESSAGE_BYTES)));
-        } else if (session.port && session.dropped++ % 500 === 0) {
-          log(`system audio: page is not taking audio, dropped ${session.dropped} messages`);
+        if (session.ready) {
+          if (session.port && session.inFlight < MAX_IN_FLIGHT) {
+            session.inFlight++;
+            // A copy: a view into the pipe's pooled buffer would serialize the whole pool.
+            session.port.postMessage(Uint8Array.from(bytes.subarray(offset, offset + MESSAGE_BYTES)));
+          } else if (session.port && session.dropped++ % 500 === 0) {
+            log(`system audio: page is not taking audio, dropped ${session.dropped} messages`);
+          }
         }
         offset += MESSAGE_BYTES;
       }

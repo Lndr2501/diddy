@@ -91,6 +91,9 @@ impl Framer {
         }
         Some(self.pending.drain(..BLOCK_SAMPLES).flat_map(f32::to_le_bytes).collect())
     }
+    pub fn clear(&mut self) {
+        self.pending.clear();
+    }
 }
 
 /// Blocks waiting for the pipe (160 ms). When Diddy reads too slowly the oldest are dropped, so the
@@ -149,6 +152,9 @@ impl BlockQueue {
             }
             state = self.ready.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
         }
+    }
+    pub fn clear(&self) {
+        self.lock().blocks.clear();
     }
     pub fn close(&self) {
         self.lock().closed = true;
@@ -218,35 +224,56 @@ impl Resampler {
         self.pos -= consumed as f64;
         out
     }
+
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.pos = 0.0;
+    }
 }
 
-/// Fires once `delay` has passed since the last noted change.
+/// Fires once `delay` has passed since the last noted change, or once `max_delay` (when set)
+/// has elapsed since the first un-settled change so continuous churn cannot defer forever.
 pub struct Settle {
     delay: Duration,
+    max_delay: Option<Duration>,
+    first: Option<Instant>,
     since: Option<Instant>,
 }
 
 impl Settle {
     pub fn new(delay: Duration) -> Self {
-        Settle { delay, since: None }
+        Settle { delay, max_delay: None, first: None, since: None }
+    }
+
+    pub fn with_max_delay(delay: Duration, max_delay: Duration) -> Self {
+        Settle { delay, max_delay: Some(max_delay), first: None, since: None }
     }
 
     pub fn note(&mut self, now: Instant) {
+        if self.first.is_none() {
+            self.first = Some(now);
+        }
         self.since = Some(now);
     }
 
+    pub fn is_pending(&self) -> bool {
+        self.since.is_some()
+    }
+
     pub fn clear(&mut self) {
+        self.first = None;
         self.since = None;
     }
 
-    /// True once per settled burst.
+    /// True once per settled burst (or when `max_delay` caps a continuous burst).
     pub fn due(&mut self, now: Instant) -> bool {
-        match self.since {
-            Some(t) if now.duration_since(t) >= self.delay => {
-                self.since = None;
-                true
-            }
-            _ => false,
+        let settled = matches!(self.since, Some(t) if now.duration_since(t) >= self.delay);
+        let capped = matches!((self.first, self.max_delay), (Some(f), Some(max)) if now.duration_since(f) >= max);
+        if settled || capped {
+            self.clear();
+            true
+        } else {
+            false
         }
     }
 }
@@ -432,15 +459,47 @@ mod tests {
     fn settle_fires_once_after_the_last_change_of_a_burst() {
         let start = Instant::now();
         let mut settle = Settle::new(Duration::from_millis(200));
+        assert!(!settle.is_pending());
         assert!(!settle.due(start));
         settle.note(start);
+        assert!(settle.is_pending());
         settle.note(start + Duration::from_millis(150));
         assert!(!settle.due(start + Duration::from_millis(300)));
         assert!(settle.due(start + Duration::from_millis(400)));
+        assert!(!settle.is_pending());
         assert!(!settle.due(start + Duration::from_millis(900)));
         settle.note(start);
         settle.clear();
+        assert!(!settle.is_pending());
         assert!(!settle.due(start + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn settle_with_max_delay_caps_continuous_bursts_and_clear_drops_buffered_audio() {
+        let start = Instant::now();
+        let mut settle = Settle::with_max_delay(Duration::from_millis(200), Duration::from_millis(500));
+        for step in [0, 150, 300, 450] {
+            settle.note(start + Duration::from_millis(step));
+            assert!(!settle.due(start + Duration::from_millis(step)));
+        }
+        assert!(settle.due(start + Duration::from_millis(500)));
+        assert!(!settle.is_pending());
+
+        let mut framer = Framer::default();
+        framer.push_bytes(&floats(&vec![0.5; BLOCK_SAMPLES]));
+        framer.clear();
+        assert!(framer.next_block().is_none());
+
+        let mut resampler = Resampler::new(44_100.0, OUTPUT_RATE);
+        let _ = resampler.process(&stereo(10));
+        resampler.clear();
+        assert!(resampler.pending.is_empty());
+
+        let queue = BlockQueue::new(4);
+        assert!(queue.push(vec![1, 2, 3]));
+        queue.clear();
+        queue.close();
+        assert_eq!(queue.pop(), None);
     }
 
     #[test]

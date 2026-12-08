@@ -161,7 +161,6 @@ const ELEMENT_MAIN: u32 = 0;
 const PROCESS_OBJECT_LIST: u32 = fourcc(b"prs#");
 const PROCESS_PID: u32 = fourcc(b"ppid");
 const DEFAULT_OUTPUT_DEVICE: u32 = fourcc(b"dOut");
-const DEVICE_UID: u32 = fourcc(b"uid ");
 const TAP_FORMAT: u32 = fourcc(b"tfmt");
 const DEVICE_IS_ALIVE: u32 = fourcc(b"livn");
 const NOMINAL_SAMPLE_RATE: u32 = fourcc(b"nsrt");
@@ -398,20 +397,6 @@ fn current_output(tap: AudioObjectID) -> Option<OutputState> {
     Some(OutputState { device, device_rate, tap_rate: format.sample_rate })
 }
 
-/// The UID of an output device (the aggregate device is clocked by it).
-fn device_uid(device: AudioObjectID) -> Result<Retained<NSString>, String> {
-    let mut uid: *const NSString = ptr::null();
-    let mut size = std::mem::size_of::<*const NSString>() as u32;
-    check(
-        unsafe {
-            AudioObjectGetPropertyData(device, &address(DEVICE_UID), 0, ptr::null(), &mut size, &mut uid as *mut _ as *mut c_void)
-        },
-        "output device uid",
-    )?;
-    // The property returns a +1 CFString, toll-free bridged to NSString.
-    unsafe { Retained::from_raw(uid as *mut NSString) }.ok_or_else(|| "output device has no uid".to_string())
-}
-
 pub struct TapCapture {
     tap: AudioObjectID,
     device: AudioObjectID,
@@ -463,8 +448,15 @@ extern "C" fn io_proc(
         return 0;
     }
     let state = unsafe { &*(client as *const CallbackState) };
-    let list = unsafe { &*input };
-    let buffers = unsafe { std::slice::from_raw_parts(list.buffers.as_ptr(), list.number_buffers as usize) };
+    // Read the variable-length AudioBufferList via raw field pointers rather than `&AudioBufferList`,
+    // whose Rust type covers only `[AudioBuffer; 1]`.
+    let count = unsafe { ptr::addr_of!((*input).number_buffers).read() } as usize;
+    let buffers_ptr = unsafe { ptr::addr_of!((*input).buffers) as *const AudioBuffer };
+    let buffers = if count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(buffers_ptr, count) }
+    };
     let bytes = |b: &AudioBuffer| -> &[u8] {
         if b.data.is_null() {
             &[]
@@ -563,19 +555,12 @@ impl TapCapture {
                 return Err(e);
             }
         };
-        let output_uid = match device_uid(output_device) {
-            Ok(uid) => uid,
-            Err(e) => {
-                cleanup_tap(tap);
-                return Err(e);
-            }
-        };
         let output = OutputState {
             device: output_device,
             device_rate: get_pod(output_device, NOMINAL_SAMPLE_RATE, "output rate").unwrap_or(0.0),
             tap_rate: format.sample_rate,
         };
-        let device = match create_aggregate(&tap_uid, &output_uid) {
+        let device = match create_aggregate(&tap_uid) {
             Ok(device) => device,
             Err(e) => {
                 cleanup_tap(tap);
@@ -686,12 +671,32 @@ impl TapCapture {
         let TapCapture { tap, device, proc_id, state, watch, .. } = self;
         // no notification may arrive for a capture that is being torn down
         drop(watch);
-        unsafe {
-            AudioDeviceStop(device, proc_id);
-            AudioDeviceDestroyIOProcID(device, proc_id);
-            AudioHardwareDestroyAggregateDevice(device);
-            AudioHardwareDestroyProcessTap(tap);
-            drop(Box::from_raw(state));
+        let (stop_status, destroy_proc_status, destroy_dev_status, destroy_tap_status) = unsafe {
+            (
+                AudioDeviceStop(device, proc_id),
+                AudioDeviceDestroyIOProcID(device, proc_id),
+                AudioHardwareDestroyAggregateDevice(device),
+                AudioHardwareDestroyProcessTap(tap),
+            )
+        };
+        if stop_status != 0 {
+            log(&format!("tap: stop audio device failed ({stop_status})"));
+        }
+        if destroy_proc_status != 0 {
+            log(&format!("tap: destroy io proc failed ({destroy_proc_status})"));
+        }
+        if destroy_dev_status != 0 {
+            log(&format!("tap: destroy aggregate device failed ({destroy_dev_status})"));
+        }
+        if destroy_tap_status != 0 {
+            log(&format!("tap: destroy process tap failed ({destroy_tap_status})"));
+        }
+        // Only free CallbackState when Core Audio confirmed the IOProc is unregistered; leaking one
+        // small struct on teardown failure avoids a use-after-free on the real-time audio thread.
+        if destroy_proc_status == 0 {
+            unsafe { drop(Box::from_raw(state)) };
+        } else {
+            log("tap: keeping callback state because IOProc teardown did not return ok");
         }
     }
 }
@@ -720,7 +725,10 @@ fn watch_tap(changes: &Arc<TapChanges>, tap: AudioObjectID, output_device: Audio
     watch
 }
 
-fn create_aggregate(tap_uid: &NSString, output_uid: &NSString) -> Result<AudioObjectID, String> {
+/// Builds a tap-only private aggregate device (no physical subdevices). Including the default
+/// output device would also expose microphone / line-in streams on duplex hardware ahead of the
+/// tap buffers in the IOProc input list, which could bypass microphone mute during screen share.
+fn create_aggregate(tap_uid: &NSString) -> Result<AudioObjectID, String> {
     let s = NSString::from_str;
     let yes = NSNumber::new_bool(true);
     let no = NSNumber::new_bool(false);
@@ -731,10 +739,8 @@ fn create_aggregate(tap_uid: &NSString, output_uid: &NSString) -> Result<AudioOb
         &[&*s("uid"), &*s("drift")],
         &[any(tap_uid), any_n(&yes)],
     );
-    let sub_device: Retained<NSDictionary<NSString, AnyObject>> =
-        NSDictionary::from_retained_objects(&[&*s("uid")], &[any(output_uid)]);
     let taps = NSArray::from_retained_slice(&[tap_entry]);
-    let subs = NSArray::from_retained_slice(&[sub_device]);
+    let subs: Retained<NSArray<AnyObject>> = NSArray::from_retained_slice(&[]);
     // unique per helper process and per rebuild, so an aggregate that is still being torn down
     // never collides with its successor
     static AGGREGATES: AtomicU32 = AtomicU32::new(0);
@@ -748,7 +754,6 @@ fn create_aggregate(tap_uid: &NSString, output_uid: &NSString) -> Result<AudioOb
         &[
             &*s("name"),
             &*s("uid"),
-            &*s("master"),
             &*s("private"),
             &*s("stacked"),
             &*s("tapautostart"),
@@ -758,7 +763,6 @@ fn create_aggregate(tap_uid: &NSString, output_uid: &NSString) -> Result<AudioOb
         &[
             any(&s("Diddy screen share audio")),
             any(&aggregate_uid),
-            any(output_uid),
             any_n(&yes),
             any_n(&no),
             any_n(&yes),

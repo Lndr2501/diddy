@@ -147,10 +147,13 @@ test('packaging: macOS targets, usage strings, entitlements and the helper are c
   }
   assert.deepEqual(mac.extraResources, [{ from: 'native/bin/diddy-system-audio', to: 'diddy-system-audio' }]);
   assert.equal(pkg.scripts['build:audio:mac'], 'node native/build-macos-audio.cjs');
-  assert.equal(pkg.scripts['dist:mac'], 'npm run build:audio:mac && electron-builder --mac dmg zip --publish never');
+  assert.equal(pkg.scripts['dist:mac'], 'npm run build:audio:mac && electron-builder --mac --publish never');
   const entitlements = fs.readFileSync(path.join(ROOT, mac.entitlements), 'utf8');
   for (const key of ['com.apple.security.cs.allow-jit', 'com.apple.security.device.audio-input', 'com.apple.security.device.camera']) {
     assert.ok(entitlements.includes(key), key);
+  }
+  for (const relaxed of ['com.apple.security.cs.allow-unsigned-executable-memory', 'com.apple.security.cs.disable-library-validation']) {
+    assert.ok(!entitlements.includes(relaxed), `entitlements should not include ${relaxed}`);
   }
   assert.ok(fs.existsSync(path.join(ROOT, 'native/build-macos-audio.cjs')));
   assert.ok(fs.existsSync(path.join(ROOT, 'native/macos-audio/Cargo.lock')));
@@ -169,6 +172,10 @@ test('main.cjs keeps the app alive without windows on macOS and reopens one on a
   const main = fs.readFileSync(path.join(ROOT, 'main.cjs'), 'utf8');
   assert.match(main, /window-all-closed', \(\) => \{ if \(process\.platform !== 'darwin'\) app\.quit\(\); \}/);
   assert.match(main, /app\.on\('activate'/);
+  assert.ok(
+    main.indexOf("app.on('activate'") > main.indexOf("createClientWindow('main')"),
+    'activate handler must be registered after static server start and initial main window'
+  );
   assert.match(main, /process\.platform === 'darwin' \? Menu\.buildFromTemplate\(buildMacMenuTemplate/);
   assert.match(main, /setDockIcon: process\.platform === 'darwin'/);
 });

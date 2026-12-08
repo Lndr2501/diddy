@@ -604,6 +604,13 @@ if (!app.requestSingleInstanceLock()) {
     // `diddy --agent-voice start` as the first launch: the page reads the flag once it has loaded.
     handleAgentVoiceLaunch(process.argv);
     createClientWindow('main');
+    // Register after the static server and initial main window exist so an early `activate` event
+    // during startup cannot race `startStaticServer()` or open a duplicate main window.
+    app.on('activate', () => {
+      if (quitting) return;
+      if (BrowserWindow.getAllWindows().length === 0) focusOrReopenMain();
+      else if (windows.has('main')) focusWindow(windows.get('main'));
+    });
     handleLaunch(process.argv);
     launches.open();
     watchDisplays();
@@ -611,9 +618,4 @@ if (!app.requestSingleInstanceLock()) {
 
   // macOS keeps the app alive without windows (Dock icon reopens one); elsewhere closing ends it.
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-  app.on('activate', () => {
-    if (!app.isReady() || quitting) return;
-    if (BrowserWindow.getAllWindows().length === 0) focusOrReopenMain();
-    else if (windows.has('main')) focusWindow(windows.get('main'));
-  });
 }

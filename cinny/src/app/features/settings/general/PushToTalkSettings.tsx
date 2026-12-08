@@ -16,7 +16,7 @@ import {
 } from '../../../plugins/agentVoice/hotkey';
 import { InputMode } from '../../../plugins/call/pushToTalk';
 import { isMacOS } from '../../../utils/user-agent';
-import { canInvoke } from '../../../plugins/tauri';
+import { canInvoke, isTauriMacShell } from '../../../plugins/tauri';
 import { HotkeyRecorder } from './HotkeyRecorder';
 
 const MODES: { value: InputMode; label: string }[] = [
@@ -43,8 +43,9 @@ export function PushToTalkSettings() {
   const stopRecording = useCallback(() => setRecording(false), []);
   const mac = isMacOS();
   const desktop = canInvoke();
-  const fnPossible = mac && desktop;
-  const otherDesktop = desktop && !mac;
+  const nativeMac = isTauriMacShell();
+  const fnPossible = nativeMac;
+  const otherDesktop = desktop && !nativeMac;
   const ptt = prefs.mode === 'ptt';
   const clash = agent.enabled && hotkeysClash(prefs.hotkey, agent.hotkey);
 

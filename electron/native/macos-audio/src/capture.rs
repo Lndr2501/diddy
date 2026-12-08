@@ -50,7 +50,13 @@ pub fn run(args: Vec<String>) -> i32 {
     };
     install_signal_handlers();
     report("INFO", &format!("excluding process tree {app_pid}"));
-    let parent = unsafe { libc::getppid() };
+    // In capture mode, compare against the Electron PID passed on argv rather than an initial
+    // getppid(): if the helper was already orphaned before this line, getppid() would be 1.
+    let expected_parent = if probe { unsafe { libc::getppid() } } else { app_pid };
+    if !probe && unsafe { libc::getppid() } != expected_parent {
+        report("INFO", "Diddy ended, stopping");
+        return 0;
+    }
 
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
     let mut capture = match TapCapture::start(tx.clone(), app_pid) {
@@ -66,9 +72,22 @@ pub fn run(args: Vec<String>) -> i32 {
     // The writer thread owns stdout, so a slow reader never holds up the capture loop.
     let _writer = spawn_writer(queue.clone(), std::io::stdout());
 
+    let flush_audio = |rx: &mpsc::Receiver<Vec<u8>>,
+                       resampler: &mut Resampler,
+                       framer: &mut Framer,
+                       queue: &BlockQueue| {
+        while rx.try_recv().is_ok() {}
+        resampler.clear();
+        framer.clear();
+        queue.clear();
+    };
+
     // Core Audio sends bursts of notifications (AirPods connecting: new default, rate, format),
-    // so act once things have settled.
-    let mut processes_settle = Settle::new(Duration::from_millis(200));
+    // so act once things have settled. Cap process-list settle so continuous churn cannot mute
+    // screen audio forever; while pending, audio forwarding stays paused so a freshly spawned
+    // Diddy renderer/GPU process cannot echo call voices back into the share.
+    let mut processes_settle =
+        Settle::with_max_delay(Duration::from_millis(200), Duration::from_millis(500));
     let mut output_settle = Settle::new(Duration::from_millis(400));
     let started = Instant::now();
     let mut ready = false;
@@ -77,21 +96,41 @@ pub fn run(args: Vec<String>) -> i32 {
 
     while !STOP.load(Ordering::SeqCst) && !queue.is_closed() {
         // macOS has no parent-death signal: when Diddy is gone, so is the share.
-        if unsafe { libc::getppid() } != parent {
+        if unsafe { libc::getppid() } != expected_parent {
             report("INFO", "Diddy ended, stopping");
             break;
         }
+        let early = capture.take_changes();
+        let early_now = Instant::now();
+        if early.processes {
+            processes_settle.note(early_now);
+            flush_audio(&rx, &mut resampler, &mut framer, &queue);
+        }
+        if early.output {
+            output_settle.note(early_now);
+        }
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(pcm) => {
-                chunks += 1;
-                if !ready {
-                    ready = true;
-                    report("READY", "");
+                let late = capture.take_changes();
+                let late_now = Instant::now();
+                if late.processes {
+                    processes_settle.note(late_now);
+                    flush_audio(&rx, &mut resampler, &mut framer, &queue);
                 }
-                framer.push_bytes(&resampler.process(&pcm));
-                while let Some(block) = framer.next_block() {
-                    if !queue.push(block) {
-                        break;
+                if late.output {
+                    output_settle.note(late_now);
+                }
+                if !processes_settle.is_pending() {
+                    chunks += 1;
+                    if !ready {
+                        ready = true;
+                        report("READY", "");
+                    }
+                    framer.push_bytes(&resampler.process(&pcm));
+                    while let Some(block) = framer.next_block() {
+                        if !queue.push(block) {
+                            break;
+                        }
                     }
                 }
             }
@@ -110,6 +149,7 @@ pub fn run(args: Vec<String>) -> i32 {
         let changes = capture.take_changes();
         if changes.processes {
             processes_settle.note(now);
+            flush_audio(&rx, &mut resampler, &mut framer, &queue);
         }
         if changes.output {
             output_settle.note(now);
@@ -119,8 +159,21 @@ pub fn run(args: Vec<String>) -> i32 {
             rebuild = Some("output device changed".to_string());
         } else if processes_settle.due(now) {
             // a renderer or GPU process of ours started audio or came back with a new pid
-            if let Err(e) = capture.update_exclusions(app_pid) {
-                rebuild = Some(format!("excluded processes not updated live ({e})"));
+            match capture.update_exclusions(app_pid) {
+                Ok(_) => {
+                    // discard packets captured before Core Audio applied the updated exclusion list
+                    flush_audio(&rx, &mut resampler, &mut framer, &queue);
+                    let after = capture.take_changes();
+                    if after.processes {
+                        processes_settle.note(Instant::now());
+                    }
+                    if after.output {
+                        output_settle.note(Instant::now());
+                    }
+                }
+                Err(e) => {
+                    rebuild = Some(format!("excluded processes not updated live ({e})"));
+                }
             }
         }
         if let Some(why) = rebuild {
@@ -134,6 +187,7 @@ pub fn run(args: Vec<String>) -> i32 {
                 }
             };
             resampler = Resampler::new(capture.sample_rate, OUTPUT_RATE);
+            flush_audio(&rx, &mut resampler, &mut framer, &queue);
             // The new tap's snapshot covers what was pending. Its own flags are changes after that
             // snapshot: they stay and are taken on the next turn.
             processes_settle.clear();

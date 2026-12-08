@@ -15,7 +15,7 @@
     "build:audio:mac": "node native/build-macos-audio.cjs",
     "dist:linux": "npm run build:audio && npm run build:shortcut && electron-builder --linux AppImage deb rpm --publish never",
     "dist:win": "npm run build:audio:win && electron-builder --win nsis --x64 --publish never",
-    "dist:mac": "npm run build:audio:mac && electron-builder --mac dmg zip --publish never"
+    "dist:mac": "npm run build:audio:mac && electron-builder --mac --publish never"
   },
   "devDependencies": {
     "electron": "45.3.4",
