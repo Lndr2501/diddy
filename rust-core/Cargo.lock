@@ -670,9 +670,12 @@ dependencies = [
 name = "diddy-core"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
+ "futures-util",
  "keyring",
  "matrix-sdk",
  "matrix-sdk-sqlite",
+ "mime",
  "rand 0.9.5",
  "reqwest",
  "serde",

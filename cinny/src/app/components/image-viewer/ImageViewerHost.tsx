@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAtom } from 'jotai';
 import FocusTrap from 'focus-trap-react';
 import classNames from 'classnames';
@@ -13,6 +13,19 @@ import { stopPropagation } from '../../utils/keyboard';
 export function ImageViewerHost() {
   const [image, setImage] = useAtom(imageViewerAtom);
   const close = () => setImage(undefined);
+  const blob = image && 'blob' in image ? image.blob : undefined;
+  const [objectUrl, setObjectUrl] = useState<{ blob: Blob; src: string }>();
+  useEffect(() => {
+    if (!blob) {
+      setObjectUrl(undefined);
+      return undefined;
+    }
+    const src = URL.createObjectURL(blob);
+    setObjectUrl({ blob, src });
+    return () => URL.revokeObjectURL(src);
+  }, [blob]);
+  const blobSrc = objectUrl?.blob === blob ? objectUrl?.src : undefined;
+  const src = image && 'src' in image ? image.src : blobSrc;
 
   return (
     <Overlay open={!!image} backdrop={<OverlayBackdrop className={sheetCss.Backdrop} />}>
@@ -30,7 +43,7 @@ export function ImageViewerHost() {
             size="500"
             onContextMenu={(evt: any) => evt.stopPropagation()}
           >
-            {image && <ImageViewer src={image.src} alt={image.alt} requestClose={close} />}
+            {image && src && <ImageViewer src={src} alt={image.alt} requestClose={close} />}
           </Modal>
         </FocusTrap>
       </OverlayCenter>

@@ -5,6 +5,7 @@ import { useMatrixClient } from './useMatrixClient';
 import { getAccountData, isSpace } from '../utils/room';
 import { Membership } from '../../types/matrix/room';
 import { useAccountDataCallback } from './useAccountDataCallback';
+import type { BackendRoom } from '../../client/rustBackend';
 
 export type ISidebarFolder = {
   name?: string;
@@ -19,11 +20,11 @@ export type InCinnySpacesContent = {
   sidebar?: SidebarItems;
 };
 
-export const parseSidebar = (
-  mx: MatrixClient,
-  orphanSpaces: string[],
+const parseSidebarWithCheck = (
+  isJoinedSpace: (spaceId: string) => boolean,
+  orphanSpaces: readonly string[],
   content?: InCinnySpacesContent
-) => {
+): SidebarItems => {
   const sidebar = content?.sidebar ?? content?.shortcut ?? [];
   const orphans = new Set(orphanSpaces);
 
@@ -31,9 +32,7 @@ export const parseSidebar = (
 
   const safeToAdd = (spaceId: string): boolean => {
     if (typeof spaceId !== 'string') return false;
-    const space = mx.getRoom(spaceId);
-    if (space?.getMyMembership() !== Membership.Join) return false;
-    return isSpace(space);
+    return isJoinedSpace(spaceId);
   };
 
   sidebar.forEach((item) => {
@@ -62,6 +61,28 @@ export const parseSidebar = (
   orphans.forEach((spaceId) => items.push(spaceId));
   return items;
 };
+
+export const parseSidebar = (
+  mx: MatrixClient,
+  orphanSpaces: string[],
+  content?: InCinnySpacesContent
+) =>
+  parseSidebarWithCheck(
+    (spaceId) => {
+      const space = mx.getRoom(spaceId);
+      if (space?.getMyMembership() !== Membership.Join) return false;
+      return isSpace(space);
+    },
+    orphanSpaces,
+    content
+  );
+
+export const parseNativeSidebar = (
+  roomsById: Readonly<Record<string, BackendRoom>>,
+  orphanSpaces: readonly string[],
+  content?: InCinnySpacesContent | null
+): SidebarItems =>
+  parseSidebarWithCheck((spaceId) => Boolean(roomsById[spaceId]?.isSpace), orphanSpaces, content ?? undefined);
 
 export const useSidebarItems = (
   orphanSpaces: string[]

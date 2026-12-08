@@ -14,6 +14,9 @@ import { Avatar, Box, Button, Icon, Icons, Scroll, Switch, Text, toRem } from 'f
 import { Page } from '../../../components/page';
 import { canSaveWithDialog, saveTextFileAs } from '../../../plugins/tauri';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import { InsetGroup, InsetRow, InsetSection, SettingsPage } from '../inset-list';
+import { NATIVE_UNSUPPORTED_NOTES } from '../../../../client/nativeAccountData';
 import { useUserProfile } from '../../../hooks/useUserProfile';
 import { useUserPresence } from '../../../hooks/useUserPresence';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
@@ -393,7 +396,7 @@ const usePageLayout = () => {
 type DiddyProfileSettingsProps = {
   requestClose: () => void;
 };
-export function DiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
+function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
   const { t } = useTranslation();
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
@@ -1645,4 +1648,25 @@ export function DiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps
       </Box>
     </Page>
   );
+}
+
+export function DiddyProfileSettings(props: DiddyProfileSettingsProps) {
+  const { t } = useTranslation();
+  const nativeSession = useNativeSession();
+  if (nativeSession) {
+    const userId = nativeSession.identity()?.userId ?? '';
+    return (
+      <SettingsPage title={t('settings.page.profile')} requestClose={props.requestClose}>
+        <InsetSection title={t('settings.profile.profile')}>
+          <InsetGroup>
+            <InsetRow
+              title={getMxIdLocalPart(userId) ?? userId}
+              description={NATIVE_UNSUPPORTED_NOTES.profileEdit}
+            />
+          </InsetGroup>
+        </InsetSection>
+      </SettingsPage>
+    );
+  }
+  return <JsDiddyProfileSettings {...props} />;
 }

@@ -24,6 +24,13 @@ import { getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
 import { nameInitials } from '../../utils/common';
 import { millify } from '../../plugins/millify';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import {
+  useNativeAvatarUrl,
+  useNativeRoomListState,
+  useNativeRoomListStore,
+} from '../../hooks/useNativeRoomList';
+import { roomDisplayName } from '../../../client/nativeRoomListStore';
 import { AsyncStatus, useAsyncCallback, ignoreRejection } from '../../hooks/useAsyncCallback';
 import { onEnterOrSpace, stopPropagation } from '../../utils/keyboard';
 import { RoomType, StateEvent } from '../../../types/matrix/room';
@@ -152,7 +159,7 @@ type RoomCardProps = {
   renderTopicViewer: (name: string, topic: string, requestClose: () => void) => ReactNode;
 };
 
-export const RoomCard = as<'div', RoomCardProps>(
+const JsRoomCard = as<'div', RoomCardProps>(
   (
     {
       roomIdOrAlias,
@@ -326,3 +333,169 @@ export const RoomCard = as<'div', RoomCardProps>(
     );
   }
 );
+
+const NativeRoomCard = as<'div', RoomCardProps>(
+  (
+    {
+      roomIdOrAlias,
+      allRooms,
+      avatarUrl,
+      name,
+      topic,
+      memberCount,
+      roomType,
+      onView,
+      renderTopicViewer,
+      ...props
+    },
+    ref
+  ) => {
+    const store = useNativeRoomListStore();
+    const nativeState = useNativeRoomListState();
+    const joinedRoomId = useJoinedRoomId(allRooms, roomIdOrAlias);
+    const joinedSummary = joinedRoomId ? nativeState?.roomsById[joinedRoomId] : undefined;
+
+    const fallbackName = getMxIdLocalPart(roomIdOrAlias) ?? roomIdOrAlias;
+    const fallbackTopic = roomIdOrAlias;
+
+    const mxc = joinedSummary?.avatarUrl ?? avatarUrl;
+    const avatar = useNativeAvatarUrl(mxc, 96);
+
+    const roomName = joinedSummary ? roomDisplayName(joinedSummary) : name || fallbackName;
+    const roomTopic = joinedSummary?.topic || topic || fallbackTopic;
+    const joinedMemberCount = joinedSummary?.joinedMembers ?? memberCount;
+
+    const [joinState, join] = useAsyncCallback<string, Error, []>(
+      useCallback(async () => {
+        if (!store) throw new Error('Native room list is not ready');
+        return store.joinRoom(roomIdOrAlias);
+      }, [store, roomIdOrAlias])
+    );
+    const joining =
+      joinState.status === AsyncStatus.Loading || joinState.status === AsyncStatus.Success;
+    const resolvedJoinedId =
+      joinedRoomId ?? (joinState.status === AsyncStatus.Success ? joinState.data : undefined);
+
+    const [viewTopic, setViewTopic] = useState(false);
+    const closeTopic = () => setViewTopic(false);
+    const openTopic = () => setViewTopic(true);
+
+    return (
+      <RoomCardBase {...props} ref={ref}>
+        <Box gap="200" justifyContent="SpaceBetween">
+          <Avatar size="500">
+            <RoomAvatar
+              roomId={roomIdOrAlias}
+              src={avatar}
+              alt={roomIdOrAlias}
+              renderFallback={() => (
+                <Text as="span" size="H3">
+                  {nameInitials(roomName)}
+                </Text>
+              )}
+            />
+          </Avatar>
+          {(roomType === RoomType.Space || joinedSummary?.isSpace) && (
+            <Badge variant="Secondary" fill="Soft" outlined>
+              <Text size="L400">Space</Text>
+            </Badge>
+          )}
+        </Box>
+        <Box grow="Yes" direction="Column" gap="100">
+          <RoomCardName>{roomName}</RoomCardName>
+          <RoomCardTopic onClick={openTopic} onKeyDown={onEnterOrSpace(openTopic)} tabIndex={0}>
+            {roomTopic}
+          </RoomCardTopic>
+
+          <Overlay open={viewTopic} backdrop={<OverlayBackdrop className={sheetCss.Backdrop} />}>
+            <OverlayCenter>
+              <FocusTrap
+                focusTrapOptions={{
+                  initialFocus: false,
+                  clickOutsideDeactivates: true,
+                  onDeactivate: closeTopic,
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                {renderTopicViewer(roomName, roomTopic, closeTopic)}
+              </FocusTrap>
+            </OverlayCenter>
+          </Overlay>
+        </Box>
+        {typeof joinedMemberCount === 'number' && (
+          <Box gap="100">
+            <Icon size="50" src={Icons.User} />
+            <Text size="T200">{`${millify(joinedMemberCount)} Members`}</Text>
+          </Box>
+        )}
+        {typeof resolvedJoinedId === 'string' && (
+          <Button
+            onClick={onView ? () => onView(resolvedJoinedId) : undefined}
+            variant="Secondary"
+            fill="Soft"
+            size="300"
+          >
+            <Text size="B300" truncate>
+              View
+            </Text>
+          </Button>
+        )}
+        {typeof resolvedJoinedId !== 'string' && joinState.status !== AsyncStatus.Error && (
+          <Button
+            onClick={ignoreRejection(join)}
+            variant="Secondary"
+            size="300"
+            disabled={joining}
+            before={joining && <Spinner size="50" variant="Secondary" fill="Soft" />}
+          >
+            <Text size="B300" truncate>
+              {joining ? 'Joining' : 'Join'}
+            </Text>
+          </Button>
+        )}
+        {typeof resolvedJoinedId !== 'string' && joinState.status === AsyncStatus.Error && (
+          <Box gap="200">
+            <Button
+              onClick={ignoreRejection(join)}
+              className={css.ActionButton}
+              variant="Critical"
+              fill="Solid"
+              size="300"
+            >
+              <Text size="B300" truncate>
+                Retry
+              </Text>
+            </Button>
+            <ErrorDialog
+              title="Join Error"
+              message={joinState.error.message || 'Failed to join. Unknown Error.'}
+            >
+              {(openError) => (
+                <Button
+                  onClick={openError}
+                  className={css.ActionButton}
+                  variant="Critical"
+                  fill="Soft"
+                  outlined
+                  size="300"
+                >
+                  <Text size="B300" truncate>
+                    View Error
+                  </Text>
+                </Button>
+              )}
+            </ErrorDialog>
+          </Box>
+        )}
+      </RoomCardBase>
+    );
+  }
+);
+
+export const RoomCard = as<'div', RoomCardProps>((props, ref) => {
+  const nativeSession = useNativeSession();
+  if (nativeSession) {
+    return <NativeRoomCard {...props} ref={ref} />;
+  }
+  return <JsRoomCard {...props} ref={ref} />;
+});

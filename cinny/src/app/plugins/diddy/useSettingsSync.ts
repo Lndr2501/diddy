@@ -5,7 +5,9 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useAtom } from 'jotai';
 import { ClientEvent, MatrixEvent } from 'matrix-js-sdk';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { syncNativeDiddySettings } from '../../../client/nativeAccountData';
 import { defaultSettings, Settings, settingsAtom } from '../../state/settings';
 import {
   initialStamps,
@@ -44,7 +46,8 @@ const saveStamps = (userId: string, at: Stamps) => {
 const asValues = (settings: Settings): Values => settings as unknown as Values;
 
 export const useSettingsSync = (): void => {
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const mx = useMatrixClientOptional();
   const [settings, setSettings] = useAtom(settingsAtom);
   const current = useRef(settings);
   current.current = settings;
@@ -54,25 +57,50 @@ export const useSettingsSync = (): void => {
   const pushTimer = useRef<number>();
   const enabled = settings.syncSettings !== false;
 
+  const userId = nativeSession ? nativeSession.identity()?.userId : mx?.getSafeUserId();
+
   const stampsOf = useCallback(
-    (userId: string, values: Settings): Stamps =>
-      loadStamps(userId) ?? initialStamps(asValues(values), asValues(defaultSettings)),
+    (uid: string, values: Settings): Stamps =>
+      loadStamps(uid) ?? initialStamps(asValues(values), asValues(defaultSettings)),
     []
   );
 
   const merge = useCallback(() => {
     if (current.current.syncSettings === false) return;
+    if (nativeSession) {
+      const uid = nativeSession.identity()?.userId;
+      if (!uid) return;
+      const local = current.current;
+      syncNativeDiddySettings(nativeSession, asValues(local), stampsOf(uid, local))
+        .then(({ apply, at }) => {
+          saveStamps(uid, at);
+          merged.current = true;
+          const keys = Object.keys(apply);
+          if (keys.length > 0) {
+            const next = { ...current.current, ...apply } as Settings;
+            lastSeen.current = next;
+            current.current = next;
+            setSettings(next);
+            diag(`settings: taken from another device: ${keys.join(',')}`);
+          }
+        })
+        .catch((e) =>
+          diag(`settings: could not sync: ${e instanceof Error ? e.message : String(e)}`)
+        );
+      return;
+    }
+    if (!mx) return;
     const event = mx.getAccountData(SETTINGS_EVENT as never);
     // before the first sync the account data may not be loaded yet
     if (!event && !mx.isInitialSyncComplete()) return;
-    const userId = mx.getSafeUserId();
+    const uid = mx.getSafeUserId();
     const local = current.current;
     const { apply, at, write } = mergeSettings(
       asValues(local),
-      stampsOf(userId, local),
+      stampsOf(uid, local),
       parseSharedSettings(event?.getContent())
     );
-    saveStamps(userId, at);
+    saveStamps(uid, at);
     merged.current = true;
     const keys = Object.keys(apply);
     if (keys.length > 0) {
@@ -87,14 +115,13 @@ export const useSettingsSync = (): void => {
         diag(`settings: could not share: ${e instanceof Error ? e.message : String(e)}`)
       );
     }
-  }, [mx, setSettings, stampsOf]);
+  }, [nativeSession, mx, setSettings, stampsOf]);
 
   // local changes: stamp them and share them after a short pause
   useEffect(() => {
     const before = lastSeen.current;
     lastSeen.current = settings;
-    if (before === settings) return;
-    const userId = mx.getSafeUserId();
+    if (before === settings || !userId) return;
     const at = stampsOf(userId, before);
     const next = stampChanges(asValues(before), asValues(settings), at, Date.now());
     if (next === at) return;
@@ -104,12 +131,23 @@ export const useSettingsSync = (): void => {
     pushTimer.current = window.setTimeout(() => {
       if (merged.current) merge();
     }, PUSH_DELAY_MS);
-  }, [settings, mx, enabled, merge, stampsOf]);
+  }, [settings, userId, enabled, merge, stampsOf]);
 
   // changes from other devices, and the first merge once the account data is known
   useEffect(() => {
     if (!enabled) return undefined;
     merged.current = false;
+    if (nativeSession) {
+      merge();
+      const unsub = nativeSession.subscribe((evt) => {
+        if (evt.type === 'sync') merge();
+      });
+      return () => {
+        unsub();
+        window.clearTimeout(pushTimer.current);
+      };
+    }
+    if (!mx) return undefined;
     const onAccountData = (event: MatrixEvent) => {
       if (event.getType() === SETTINGS_EVENT) merge();
     };
@@ -124,5 +162,5 @@ export const useSettingsSync = (): void => {
       mx.off(ClientEvent.Sync, onSync);
       window.clearTimeout(pushTimer.current);
     };
-  }, [mx, enabled, merge]);
+  }, [nativeSession, mx, enabled, merge]);
 };

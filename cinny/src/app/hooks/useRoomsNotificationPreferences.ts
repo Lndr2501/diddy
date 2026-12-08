@@ -10,7 +10,13 @@ import {
   NotificationMode,
 } from './useNotificationMode';
 import { useAsyncCallback } from './useAsyncCallback';
-import { useMatrixClient } from './useMatrixClient';
+import { useMatrixClientOptional } from './useMatrixClient';
+import { useNativeSession } from './useMatrixSession';
+import { useNativePushRules } from './useNativeAccountData';
+import {
+  setNativeRoomNotificationMode,
+  toBackendRoomNotificationMode,
+} from '../../client/nativeAccountData';
 
 export type RoomsNotificationPreferences = {
   mute: Set<string>;
@@ -33,38 +39,48 @@ export const useRoomsNotificationPreferencesContext = (): RoomsNotificationPrefe
   return preferences;
 };
 
+export const roomsNotificationPreferencesFromPushRules = (
+  pushRules?: IPushRules
+): RoomsNotificationPreferences => {
+  const global = pushRules?.global;
+  const room = global?.room ?? [];
+  const override = global?.override ?? [];
+
+  const pref: RoomsNotificationPreferences = {
+    mute: new Set(),
+    specialMessages: new Set(),
+    allMessages: new Set(),
+  };
+
+  override.forEach((rule) => {
+    if (isRoomId(rule.rule_id) && getNotificationMode(rule.actions) === NotificationMode.OFF) {
+      pref.mute.add(rule.rule_id);
+    }
+  });
+  room.forEach((rule) => {
+    if (getNotificationMode(rule.actions) === NotificationMode.OFF) {
+      pref.specialMessages.add(rule.rule_id);
+    }
+  });
+  room.forEach((rule) => {
+    if (getNotificationMode(rule.actions) !== NotificationMode.OFF) {
+      pref.allMessages.add(rule.rule_id);
+    }
+  });
+
+  return pref;
+};
+
 export const useRoomsNotificationPreferences = (): RoomsNotificationPreferences => {
-  const pushRules = useAccountData(AccountDataEvent.PushRules)?.getContent<IPushRules>();
+  const nativeSession = useNativeSession();
+  const jsPushRules = useAccountData(AccountDataEvent.PushRules)?.getContent<IPushRules>();
+  const nativePushRules = useNativePushRules(nativeSession);
+  const pushRules = nativeSession ? nativePushRules.data : jsPushRules;
 
-  const preferences: RoomsNotificationPreferences = useMemo(() => {
-    const global = pushRules?.global;
-    const room = global?.room ?? [];
-    const override = global?.override ?? [];
-
-    const pref: RoomsNotificationPreferences = {
-      mute: new Set(),
-      specialMessages: new Set(),
-      allMessages: new Set(),
-    };
-
-    override.forEach((rule) => {
-      if (isRoomId(rule.rule_id) && getNotificationMode(rule.actions) === NotificationMode.OFF) {
-        pref.mute.add(rule.rule_id);
-      }
-    });
-    room.forEach((rule) => {
-      if (getNotificationMode(rule.actions) === NotificationMode.OFF) {
-        pref.specialMessages.add(rule.rule_id);
-      }
-    });
-    room.forEach((rule) => {
-      if (getNotificationMode(rule.actions) !== NotificationMode.OFF) {
-        pref.allMessages.add(rule.rule_id);
-      }
-    });
-
-    return pref;
-  }, [pushRules]);
+  const preferences: RoomsNotificationPreferences = useMemo(
+    () => roomsNotificationPreferencesFromPushRules(pushRules),
+    [pushRules]
+  );
 
   return preferences;
 };
@@ -152,13 +168,23 @@ export const setRoomNotificationPreference = async (
 };
 
 export const useSetRoomNotificationPreference = (roomId: string) => {
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const mx = useMatrixClientOptional();
 
   const [modeState, setMode] = useAsyncCallback(
     useCallback(
-      (mode: RoomNotificationMode, previousMode: RoomNotificationMode) =>
-        setRoomNotificationPreference(mx, roomId, mode, previousMode),
-      [mx, roomId]
+      (mode: RoomNotificationMode, previousMode: RoomNotificationMode) => {
+        if (nativeSession) {
+          return setNativeRoomNotificationMode(
+            nativeSession,
+            roomId,
+            toBackendRoomNotificationMode(mode)
+          );
+        }
+        if (!mx) throw new Error('MatrixClient not initialized!');
+        return setRoomNotificationPreference(mx, roomId, mode, previousMode);
+      },
+      [nativeSession, mx, roomId]
     )
   );
 

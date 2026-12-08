@@ -1,19 +1,31 @@
 import { useMemo } from 'react';
-import { useMatrixClient } from './useMatrixClient';
+import { useMatrixClientOptional } from './useMatrixClient';
+import { useNativeSession } from './useMatrixSession';
+import { useNativeRoomListState } from './useNativeRoomList';
+import { resolveRoomIdFromAlias } from '../../client/nativeRoomListStore';
 
 import { getCanonicalAliasRoomId, isRoomAlias } from '../utils/matrix';
 
 export const useJoinedRoomId = (allRooms: string[], roomIdOrAlias: string): string | undefined => {
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeState = useNativeRoomListState();
+  const mx = useMatrixClientOptional();
 
   const joinedRoomId = useMemo(() => {
-    const roomId = isRoomAlias(roomIdOrAlias)
-      ? getCanonicalAliasRoomId(mx, roomIdOrAlias)
-      : roomIdOrAlias;
+    let roomId: string | undefined = roomIdOrAlias;
+    if (isRoomAlias(roomIdOrAlias)) {
+      if (nativeSession) {
+        roomId = nativeState
+          ? resolveRoomIdFromAlias(nativeState.roomsById, roomIdOrAlias)
+          : undefined;
+      } else {
+        roomId = mx ? getCanonicalAliasRoomId(mx, roomIdOrAlias) : undefined;
+      }
+    }
 
     if (roomId && allRooms.includes(roomId)) return roomId;
     return undefined;
-  }, [mx, allRooms, roomIdOrAlias]);
+  }, [nativeSession, nativeState, mx, allRooms, roomIdOrAlias]);
 
   return joinedRoomId;
 };

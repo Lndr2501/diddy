@@ -1,3 +1,5 @@
+import type { BackendError } from './matrixBackendContract';
+
 /**
  * The `backend_wait_sync` wait loop of the Rust backend bridge
  * (src-tauri/src/backend.rs), split out of rustBackend.ts so it can be
@@ -22,13 +24,54 @@
  * waiting call, `stopped` the backend stopped (logout, replaced session or
  * dead token).
  */
+export type BackendToDeviceMessage = {
+  type: string;
+  sender: string;
+  senderDevice: string | null;
+  encrypted: boolean;
+  content: Record<string, unknown>;
+};
+
+export type BackendReceiptType = 'm.read' | 'm.read.private';
+
+export type BackendRoomEphemeral = {
+  roomId: string;
+  /** Replaces the room's typing list. An empty list clears it. */
+  typingUserIds?: string[];
+  receipts?: Array<{
+    eventId: string;
+    userId: string;
+    receiptType: BackendReceiptType;
+    ts?: number;
+    /** Absent for unthreaded receipts. */
+    threadId?: string;
+  }>;
+};
+
 export type BackendSyncDelta = {
   nextBatch?: string;
   invites?: number;
   rooms?: Array<{ roomId: string; newEvents: number; limited: boolean }>;
   error?: string;
+  failure?: BackendError;
+  gap?: boolean;
   idle?: boolean;
   stopped?: boolean;
+  /** With `stopped`: the server soft-logged the session out; the same account can log in again. */
+  softLogout?: boolean;
+  /** Rooms that got invites / that were left in this sync (sidecar, #297). */
+  invitedRoomIds?: string[];
+  /** Global account data event types changed in this sync. */
+  accountData?: string[];
+  leftRoomIds?: string[];
+  /** Rooms with newly received room keys: undecryptable messages there may decrypt now. */
+  roomKeys?: string[];
+  /** To-device messages for the call bridge; `sender`/`senderDevice` come from Olm when `encrypted`. */
+  toDevice?: BackendToDeviceMessage[];
+  /** MatrixRTC / Element Call room events of this sync. */
+  rtcEvents?: Array<{ roomId: string; event: Record<string, unknown> }>;
+  /** Rooms with typing or receipt updates in this sync. */
+  ephemeral?: BackendRoomEphemeral[];
 };
 
 export type BackendSyncLoop = {

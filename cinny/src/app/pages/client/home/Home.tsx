@@ -55,7 +55,19 @@ import {
   useHomeSearchSelected,
 } from '../../../hooks/router/useHomeSelected';
 import { useHomeRooms } from './useHomeRooms';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMatrixClient, useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import {
+  useNativeRoomAdapter,
+  useNativeRoomListState,
+  useNativeRoomListStore,
+} from '../../../hooks/useNativeRoomList';
+import {
+  compareRoomActivity,
+  resolveRoomIdFromAlias,
+} from '../../../../client/nativeRoomListStore';
+import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
+import { isRoomAlias } from '../../../utils/matrix';
 import { VirtualTile } from '../../../components/virtualizer';
 import { RoomNavCategoryButton, RoomNavItem } from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
@@ -92,11 +104,19 @@ const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(({ requestClose }, re
   const orphanRooms = useHomeRooms();
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeStore = useNativeRoomListStore();
+  const mx = useMatrixClientOptional();
 
   const handleMarkAsRead = () => {
     if (!unread) return;
-    orphanRooms.forEach((rId) => markAsRead(mx, rId, hideActivity));
+    if (nativeSession) {
+      orphanRooms.forEach((rId) => {
+        nativeStore?.markAsRead(rId, hideActivity).catch(() => undefined);
+      });
+    } else if (mx) {
+      orphanRooms.forEach((rId) => markAsRead(mx, rId, hideActivity));
+    }
     requestClose();
   };
 
@@ -228,7 +248,7 @@ const DIRECT_CATEGORY_ID = makeNavCategoryId('home', 'direct');
 type HomeVirtualItem =
   | { type: 'category'; id: string; name: string; closed: boolean }
   | { type: 'room'; roomId: string; direct?: boolean };
-export function Home() {
+function JsHome() {
   const { t } = useTranslation();
   const mx = useMatrixClient();
   useNavToActivePathMapper('home');
@@ -523,4 +543,302 @@ export function Home() {
       )}
     </PageNav>
   );
+}
+
+function NativeHome() {
+  const { t } = useTranslation();
+  useNavToActivePathMapper('home');
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const nativeStore = useNativeRoomListStore();
+  const nativeState = useNativeRoomListState();
+  const getRoomAdapter = useNativeRoomAdapter();
+  const notificationPreferences = useRoomsNotificationPreferencesContext();
+  const unreadIds = useUnreadRoomIds(roomToUnreadAtom);
+  const navigate = useNavigate();
+  const { navigateRoom, navigateSpace } = useRoomNavigate();
+
+  const selectedRoomId = useSelectedRoom();
+  const createRoomSelected = useHomeCreateSelected();
+  const searchSelected = useHomeSearchSelected();
+  const createDirectSelected = useDirectCreateSelected();
+  const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
+
+  const favouriteRoomIds = useMemo(
+    () => (nativeState ? [...nativeState.favouriteHomeRoomIds] : []),
+    [nativeState]
+  );
+
+  const otherRoomIds = useMemo(
+    () =>
+      nativeState
+        ? nativeState.homeRoomIds.filter((roomId) => !nativeState.favouriteRoomIds.has(roomId))
+        : [],
+    [nativeState]
+  );
+
+  const directs = useMemo(
+    () => (nativeState ? [...nativeState.directIds] : []),
+    [nativeState]
+  );
+
+  const noRoomToDisplay =
+    otherRoomIds.length === 0 && favouriteRoomIds.length === 0 && directs.length === 0;
+
+  const virtualItems = useMemo(() => {
+    if (!nativeState) return [];
+    const { activityTsByRoom, roomsById } = nativeState;
+    const makeRoomList = (roomIds: string[], closed: boolean): string[] => {
+      if (!closed) return roomIds;
+      return Array.from(roomIds)
+        .sort((a, b) => compareRoomActivity(a, b, activityTsByRoom, roomsById))
+        .filter((rId) => unreadIds.has(rId) || rId === selectedRoomId);
+    };
+
+    const items: HomeVirtualItem[] = [];
+
+    if (favouriteRoomIds.length > 0) {
+      const closed = closedCategories.has(FAVOURITE_CATEGORY_ID);
+      items.push({
+        type: 'category',
+        id: FAVOURITE_CATEGORY_ID,
+        name: t('nav.home.favourites'),
+        closed,
+      });
+      makeRoomList(favouriteRoomIds, closed).forEach((roomId) =>
+        items.push({ type: 'room', roomId })
+      );
+    }
+
+    if (otherRoomIds.length > 0 || (favouriteRoomIds.length === 0 && directs.length === 0)) {
+      const closed = closedCategories.has(DEFAULT_CATEGORY_ID);
+      items.push({ type: 'category', id: DEFAULT_CATEGORY_ID, name: t('nav.home.rooms'), closed });
+      makeRoomList(otherRoomIds, closed).forEach((roomId) => items.push({ type: 'room', roomId }));
+    }
+
+    if (directs.length > 0) {
+      const closed = closedCategories.has(DIRECT_CATEGORY_ID);
+      items.push({
+        type: 'category',
+        id: DIRECT_CATEGORY_ID,
+        name: t('nav.home.directMessages'),
+        closed,
+      });
+      directs
+        .filter((rId) => !closed || unreadIds.has(rId) || rId === selectedRoomId)
+        .forEach((roomId) => items.push({ type: 'room', roomId, direct: true }));
+    }
+
+    return items;
+  }, [
+    nativeState,
+    favouriteRoomIds,
+    otherRoomIds,
+    directs,
+    closedCategories,
+    unreadIds,
+    selectedRoomId,
+    t,
+  ]);
+
+  const getItemKey = useCallback(
+    (index: number) => roomNavRowKey(virtualItems[index], index),
+    [virtualItems]
+  );
+  const virtualizer = useVirtualizer({
+    count: virtualItems.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 38,
+    getItemKey,
+    overscan: 10,
+  });
+
+  const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
+    closedCategories.has(categoryId)
+  );
+
+  return (
+    <PageNav>
+      <HomeHeader />
+      {noRoomToDisplay ? (
+        <HomeEmpty />
+      ) : (
+        <PageNavContent scrollRef={scrollRef}>
+          <Box direction="Column" gap="300">
+            <NavCategory>
+              <NavItem variant="Background" radii="400" aria-selected={createRoomSelected}>
+                <NavButton onClick={() => navigate(getHomeCreatePath())}>
+                  <NavItemContent>
+                    <Box as="span" grow="Yes" alignItems="Center" gap="200">
+                      <Avatar size="200" radii="400">
+                        <Icon src={Icons.Plus} size="100" />
+                      </Avatar>
+                      <Box as="span" grow="Yes">
+                        <Text as="span" size="Inherit" truncate>
+                          {t('nav.home.createRoom')}
+                        </Text>
+                      </Box>
+                    </Box>
+                  </NavItemContent>
+                </NavButton>
+              </NavItem>
+              <UseStateProvider initial={false}>
+                {(open, setOpen) => (
+                  <>
+                    <NavItem variant="Background" radii="400">
+                      <NavButton onClick={() => setOpen(true)}>
+                        <NavItemContent>
+                          <Box as="span" grow="Yes" alignItems="Center" gap="200">
+                            <Avatar size="200" radii="400">
+                              <Icon src={Icons.Link} size="100" />
+                            </Avatar>
+                            <Box as="span" grow="Yes">
+                              <Text as="span" size="Inherit" truncate>
+                                {t('nav.home.joinWithAddress')}
+                              </Text>
+                            </Box>
+                          </Box>
+                        </NavItemContent>
+                      </NavButton>
+                    </NavItem>
+                    {open && (
+                      <JoinAddressPrompt
+                        onCancel={() => setOpen(false)}
+                        onOpen={(roomIdOrAlias, _viaServers, eventId) => {
+                          setOpen(false);
+                          const existingId =
+                            nativeState && isRoomAlias(roomIdOrAlias)
+                              ? resolveRoomIdFromAlias(nativeState.roomsById, roomIdOrAlias)
+                              : nativeState?.roomsById[roomIdOrAlias]?.roomId;
+                          if (existingId) {
+                            if (nativeState?.roomsById[existingId]?.isSpace) {
+                              navigateSpace(existingId);
+                            } else {
+                              navigateRoom(existingId, eventId);
+                            }
+                            return;
+                          }
+                          if (!nativeStore) return;
+                          nativeStore
+                            .joinRoom(roomIdOrAlias)
+                            .then((joinedId) => {
+                              if (nativeStore.getState().roomsById[joinedId]?.isSpace) {
+                                navigateSpace(joinedId);
+                              } else {
+                                navigateRoom(joinedId, eventId);
+                              }
+                            })
+                            .catch(() => undefined);
+                        }}
+                      />
+                    )}
+                  </>
+                )}
+              </UseStateProvider>
+              <NavItem variant="Background" radii="400" aria-selected={createDirectSelected}>
+                <NavButton onClick={() => navigate(getDirectCreatePath())}>
+                  <NavItemContent>
+                    <Box as="span" grow="Yes" alignItems="Center" gap="200">
+                      <Avatar size="200" radii="400">
+                        <Icon src={Icons.Mention} size="100" />
+                      </Avatar>
+                      <Box as="span" grow="Yes">
+                        <Text as="span" size="Inherit" truncate>
+                          {t('nav.home.newMessage')}
+                        </Text>
+                      </Box>
+                    </Box>
+                  </NavItemContent>
+                </NavButton>
+              </NavItem>
+              <NavItem variant="Background" radii="400" aria-selected={searchSelected}>
+                <NavLink to={getHomeSearchPath()}>
+                  <NavItemContent>
+                    <Box as="span" grow="Yes" alignItems="Center" gap="200">
+                      <Avatar size="200" radii="400">
+                        <Icon src={Icons.Search} size="100" filled={searchSelected} />
+                      </Avatar>
+                      <Box as="span" grow="Yes">
+                        <Text as="span" size="Inherit" truncate>
+                          {t('nav.home.messageSearch')}
+                        </Text>
+                      </Box>
+                    </Box>
+                  </NavItemContent>
+                </NavLink>
+              </NavItem>
+            </NavCategory>
+            <NavCategory
+              style={{
+                height: virtualizer.getTotalSize(),
+                position: 'relative',
+              }}
+            >
+              {virtualizer.getVirtualItems().map((vItem) => {
+                const item = virtualItems[vItem.index];
+                if (!item) return null;
+
+                if (item.type === 'category') {
+                  return (
+                    <VirtualTile
+                      virtualItem={vItem}
+                      key={vItem.index}
+                      ref={virtualizer.measureElement}
+                    >
+                      <div
+                        style={{ paddingTop: vItem.index === 0 ? undefined : config.space.S400 }}
+                      >
+                        <NavCategoryHeader>
+                          <RoomNavCategoryButton
+                            closed={item.closed}
+                            data-category-id={item.id}
+                            onClick={handleCategoryClick}
+                          >
+                            {item.name}
+                          </RoomNavCategoryButton>
+                        </NavCategoryHeader>
+                      </div>
+                    </VirtualTile>
+                  );
+                }
+
+                const room = getRoomAdapter(item.roomId);
+                if (!room) return null;
+                const selected = selectedRoomId === item.roomId;
+
+                return (
+                  <VirtualTile
+                    virtualItem={vItem}
+                    key={item.roomId}
+                    ref={virtualizer.measureElement}
+                  >
+                    <RoomNavItem
+                      room={room}
+                      selected={selected}
+                      showAvatar={item.direct}
+                      direct={item.direct}
+                      linkPath={
+                        item.direct ? getDirectRoomPath(item.roomId) : getHomeRoomPath(item.roomId)
+                      }
+                      notificationMode={getRoomNotificationMode(
+                        notificationPreferences,
+                        room.roomId
+                      )}
+                    />
+                  </VirtualTile>
+                );
+              })}
+            </NavCategory>
+          </Box>
+        </PageNavContent>
+      )}
+    </PageNav>
+  );
+}
+
+export function Home() {
+  const nativeSession = useNativeSession();
+  if (nativeSession) {
+    return <NativeHome />;
+  }
+  return <JsHome />;
 }

@@ -8,6 +8,7 @@ import { getNotificationState, usePermissionState } from '../../../hooks/usePerm
 import { useEmailNotifications } from '../../../hooks/useEmailNotifications';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
 import { useTranslation } from 'react-i18next';
 
 function EmailNotification() {
@@ -116,6 +117,7 @@ function EmailNotification() {
 
 export function SystemNotification() {
   const { t } = useTranslation();
+  const nativeSession = useNativeSession();
   const notifPermission = usePermissionState('notifications', getNotificationState());
   const [showNotifications, setShowNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [isNotificationSounds, setIsNotificationSounds] = useSetting(
@@ -169,7 +171,14 @@ export function SystemNotification() {
             />
           }
         />
-        <EmailNotification />
+        {nativeSession ? (
+          <InsetRow
+            title={t('settings.systemNotification.emailNotification')}
+            description="Email notification pushers are not yet supported on the native backend."
+          />
+        ) : (
+          <EmailNotification />
+        )}
       </InsetGroup>
     </InsetSection>
   );

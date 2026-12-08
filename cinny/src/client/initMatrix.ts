@@ -1,9 +1,17 @@
-import { createClient, MatrixClient, IndexedDBStore, IndexedDBCryptoStore } from 'matrix-js-sdk';
+import {
+  ClientEvent,
+  createClient,
+  MatrixClient,
+  IndexedDBStore,
+  IndexedDBCryptoStore,
+  SyncState,
+} from 'matrix-js-sdk';
 
 import { cryptoCallbacks } from './secretStorageKeys';
 import { clearNavToActivePathStore } from '../app/state/navToActivePath';
 import { pushSessionToSW } from '../sw-session';
 import { signOut } from './signOut';
+import type { JsClientLike } from './matrixSession';
 
 type Session = {
   baseUrl: string;
@@ -92,3 +100,19 @@ export const clearLoginData = async () => {
   window.localStorage.clear();
   window.location.reload();
 };
+
+/** The slice of the client the session contract's JS adapter reads (matrixSession.ts, #295). */
+export const jsClientLike = (mx: MatrixClient): JsClientLike => ({
+  getUserId: () => mx.getUserId(),
+  getDeviceId: () => mx.getDeviceId(),
+  getHomeserverUrl: () => mx.getHomeserverUrl(),
+  getSyncState: () => mx.getSyncState(),
+  onSync: (listener) => {
+    const handler = (state: SyncState) => listener(state);
+    mx.on(ClientEvent.Sync, handler);
+    return () => {
+      mx.removeListener(ClientEvent.Sync, handler);
+    };
+  },
+  stopClient: () => mx.stopClient(),
+});

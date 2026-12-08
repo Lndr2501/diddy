@@ -6,7 +6,9 @@ import { RoomTopicViewer } from '../../components/room-topic-viewer';
 import { Page, PageHeader } from '../../components/page';
 import { RoomSummaryLoader } from '../../components/RoomSummaryLoader';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { useNativeRoomListState } from '../../hooks/useNativeRoomList';
 import { allRoomsAtom } from '../../state/room-list/roomList';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { BackRouteHandler } from '../../components/BackRouteHandler';
@@ -17,13 +19,18 @@ export function JoinBeforeNavigate({
   eventId,
   viaServers,
 }: JoinBeforeNavigateProps) {
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeState = useNativeRoomListState();
+  const mx = useMatrixClientOptional();
   const allRooms = useAtomValue(allRoomsAtom);
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const screenSize = useScreenSizeContext();
 
   const handleView = (roomId: string) => {
-    if (mx.getRoom(roomId)?.isSpaceRoom()) {
+    const isSpace = nativeSession
+      ? Boolean(nativeState?.roomsById[roomId]?.isSpace)
+      : Boolean(mx?.getRoom(roomId)?.isSpaceRoom());
+    if (isSpace) {
       navigateSpace(roomId);
       return;
     }

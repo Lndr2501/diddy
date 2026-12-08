@@ -307,6 +307,390 @@ und UI-Rendering bleiben unverändert.
 - Das Wait-Kommando-Design (statt Tauri-Events) hält den
   Frontend-Vertrag über alle Shells hinweg identisch.
 
+## Client-Vertrag und Sitzungsisolation (#295)
+
+Der Umstieg läuft schrittweise über eine gemeinsame Sitzungsschnittstelle.
+Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
+
+- **Schnittstelle:** `DesktopMatrixSession` in `cinny/src/client/matrixSession.ts`
+  (Zustand, Identität, typisierte Ereignisse, `stop`). Ereignisse und
+  Fehlercodes stehen in `matrixBackendContract.ts`: `state`, `sync`, `error`
+  und `stopped`, dazu `BackendErrorCode` mit `stale_session`.
+- **JS-Adapter:** `createJsSession` hängt an der bestehenden Startgrenze in
+  `ClientRoot.tsx` (`MatrixSessionProvider`, Hook `useMatrixSession`). Er liest
+  nur einen strukturellen Ausschnitt des `MatrixClient` (`jsClientLike` in
+  `initMatrix.ts`). Der Standardstart und bestehende Sitzungen verhalten sich
+  unverändert. Fachfunktionen bleiben bis #296–#300 bei `useMatrixClient`.
+- **Nativer Adapter:** `NativeSession` in `cinny/src/client/nativeSession.ts`.
+  Er ist noch nicht in die Oberfläche eingehängt. Die Standardaktivierung
+  regelt #302.
+- **Fähigkeiten:** Sie gelten nur, wenn das laufende Backend sie ankündigt.
+  `backend_info` (Vertragsversion 3, nur im Sidecar) liefert `protocol`,
+  `commands`, `session` und `active`. Eine Fähigkeit zählt erst, wenn alle ihre
+  Befehle da sind (`CAPABILITY_COMMANDS`). Kennt das Backend `backend_info`
+  nicht, also die Tauri-Shell, meldet der Adapter Vertragsversion 1 mit den
+  zehn Stufe-1-Befehlen.
+- **Versionen:** `PROTOCOL_VERSION` in `rust-core/src/protocol.rs` steigt nur
+  bei inkompatiblen Änderungen. Neue Befehle werden allein über die
+  Befehlsliste angekündigt, bestehende Befehle bleiben kompatibel.
+- **Sitzungsnummer:** Jeder Sitzungswechsel (Login, Restore, Logout, Shutdown)
+  erhöht im Sidecar die Nummer. Login, Restore und Whoami melden sie als
+  `session`. Ein Befehl mit `session`-Argument scheitert mit `stale session`,
+  sobald eine andere Sitzung läuft. Das gilt auch für Logout: Ein verspäteter
+  Logout beendet nie die Sitzung, die seine ersetzt hat. Zusätzlich verwirft
+  der Adapter Antworten aus einer älteren Epoche (`stale_session`).
+- **Lebenszyklus:** Login, Restore, Logout, Suspend, Resume und Stop laufen im
+  Adapter nacheinander, im Sidecar zusätzlich unter dem Lebenszyklus-Lock. Pro
+  Sitzung läuft genau eine `backend_wait_sync`-Schleife. Sie endet bei Suspend,
+  Logout und Sitzungswechsel. Stirbt der Sidecar unter einer laufenden Sitzung,
+  stellt der Adapter sie einmal automatisch wieder her (die Shell startet beim
+  nächsten Aufruf einen neuen Sidecar). Danach meldet er `error`. Ein totes
+  Token (`auth_failed`) meldet die Sitzung ab, ohne es erneut zu versuchen.
+- **Fenster:** Die native Laufzeit gehört dem Hauptfenster. Verbindungsfenster
+  bekommen `Rust backend is only available in the main window` (Electron,
+  `electron/main.cjs`). Sie können die Sitzung eines anderen Kontos also weder
+  lesen noch wechseln oder löschen. **Festlegung:** Nebenfenster bleiben beim
+  JS-Adapter, bis der Sidecar mehrere isolierte Sitzungen gleichzeitig hält.
+- **Shells:** Electron leitet jeden Befehl aus `BACKEND_COMMANDS`
+  (`electron/lib/rustBackend.cjs`) generisch weiter. Tauri behält die zehn
+  Stufe-1-Befehle. Neue Befehle gibt es nur im Sidecar, weil macOS auf Electron
+  umzieht (#301). `electron/tests/commandParity.test.cjs` lässt diese Befehle
+  als `SIDECAR_ONLY` zu, und `electron/tests/rustBackend.test.cjs` hält
+  Sidecar, Electron und Seitenbrücke auf derselben Liste.
+- **Tests:** `cinny/tests/nativeSession.test.cjs` (Fähigkeiten, fehlender oder
+  abgestürzter Sidecar, verspätete Antworten nach Sitzungswechsel, Reihenfolge,
+  Neuverbindung, totes Token), `cinny/tests/matrixSession.test.cjs`
+  (JS-Adapter), Rust: `info_announces_the_contract_without_a_session` und
+  `a_request_for_a_replaced_session_is_refused` in `rust-core/src/protocol.rs`.
+
+## Anmeldung, Geräte, Schlüsselbackup und Sitzungswechsel (#296)
+
+- **Login-Varianten:** Das Passwort bleibt wie in Stufe 1.
+  `backend_login_flows` löst eine Servereingabe über `.well-known` auf und
+  liefert die Login-Typen samt SSO-Anbietern. `backend_login_token` meldet mit
+  dem einmaligen `m.login.token` an, den ein SSO-Ablauf zurückgibt. Beide
+  nutzen denselben Ablauf wie der Passwort-Login (`run_login_with`): erst die
+  Anfrage ohne Store, dann der Store. Electron öffnet die Matrix-SSO-URL im
+  Systembrowser. Ein temporärer Loopback-Port mit einmaligem Callback-Pfad
+  liefert den Token an das wartende Login-Formular. Das Hauptfenster lädt
+  keine URL mit Token. Abbruch, Zeitablauf und Fensterschließung beenden den
+  Listener. Der Homeserver muss Loopback-Redirects erlauben. OIDC (MSC3861)
+  ist noch nicht angebunden.
+- **Abgelaufene Tokens:** Der Login fordert ein Refresh-Token an, der Client
+  erneuert abgelaufene Access-Tokens (`handle_refresh_tokens`), und
+  `save_refreshed_tokens` schreibt das neue Paar in Keychain bzw.
+  `secrets.json`. Ein totes Token beendet die Sitzung wie bisher. Bei einem Soft
+  Logout trägt das Abschluss-Delta `softLogout: true`. Die UI merkt sich die
+  ausstehende Wiederanmeldung für den nächsten Start. `backend_reauthenticate`
+  sendet die gespeicherte Geräte-ID mit, prüft Benutzer- und Geräte-ID der
+  Antwort und ersetzt die Tokens im bestehenden Store.
+- **Abmelden:** `backend_logout` wartet auf die Bestätigung des Homeservers,
+  bevor es die Sitzung beendet und den Store löscht. Bei
+  `logout_unconfirmed` kann die Oberfläche erneut versuchen oder mit
+  `localOnly: true` den Store auf diesem Gerät löschen.
+- **Schlüssel:** `backend_encryption_state` liefert Cross-Signing, Backup
+  (lokal und auf dem Server), Recovery-Status und ob das Gerät verifiziert ist.
+  `backend_recover` entsperrt Secret Storage und das Backup mit
+  Wiederherstellungsschlüssel oder Passphrase. `backend_enable_recovery`
+  richtet beides ein und gibt den Schlüssel einmal zurück.
+  `backend_bootstrap_cross_signing` liefert bei UIA zunächst
+  `{ uia: { flows, session } }` und nimmt danach `auth: { password, session }`. Fehlende Raumschlüssel holt der Client einzeln aus dem Backup
+  (`BackupDownloadStrategy::AfterDecryptionFailure`). Nach dem Entsperren
+  versucht die offene Zeitleiste fehlgeschlagene Entschlüsselungen erneut.
+  Anmeldung, Recovery und UIA verwenden feste Meldungen mit HTTP-Status und
+  bekannten Matrix-Fehlercodes.
+  Ein bestehender Secret Store wird beim Einrichten von Recovery nicht ersetzt.
+- **Geräte (#312, nur Desktop):** `backend_devices` listet die eigenen Geräte
+  (`deviceId`, `displayName`, `verified`, `lastSeenTs`, `lastSeenIp`,
+  `isCurrent`), `backend_rename_device` setzt den Namen. `backend_delete_devices`
+  braucht User-Interactive-Auth in zwei Aufrufen: ohne `auth` antwortet es
+  `{ deleted: false, uia: { flows, session, … } }`, mit
+  `auth: { password, session }` löscht es (`{ deleted: true }`); ein falsches
+  Passwort liefert die Challenge erneut. Das Passwort steht nur im Argument
+  dieses Aufrufs. Die UIA-Antwort enthält nur die benötigten Felder und feste
+  Fehlermeldungen. Das aktuelle Gerät lässt sich hier nicht löschen (Logout).
+  „Backup auf dem Server“, „Gerät verifiziert“ und „Backup aktiv“
+  (`backup == "enabled"`) liefert schon `backend_encryption_state`. Code in
+  `rust-core/src/devices.rs`. iOS und Android haben native Geräteverwaltung.
+- **Suche, Verzeichnis, Profil (nur Desktop):** Reine Homeserver-Anfragen ohne
+  Sync-Zustand, Code in `rust-core/src/directory.rs`.
+  `backend_search_messages` ist die serverseitige `/search` (`term`, `roomIds`,
+  `senders`, `orderBy` `recent`/`rank`, `limit`, `nextBatch`) und antwortet mit
+  `results` (je `roomId`, `eventId`, `originalEventId`, `edited`, `sender`,
+  `timestampMs`, `body`, `event`), `nextBatch`, `count`, `highlights`. Sie sieht
+  nicht in verschlüsselte Räume; die Seite schließt sie aus und nennt ihre Zahl.
+  `backend_public_rooms` (`server`, `filter`, `since`, `limit`) liefert eine
+  Seite des Raumverzeichnisses mit `nextBatch`. `backend_search_users`
+  (`term`, `limit`) fragt das Nutzerverzeichnis. `backend_get_profile`
+  (`userId`) und `backend_set_profile` (`displayName`, `avatarUrl` als `mxc://`;
+  fehlt ein Feld, bleibt es, `null` entfernt es) betreffen Name und Bild. Die
+  Seiten (`cinny/src/app/features/native-directory/`, Profil in den
+  Einstellungen) laden Seiten über `nativePager.ts`. Beitreten aus dem
+  Verzeichnis nimmt den Alias, sonst die Raum-ID (ohne `via`-Server).
+  Der Sprung zu einem Treffer öffnet den Raum; zur Nachricht springt die
+  native Zeitleiste noch nicht.
+- **Migration** (`cinny/src/client/nativeMigration.ts`): Das JS-Gerät wird nie
+  übernommen. Sein Krypto-Store liegt in IndexedDB, und ein Key-Pool darf nicht
+  von zwei SDK-Clients geschrieben werden. Gibt es für das Konto eine native
+  Sitzung, wird sie wiederhergestellt. Sonst meldet sich die native Sitzung als
+  **neues Gerät** an und holt den Verlauf über Recovery (`recoveryStep`).
+  Beim Überspringen bietet ein Banner die Wiederherstellung weiterhin an.
+  Ohne Sicherung lässt sich Recovery einrichten. Die gespeicherte JS-Sitzung
+  samt Schlüsseln dient als Rückweg.
+- **Store je Konto:** Verzeichnis und Keychain-Eintrag sind wie in Stufe 1 über
+  Homeserver und kanonische Benutzer-ID geschlüsselt. Die Abnahme prüft, dass
+  Login, Restore und Logout eines Kontos den Store des anderen nicht berühren.
+- **Abnahme:** `rust-core/src/backend_acceptance.rs` hat eine **Phase 4**. In
+  Phase 3 richtet A Cross-Signing und Recovery ein und meldet sich ab. In
+  Phase 4 meldet sich A auf einem neuen Gerät an, ein falscher Schlüssel wird
+  ohne Echo abgelehnt, und der Schlüssel aus Phase 3 macht die Nachricht aus
+  Phase 1 lesbar. Der Workflow `Backend acceptance` führt jetzt auch die vier
+  Phasen des Sidecar-Kerns aus. Am 08.12.2026 lief das lokal auf macOS gegen
+  Synapse 1.166.0 und die echte Keychain grün durch.
+- **Offen:** OIDC, die interaktive Geräteverifikation über den Sidecar und
+  offene SQLite-Dateien unter Windows im echten Prozess. Der Client zeigt
+  den Verifizierungsstatus an. Die Recovery-API erwartet Secret Storage
+  für den Import der gesicherten Schlüssel.
+
+## Räume, Live-Sync und Verlauf (#297)
+
+- **Verlauf:** `backend_room_history { roomId, from?, limit? }` liefert eine
+  Seite (älteste zuerst) und `prevBatch`, das Token für die Seite davor (`null`
+  am Raumanfang). Dasselbe Token liefert dieselbe Seite, eine Wiederholung
+  erzeugt also keine Duplikate. `backend_room_messages` bleibt für Stufe 1
+  bestehen.
+- **Datenvertrag der Nachricht:** Neu sind `formattedBody`, `relation`
+  (`relType`, `eventId`, `key`, `inReplyTo` für Edit, Reaktion, Thread und
+  Antwort), `redacted`, `stateKey` und `txnId` (eigene Transaktions-ID, der
+  Schlüssel des Local Echo). Alles sind schlichte Strings, kein SDK-Typ gelangt
+  in den Vertrag.
+- **Raumliste:** `backend_rooms` liefert zusätzlich Anzeigename, Avatar,
+  Alias, Direkt-/Space-Flag, Mitgliederzahl und die Ungelesen-Zähler des
+  Servers. `backend_invites` liefert Einladungen mit dem Einladenden.
+- **Live:** Das Sync-Delta nennt `invitedRoomIds`, `leftRoomIds` und geänderte
+  globale Ereignistypen in `accountData`. Nach einem Überlauf der Warteschlange
+  löst `gap: true` einen neuen Abruf der Raumliste und der aktiven Timeline aus. Kommen
+  Raumschlüssel an (verspätet, aus dem Backup oder von einem anderen Gerät),
+  schickt der Sidecar `{ roomKeys: [...] }`. Der Adapter macht daraus das
+  Ereignis `room_keys`, und die Timeline liest unentschlüsselbare Nachrichten
+  neu.
+- **Senden:** `backend_send_message` nimmt `txnId`. Ein Retry mit derselben ID
+  ist für den Server dieselbe Sendung und erzeugt keine doppelte Nachricht.
+- **Timeline** (`cinny/src/client/nativeRoomTimeline.ts`, auf luis' Store
+  `nativeTimelineStore.ts`): Der Cursor gilt pro Raum. Dieselbe Seite wird
+  nicht doppelt angefragt. Antworten des vorigen Raums landen nie im neuen
+  (Epoche). Sync-Refreshs lesen nur die neueste Seite und beenden die
+  Pagination nicht. Local Echo, Fehler und Retry laufen über die
+  Transaktions-ID.
+- **Abnahme Phase 5** (zwei Sitzungen gleichzeitig): A legt einen
+  verschlüsselten Raum an und lädt B ein. B sieht die Einladung und tritt bei.
+  A sendet 25 Nachrichten, ein Retry behält die Event-ID. B blättert in Seiten
+  zu 10 zurück und sieht alle 25 genau einmal, entschlüsselt und in
+  Reihenfolge. Edit, Reaktion und Redaction kommen als Relation bzw.
+  `redacted` an. Lokal auf macOS gegen Synapse 1.166.0 grün.
+- **Offen:** das Einhängen in `RoomTimeline.tsx` und die Raumlisten unter
+  `pages/client/` hinter dem Fähigkeitsschalter, eine Messung mit großem Konto
+  (Startzeit, gleichzeitige Requests, Speicher) und das Nachladen älterer
+  UTD-Seiten nach `room_keys` (bisher nur die neueste Seite).
+
+## Chatansicht auf der nativen Sitzung (Timeline und Composer)
+
+Mit `useNativeSession()` (nur auf dem Rust-Pfad) zeigt `NativeRoomView`
+(`cinny/src/app/features/room/native/`) den Raum; auf dem JS-Pfad bleibt `Room`/`RoomTimeline` unverändert.
+
+- **Entscheidung:** eine native Variante statt eines Adapters. `RoomTimeline.tsx` (2400 Zeilen) und
+  `RoomInput.tsx` hängen an `Room`, `MatrixEvent` und `useMatrixClient`; ein Adapter müsste beide
+  Objektmodelle nachbauen. Wiederverwendet werden die Darstellungsbausteine (`MessageBase`,
+  `ModernLayout`/`Compact`/`Bubble`, `RenderBody`, `Reaction`, `ReplyLayout`, `CustomEditor` samt
+  Markdown→HTML). Dafür wurden `getReactCustomHtmlParser` und `Reaction` so geöffnet, dass `mx` fehlen darf.
+- **Daten:** `nativeTimelineView.ts` faltet die flache Ereignisliste des Sidecars in Anzeigeobjekte:
+  Edits (letzte Fassung desselben Absenders), Reaktionen (je Schlüssel, entfernte weg), Redactions,
+  Antworten (Fallback-Zitat entfernt, Vorschau des Ziels), Medien-Quelle für `backend_media_download`,
+  „nicht entschlüsselbar“. Zustand, Paginierung, Local Echo und Raumwechsel-Schutz bleiben in
+  `nativeRoomTimeline.ts`, das sich pro Sitzung teilen lässt (`sharedNativeTimeline`).
+- **Senden:** `send` (Text), `sendContent` (HTML, Emote, Antwort; `backend_send_event` mit Transaktions-ID),
+  `edit`, `react`/`unreact`, `redact`. Hintergrundfehler (Sync-Refresh, Raumliste) landen in
+  `lastError`, Fehler von Sendungen am Echo (`error`), alle anderen weisen den Aufruf ab; die Ansicht zeigt sie.
+- **Composer** (`nativeComposer.ts`): `buildTextContent` (`/me`, `/notice`, `/shrug`, `/tableflip`, `/unflip`),
+  Tippen (`NativeTypingNotifier`, 5 s wie bisher, nicht bei `hideActivity`) und Lesebestätigung
+  (`NativeReceiptSender`, nur wenn das neueste Ereignis sichtbar und das Fenster aktiv ist;
+  `m.read.private` bei `hideActivity`).
+- **Routen:** `nativeRoomRoutes.tsx` hängt `/home/:room`, `/direct/:room` und `/:space/:room` vor die
+  Bereichs-Platzhalter in `nativeRoutes.tsx`.
+- **Anhänge** (`nativeAttachments.ts`, `NativeUploads.tsx`): Dateien über das Plus-Menü, per Drag-and-drop auf den
+  Raum und per Einfügen (Bild aus der Zwischenablage). `NativeAttachmentSender` lädt sie nacheinander über die
+  Medien-Kommandos (`uploadNativeMedia`) hoch, mit Fortschritt und Abbrechen; ein fehlgeschlagener Upload bleibt mit
+  Fehlertext für „Retry“ stehen. Das Event hat dieselbe Form wie im JS-Composer (`msgtype` nach MIME-Typ, `body` und
+  `filename`, `info`, `url`, in verschlüsselten Räumen das verschlüsselte `file`). Bilder tragen Größe, Blurhash und
+  bei großen Bildern eine hochgeladene Vorschau (`thumbnail_url` bzw. `thumbnail_file`); schlägt die Vorschau fehl,
+  geht das Bild ohne sie raus. Videos tragen Größe und Dauer, noch keine Vorschau. Ob verschlüsselt wird, fragt der
+  Sender erst, wenn die Datei dran ist: Die Raumliste, sonst `m.room.encryption` im Raumzustand (`roomNeedsEncryption`);
+  scheitert die Frage, scheitert die Datei, statt unverschlüsselt hochzuladen. Danach geht das Event über
+  `sendContent` raus (Local Echo, „Not sent“, Retry mit derselben Transaktions-ID); das Echo zeigt das Medium schon aus der
+  hochgeladenen Quelle. Die Warteschlange gehört der Sitzung, ein Raumwechsel bricht einen Upload nicht ab.
+- **Erwähnungen** (`nativeMentions.ts`, `NativeAutocomplete.tsx`): `@` sucht in den Raummitgliedern
+  (`backend_room_members`; beigetreten, eingeladen, anklopfend), `@room`, eine getippte Nutzer-ID ohne Treffer;
+  `#` sucht in den Räumen der Raumliste (Name, Alias); `:` in Unicode-Emoji und eigenen Emojis. Die Mentions des
+  Editors landen als `m.mentions` im Event, die Antwort auf jemand anderen erwähnt ihn mit.
+- **Emoji, eigene Emojis, Sticker** (`NativeEmojiBoard.tsx`, `nativeImagePacks.ts`): Das Board hat die Tabs Emoji und
+  Sticker. Die Pakete (MSC2545) liest `loadNativePacks` über `backend_get_account_data` (`im.ponies.user_emotes`,
+  `im.ponies.emote_rooms`) und `backend_room_state` (`im.ponies.room_emotes`), einmal pro Raum; ein Raum, den wir nicht
+  lesen können, fehlt einfach. Ein Sticker geht als `m.sticker` (`body`, `url`, `info`) über `NativeRoomTimeline.sendEvent`
+  mit Local Echo. Ohne „Zuletzt benutzt“ (das liegt im JS-Pfad in matrix-js-sdk-Kontodaten), ohne Raumpakete aus
+  übergeordneten Spaces.
+- **Threads** (`backend_room_thread`, `rust-core/src/threads.rs`, `nativeThread.ts`, `NativeThreadPanel.tsx`): Die
+  Hauptliste (`scope: 'main'` in `buildTimelineItems`) zeigt keine Thread-Antworten mehr; die Wurzel trägt eine Zeile
+  „N replies · last by …“ (die gebündelte Zählung des Servers, `unsigned.m.relations.m.thread`, angehoben auf die
+  geladenen Antworten) und öffnet das Panel. Das Panel liest die Antworten über `backend_room_thread
+  { roomId, rootId, from?, limit? }`: der Sidecar fragt `/relations/{root}` rückwärts mit `recurse` (Edits und
+  Reaktionen der Antworten kommen mit, soweit der Server es kann) und liefert auf der ersten Seite die Wurzel
+  (`root`), dazu `prevBatch` für ältere Antworten (bei der Rückwärtsseite das `next_batch` des Servers). Das Panel
+  bleibt über das Sync des Raums aktuell. Eine Nachricht im Thread geht mit `m.thread` raus (`is_falling_back: true`,
+  die Antwort zeigt auf die neueste Thread-Nachricht; wer eine Nachricht gezielt beantwortet, bekommt
+  `is_falling_back: false`), mit Anhängen, Mentions, Emoji und Stickern wie im Raum. Neu im Vertrag:
+  `message.thread` (Zählung der Wurzel) und `relation.isFallingBack`.
+- **Moderation und Aktivität:** `backend_kick`, `backend_ban`, `backend_unban` (`{ roomId, userId, reason? }`, leerer
+  Grund wird nicht gesendet) laufen direkt gegen die Matrix-Endpunkte; ein `M_FORBIDDEN` bleibt im Fehlertext und
+  kommt in der Oberfläche als typischer `forbidden`-Fehler an. Kick, Ban und Unban (mit optionalem Grund) stehen im
+  Profil eines Mitglieds (Mitgliederliste öffnet es; der Filter „Banned“ zeigt Verbannte), nur wenn Power-Level,
+  Rang und Mitgliedschaft es erlauben (`nativeModeration.ts`). Fremde Nachrichten löscht, wer das `redact`-Level
+  hat (`backend_redact`). „… tippt“ und Lesemarker („gelesen von“) kommen aus dem `ephemeral`-Teil der Sync-Deltas
+  (`nativeRoomActivity.ts`, nur öffentliche `m.read`-Quittungen des Haupt-Timelines; bei „Hide Activity“ ausgeblendet).
+  Ein `#alias:server` in der Raum-URL wird auf den beigetretenen Raum mit diesem kanonischen Alias aufgelöst; ein
+  Alias ohne beigetretenen Raum zeigt nichts.
+- **Offen:** Profilnamen und Avatare (kommen mit den Mitgliedern), Edits, die nur ein `m.new_content` ohne Präfix
+  tragen (der Sidecar liefert nur `body`), Videovorschau beim Upload, Thread-Abos und Thread-Ungelesen-Zähler, Befehle
+  (`/`) und Bot-Karten im nativen Composer, Entwürfe und „Später senden“.
+
+## Medien und Anhänge (#298)
+
+- **Transport:** Eine Datei passt nie in eine Protokollzeile (16 MiB). Der
+  Sidecar hält sie deshalb in einem *Transfer* (`rust-core/src/media.rs`) und
+  gibt sie in Base64-Stücken von höchstens 4 MiB heraus
+  (`backend_media_read`). Uploads kommen stückweise mit Offset herein
+  (`backend_media_upload_append`). Ein wiederholtes Stück wird einmal
+  angenommen, eine Lücke abgelehnt. Alle offenen Transfers zusammen dürfen
+  512 MiB halten, ein Abbruch gibt den Speicher sofort frei
+  (`backend_media_close`).
+- **Konto-Bindung:** Transfers gehören der Sitzung, die sie geöffnet hat. Ein
+  Login, Restore, Logout oder Shutdown verwirft alle, und ein Handle einer
+  anderen Sitzung ist unbekannt. Konto A bekommt so nie Bytes, die mit dem
+  Token von B geholt wurden. Ein Download, der erst nach einem
+  Sitzungswechsel fertig wird, liefert `stale session`. Den Medien-Cache
+  führt das SDK im verschlüsselten Store des Kontos. Für den Seiten-Cache gilt
+  `accountMediaCacheKey` (luis, `nativeMediaContract.ts`). Es gibt keine
+  temporären Dateien und kein Token in einer URL.
+- **Download:** `backend_media_download { source, thumbnail? }` nimmt `url`
+  oder das verschlüsselte `file` des Events. Das SDK entschlüsselt und prüft
+  den SHA-256 der Daten. Der Download hat ein Zeitlimit von 60 Sekunden.
+  Offene Transfers laufen nach 60 Sekunden ohne Zugriff ab.
+- **Upload:** `backend_media_upload_finish { handle, encrypt }` antwortet mit
+  `url` oder, für verschlüsselte Räume, mit `file`. Das Event geht über
+  `backend_send_event { roomId, eventType, content, txnId }` raus. Ein Retry
+  mit derselben Transaktions-ID erzeugt keine zweite Nachricht. Die
+  Nachrichtenzusammenfassung trägt `media` (`url`/`file`/`info`/`filename`)
+  als Quelle für den Download.
+- **Seite:** `cinny/src/client/nativeMedia.ts` lädt in Stücken mit Fortschritt
+  und AbortSignal herunter und hoch und gibt bei Abbruch oder Fehler den
+  Transfer frei. Ein Stück, das wegen eines vorübergehenden Fehlers
+  scheiterte, schickt es einmal am selben Offset neu. Fehler bildet
+  `mapMediaHttpError` ab: 401/403, 404, 413 und M_TOO_LARGE sind endgültig,
+  Zeitüberschreitung, 429 und 5xx wiederholbar.
+- **Abnahme Phase 6:** A lädt 20 MiB (über der Zeilengrenze) im Klartext und
+  verschlüsselt hoch und sendet die Datei-Events. Der Retry behält die
+  Event-ID. B findet beide im Verlauf und lädt sie byte-genau herunter. Eine
+  fehlende Datei liefert `404 / M_NOT_FOUND`, A's Handle ist für B unbekannt.
+  Lokal auf macOS gegen Synapse 1.166.0 grün.
+- **Offen:** das Einhängen in `useMediaAuthentication`, `upload-board` und die
+  Inhaltskomponenten hinter dem Fähigkeitsschalter, Speichern unter
+  (`saveAttachment`) mit dem Blob, Thumbnails beim Upload, fehlender
+  Plattenplatz als eigener Fehlerfall und echte Streaming-Downloads ohne
+  Pufferung im Sidecar für sehr große Dateien.
+
+## Element Call und MatrixRTC auf der nativen Sitzung (#299)
+
+Das Element-Call-Widget behält seinen eigenen Client. Der Eltern-Client
+liefert ihm über `CallWidgetDriver` Raumstatus, Events, To-Device und OpenID.
+Auf der nativen Sitzung kommen diese Operationen aus dem Sidecar
+(`rust-core/src/rtc.rs`, Seite: `cinny/src/client/nativeRtcTransport.ts`):
+
+| Widget-Operation | Sidecar |
+|---|---|
+| `readRoomState` | `backend_room_state { roomId, eventType, stateKey? }` |
+| `sendEvent` mit State-Key (MatrixRTC-Mitgliedschaft) | `backend_send_state` |
+| `sendEvent` `m.room.redaction` | `backend_redact` |
+| `sendEvent` sonst (z. B. `rtc.notification`) | `backend_send_event` mit Transaktions-ID |
+| `sendToDevice` (Klartext oder verschlüsselt) | `backend_send_to_device { eventType, encrypted, messages }`, Olm pro Inhalt, nicht erreichte Geräte als `failures` |
+| `askOpenID` | `backend_openid_token` |
+| Live-Ereignisse | Sync-Delta `rtcEvents` (Call-Namensräume) und `toDevice` |
+| Verzögerte Events (MSC4140) | noch nicht im Sidecar; der native Pfad meldet sie als nicht unterstützt |
+
+- **Absender:** Bei verschlüsselten To-Device-Nachrichten stammen Absender und
+  Gerät aus Olm, nicht aus dem ungeprüften Umschlag. Raumschlüssel, Secrets
+  und Verifikationsinterna verarbeitet das SDK selbst. Sie gehen nie an die
+  Seite.
+- **Medienschlüssel** (`io.element.call.encryption_keys`) zählen nur, wenn sie
+  verschlüsselt, für diesen Raum und vom beanspruchten Gerät kommen
+  (`member.claimed_device_id` = Olm-Absendergerät). Andere Nachrichten werden
+  verworfen und als Warnung gemeldet (`onWarning`).
+- **Pufferung:** Bis das Widget zuhört, warten To-Device-Nachrichten in einem
+  begrenzten Puffer (200; Überlauf wird gemeldet).
+- **Bindung:** Ein Sitzungswechsel beendet die Brücke. Der Puffer wird
+  geleert und Sendungen werden abgelehnt, sodass Schlüssel einer alten Sitzung
+  nie einen neuen Call erreichen. Eine Sendung, die Geräte nicht erreicht,
+  scheitert sichtbar (`RtcDeliveryError`).
+- **Abnahme Phase 7:** A und B teilen einen verschlüsselten Raum. A liest
+  Mitglieder und Create-Event und sendet eine MatrixRTC-Mitgliedschaft, die B
+  live bekommt. A schickt den Medienschlüssel Olm-verschlüsselt an B's Gerät,
+  und B sieht ihn verschlüsselt, von A's Gerät. A holt ein OpenID-Token.
+  Lokal auf macOS gegen Synapse 1.166.0 grün.
+### Calls in der nativen Oberfläche (#299)
+
+Nur mit `useNativeSession()`; der JS-Pfad (`CallEmbed`, `CallWidgetDriver`,
+`CallEmbedProvider`) bleibt unverändert.
+
+- **Beitreten/Verlassen:** `NativeCallBar` im Kopf des nativen Raums
+  (`features/room/native/`) startet Sprach- oder Videocall. `NativeCallProvider`
+  (`hooks/useNativeCall.tsx`, im nativen Layout) hält den Call in einem
+  schwebenden Fenster, das beim Raumwechsel bleibt. `NativeCallEmbed`
+  (`plugins/call/`) öffnet dieselbe Element-Call-Seite wie `CallEmbed`, aber mit
+  `NativeCallWidgetDriver` und `NativeRtcTransport` statt matrix-js-sdk:
+  Mitgliedschaft per `backend_send_state`, Medienschlüssel nur per
+  Olm-verschlüsseltem To-Device. Endet die Brücke (Sitzungswechsel, Abmelden),
+  endet der Call (`NativeRtcTransport.onClose`).
+- **Capabilities:** Verzögerte Events (MSC4140) und Datei-Upload/-Download
+  (MSC4039) werden nicht gewährt (`nativeCallCapabilities`). Element Call nutzt
+  dann seinen Rückfall (Mitgliedschaft endet mit dem eigenen Leave-Event des
+  Calls, nicht mit einem verzögerten Event des Servers). Zeitleisten- und
+  Relationen-Lesen antworten leer; Raumstatus und Live-Ereignisse reichen dem
+  Call.
+- **Medienschlüssel an der Seite:** `toDeviceFeeder.ts` übernimmt die Regeln des
+  JS-Pfads: Schlüssel für einen anderen Raum oder eine ersetzte Mitgliedschaft
+  (schneller Rejoin) werden verworfen, bis zur Freigabe der Capabilities
+  gehalten, bei fehlender Bestätigung der Seite wiederholt (2 s bis 60 s) und
+  in Reihenfolge ausgeliefert. Abgelehnte Schlüssel (unverschlüsselt, falsches
+  Gerät, falscher Raum) erscheinen als Hinweis in der Call-Leiste und im
+  Diagnose-Log.
+- **Wer ist im Call:** `nativeCallStatus.ts` liest `org.matrix.msc3401.call.member`
+  einmal pro Raum (`backend_room_state`) und folgt den `rtcEvents`; leerer Inhalt
+  oder abgelaufenes `expires` beendet die Mitgliedschaft. Die Raumliste zeigt das
+  „Live“-Abzeichen, der Raumkopf die Teilnehmer.
+- **Diddy-Funktionen im Call:** Rauschfilter, Soundboard-Einmischung, Ping/
+  Stream-Statistik, Systemton bei Bildschirmfreigabe, Kamera-/Lautstärke-Merker
+  und Theme laufen im Call-Fenster und brauchen den JS-Client nicht; sie sind
+  wie auf dem JS-Pfad eingebunden.
+- **Noch nicht mit dem Rust-Backend** (Hinweis in der Oberfläche
+  `NATIVE_CALL_LIMITS_TEXT`): Klingeln bei DM-Anrufen und eingehende Anrufe
+  (`RTCNotification`), Push an geschlossene Geräte (`sendCallPush`), Companion,
+  Watch Together, Push-to-Talk und Soundboard-Hotkeys, Ping-Anzeige in der
+  Diddy-Leiste. Dazu: LiveKit-Erkennung per Well-Known (die Knöpfe sind immer
+  da; fehlt der Dienst, meldet Element Call es selbst).
+- **Offen:** verzögerte Events im Sidecar, die Gerätelisten-Aktualisierung bei
+  Mitgliederwechsel für die Schlüsselrotation im nativen Pfad, ein Zwei-Desktop-
+  Call und der Gegentest mit iOS/Android auf echten Geräten. Live-Calls wurden
+  hier nicht getestet (nur Unit-Tests gegen Fakes: `cinny/tests/nativeCall.test.cjs`,
+  `nativeRtcTransport.test.cjs`).
+
 ## Element Call
 
 - `CallEmbed` (`cinny/src/app/plugins/call/`) nutzt den **Eltern**-MatrixClient
@@ -433,6 +817,60 @@ Umgebung):
    Auf macOS prüft Schritt 6 die echte Keychain; auf Linux/Windows
    greift der `secrets.json`-Fallback (Mode 0600), den die Abnahme
    entsprechend prüft.
+
+## Opt-in: Start auf der nativen Sitzung (#317, #302)
+
+Der Desktop-Client startet standardmäßig unverändert mit matrix-js-sdk. Ein
+ausdrücklicher Schalter bootet stattdessen die native Sitzung (`NativeSession`).
+
+**Einschalten:** `Einstellungen → Entwickler-Werkzeuge → Rust-Backend
+(experimentell)`. Der Schalter erscheint nur dort, wo es einen Sidecar gibt
+(`hasBackend()`: Electron auf macOS/Linux/Windows und die Tauri-Shell). Er wird
+in `localStorage` (`diddy_rust_backend`) gespeichert und gilt **nach einem
+Neustart**; die Einstellung zeigt den Hinweis und einen Knopf „Jetzt neu
+starten“ (Neuladen des Fensters genügt, der Router liest den Wert beim Aufbau).
+Ohne Sidecar bootet immer das JS-SDK, was auch gespeichert ist.
+
+**Was beim Start passiert** (`cinny/src/client/nativeBoot.ts`,
+`app/pages/client/native/`):
+
+- `createRouter` fragt zuerst `isNativeBackend()` (`client/nativeBackend.ts`).
+  Bei „nativ“ gibt es eigene Routen und `NativeClientRoot` statt `ClientRoot`:
+  der matrix-js-sdk-Client wird nie angelegt, es startet kein JS-Sync.
+- `NativeClientRoot` fragt den Sidecar (`probe()`), liest die gespeicherte native
+  Identität (`diddy_rust_backend_identity`: Homeserver + Benutzer-ID, keine
+  Geheimnisse) und folgt `planNativeMigration`: Identität da → `restore`; nur eine
+  JS-Sitzung da → Anmeldung als **neues Gerät** mit vorbelegtem Konto;
+  nichts da → leeres Formular. Über den Homeserver angebotene Passwort-
+  und SSO-Methoden sind in Electron verfügbar. Bei einer neuen Sitzung
+  fragt Diddy nach dem Recovery-Schlüssel, wenn verschlüsselte Schlüssel
+  auf dem Server liegen und das Gerät sie noch nicht nutzen kann.
+- Danach liefert `MatrixSessionProvider` die native Sitzung:
+  `useMatrixSession()?.kind === 'rust'`, und `useNativeSession()` (in
+  `app/hooks/useMatrixSession.ts`) gibt sie zurück — nur bei `kind === 'rust'`,
+  sonst `undefined`. Es gibt keinen `MatrixClientProvider`; Code mit nativem Pfad
+  fragt `useNativeSession()`.
+- Fehlt der Sidecar oder lässt sich die Sitzung nicht wiederherstellen, zeigt die
+  Startseite den Grund und bietet „Erneut versuchen“, „Neu anmelden“ und den Weg
+  zurück.
+
+**Bereiche ohne native Version:** `nativeRoutes.tsx` hat je Bereich (Start,
+Direktnachrichten, Spaces, Entdecken, Eingang, Erstellen) einen Eintrag mit dem
+Platzhalter `NativeUnavailable` („… ist mit dem Rust-Backend noch nicht
+verfügbar“). Wer einen Bereich nativ macht, ersetzt nur dessen `element`. Die
+Leiste oben zeigt „Rust-Backend (experimentell)“, die Benutzer-ID, Abmelden und
+**„Zurück zum Standard-Backend“**: das schaltet den Schalter aus und startet
+neu; die gespeicherte native Sitzung bleibt für einen späteren Versuch.
+
+**Was heute geht:** Start, Anmeldung per Passwort oder SSO, Recovery,
+Wiederherstellung nach Neustart, Abmelden und der Rückweg — mit der echten nativen Sitzung. Die
+Raumliste, Zeitleiste, Medien und Calls sind als Bausteine da
+(`nativeRoomTimeline.ts`, `nativeMedia.ts`, `nativeRtcTransport.ts`), aber noch
+nicht in den Bereichen verdrahtet. Die Einstellungsseiten brauchen den JS-Client
+und sind im nativen Modus nicht erreichbar (nur über den Rückweg).
+
+Tests: `cinny/tests/nativeBoot.test.cjs` (Einstellung, Auswahl, Rückfall ohne
+Sidecar, Identität, Startplan, `useNativeSession`, Platzhalter ohne JS-Client).
 
 ## Status und Offene Punkte
 

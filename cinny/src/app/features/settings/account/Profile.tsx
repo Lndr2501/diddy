@@ -26,6 +26,8 @@ import {
 import FocusTrap from 'focus-trap-react';
 import { InsetGroup, InsetRow, InsetSection } from '../inset-list';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import { NativeProfileEditor } from './NativeProfileEditor';
 import { UserProfile, useUserProfile } from '../../../hooks/useUserProfile';
 import { getMxIdLocalPart, mxcUrlToHttp } from '../../../utils/matrix';
 import { UserAvatar } from '../../../components/user-avatar';
@@ -296,7 +298,7 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
   );
 }
 
-export function Profile() {
+function JsProfile() {
   const { t } = useTranslation();
   const mx = useMatrixClient();
   const userId = mx.getUserId()!;
@@ -310,4 +312,10 @@ export function Profile() {
       </InsetGroup>
     </InsetSection>
   );
+}
+
+export function Profile() {
+  const nativeSession = useNativeSession();
+  if (nativeSession) return <NativeProfileEditor session={nativeSession} />;
+  return <JsProfile />;
 }

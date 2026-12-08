@@ -94,8 +94,8 @@ test('backendBinaryName names the helper per platform', () => {
   assert.equal(backendBinaryName('darwin'), 'diddy-backend');
 });
 
-test('the command list is the ten backend commands', () => {
-  assert.deepEqual([...BACKEND_COMMANDS].sort(), [
+test('the command list holds the ten stage-1 commands of the Tauri shell', () => {
+  const stage1 = [
     'backend_join',
     'backend_leave',
     'backend_login',
@@ -106,7 +106,73 @@ test('the command list is the ten backend commands', () => {
     'backend_send_message',
     'backend_wait_sync',
     'backend_whoami',
-  ]);
+  ];
+  stage1.forEach((name) => assert.ok(BACKEND_COMMANDS.includes(name), name));
+  assert.ok(BACKEND_COMMANDS.includes('backend_info'));
+  assert.equal(new Set(BACKEND_COMMANDS).size, BACKEND_COMMANDS.length);
+});
+
+test('account and room administration commands are routed and keep Matrix errors', async () => {
+  const { backend, children } = setup();
+  const commands = [
+    ['backend_get_account_data', { eventType: 'app.diddy.settings', roomId: '!r:hs' }],
+    ['backend_set_account_data', { eventType: 'app.diddy.settings', content: { theme: 'dark' } }],
+    ['backend_push_rules', {}],
+    ['backend_set_room_notification_mode', { roomId: '!r:hs', mode: 'mentions' }],
+    ['backend_create_room', { options: { creation_content: { type: 'm.space' } } }],
+    ['backend_invite', { roomId: '!r:hs', userId: '@u:hs' }],
+  ];
+  try {
+    for (const [cmd, args] of commands) {
+      const result = backend.invoke(cmd, { ...args, session: 11 });
+      const denied = cmd === 'backend_invite';
+      const reply = denied
+        ? assert.rejects(result, { message: 'invite: [403 / M_FORBIDDEN] Permission denied' })
+        : result;
+      await tick();
+      const child = children[0];
+      await tick();
+      const request = child.requests.at(-1);
+      assert.equal(request.cmd, cmd);
+      assert.deepEqual(request.args, { ...args, session: 11 });
+      child.reply(denied
+        ? { id: request.id, ok: false, error: 'invite: [403 / M_FORBIDDEN] Permission denied' }
+        : { id: request.id, ok: true, value: null });
+      await reply;
+    }
+  } finally {
+    children[0]?.exit(0);
+    await backend.close();
+  }
+});
+
+test('room commands complete while the sidecar is waiting for ephemeral updates', async () => {
+  const { backend, children } = setup();
+  const waiting = backend.invoke('backend_wait_sync');
+  await tick();
+  const child = children[0];
+  const waitRequest = child.requests[0] ?? (await child.nextRequest());
+  const roomId = '!room:example.org';
+  const cases = [
+    ['backend_send_receipt', { roomId, eventId: '$read', receiptType: 'm.read.private' }, null],
+    ['backend_set_typing', { roomId, typing: true, timeoutMs: 2500 }, null],
+    ['backend_room_members', { roomId }, [{ userId: '@a:example.org', powerLevel: 50 }]],
+  ];
+  for (const [cmd, args, value] of cases) {
+    const request = child.nextRequest();
+    const result = backend.invoke(cmd, args);
+    const sent = await request;
+    assert.equal(sent.cmd, cmd);
+    assert.deepEqual(sent.args, args);
+    child.reply({ id: sent.id, ok: true, value });
+    assert.deepEqual(await result, value);
+  }
+  assert.equal(waitRequest.cmd, 'backend_wait_sync');
+  const delta = { nextBatch: 'b1', rooms: [], ephemeral: [{ roomId, typingUserIds: [] }] };
+  child.reply({ id: waitRequest.id, ok: true, value: delta });
+  assert.deepEqual(await waiting, delta);
+  child.exit(0);
+  await backend.close();
 });
 
 test('the sidecar starts lazily, once, with the data dir and app version', async () => {
@@ -208,6 +274,30 @@ test('backend errors reject with the plain message; garbage lines are ignored', 
   await assert.rejects(call, (error) => error instanceof Error && error.message === 'join: M_NOT_FOUND');
   assert.ok(logs.some((line) => line.includes('unreadable answer line')));
   assert.ok(logs.some((line) => line.includes('request rejected without id')));
+});
+
+test('structured sidecar errors keep HTTP status and Matrix errcode', async () => {
+  const { backend, children } = setup();
+  const call = backend.invoke('backend_reauthenticate', {
+    homeserver: 'https://hs',
+    user: '@alice:hs',
+    password: 'fixture-password',
+  });
+  await tick();
+  const child = children[0];
+  const request = child.requests[0] ?? (await child.nextRequest());
+  const error = {
+    code: 'auth_failed',
+    message: 'The homeserver rejected the login',
+    retryable: false,
+    status: 403,
+    errcode: 'M_FORBIDDEN',
+  };
+  child.reply({ id: request.id, ok: false, error });
+  await assert.rejects(call, (failure) => {
+    assert.deepEqual(failure.details, error);
+    return failure.message === error.message;
+  });
 });
 
 test('an oversized answer fails its own call and the stream keeps working', async () => {
@@ -347,6 +437,29 @@ test('close() resolves as soon as the sidecar exits by itself on stdin EOF', asy
   await setup().backend.close();
 });
 
+test('stop closes the session without preventing a later start in the same window', async () => {
+  const { backend, children } = setup({ killGraceMs: 10000 });
+  const wait = backend.invoke('backend_wait_sync');
+  const rejected = assert.rejects(wait, /Rust backend/);
+  await tick();
+  const child = children[0];
+  const stopping = backend.stop();
+  const who = backend.invoke('backend_whoami');
+  await rejected;
+  await tick();
+  assert.equal(child.stdinEnded, true);
+  assert.equal(children.length, 1, 'a new process waits for the old store to close');
+  child.exit(0);
+  await stopping;
+  await tick();
+  const next = children[1];
+  const request = next.requests[0] ?? (await next.nextRequest());
+  next.reply({ id: request.id, ok: true, value: 'restored' });
+  assert.equal(await who, 'restored');
+  next.once('stdin-end', () => next.exit(0));
+  await backend.close();
+});
+
 test('passwords and other arguments never reach the log', async () => {
   const secret = 'hunter2-very-secret';
   const { backend, children, logs } = setup();
@@ -364,6 +477,14 @@ test('passwords and other arguments never reach the log', async () => {
   child.stderr.write('backend: sync error: something\n');
   child.reply({ id: request.id, ok: false, error: 'login: M_FORBIDDEN' });
   await assert.rejects(login, { message: 'login: M_FORBIDDEN' });
+  for (const [command, secretArg] of [['backend_login_token', 'token'], ['backend_recover', 'key']]) {
+    const operation = backend.invoke(command, { [secretArg]: secret });
+    const privateRequest = await child.nextRequest();
+    assert.equal(privateRequest.cmd, command);
+    assert.equal(privateRequest.args[secretArg], secret);
+    child.reply({ id: privateRequest.id, ok: false, error: 'request failed' });
+    await assert.rejects(operation, { message: 'request failed' });
+  }
   // A timeout and a crash with a login pending log too — still without arguments.
   const slow = createRustBackend({
     binary: '/b',
@@ -408,9 +529,8 @@ const readIfThere = (rel) => {
 
 test('main.cjs wires exactly the backend commands to the sidecar', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
-  const wired = [...main.matchAll(/^ {2}(backend_\w+): backendCommand\('(backend_\w+)'\),$/gm)];
-  assert.deepEqual(wired.map((m) => m[1]).sort(), [...BACKEND_COMMANDS].sort());
-  wired.forEach((m) => assert.equal(m[1], m[2], `${m[1]} forwards as ${m[2]}`));
+  assert.match(main, /^ {2}\.\.\.Object\.fromEntries\(BACKEND_COMMANDS\.map\(\(name\) => \[name, backendCommand\(name\)\]\)\),$/m);
+  assert.deepEqual([...main.matchAll(/^ {2}(backend_\w+):/gm)], [], 'no hand-wired backend command');
 });
 
 test('multibyte UTF-8 request limit rejects by byte length instead of UTF-16 code units', async () => {
@@ -505,6 +625,7 @@ test('backpressure queues writes, drops timed-out requests before writing, and c
 
 test('main.cjs restricts backend_* commands to the main window and waits for close on will-quit', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  assert.match(main, /native_session_deactivate: mainWindowCommand\(\(\) => rustBackend\.stop\(\)\)/);
   assert.match(main, /profilesByContents\.has\(sender\?\.id\)/);
   assert.match(main, /windows\.get\('main'\)\?\.webContents !== sender/);
   assert.match(main, /will-quit', \(event\) =>/);
@@ -552,13 +673,15 @@ test('the real diddy-backend answers through this client', { skip: !realBinary &
   const logs = [];
   const backend = createRustBackend({ binary: realBinary, dataDir, appVersion: 'test', log: (l) => logs.push(l) });
   try {
+    const info = await backend.invoke('backend_info');
+    assert.deepEqual([...info.commands].sort(), [...BACKEND_COMMANDS].sort());
     await assert.rejects(backend.invoke('backend_whoami'), { message: 'backend not started' });
     await assert.rejects(backend.invoke('backend_wait_sync'), { message: 'backend not started' });
     assert.equal(await backend.invoke('backend_logout'), null);
     await assert.rejects(backend.invoke('backend_restore', { homeserver: 'https://hs.example', user: 'alice' }), /full user id/);
     await assert.rejects(
       backend.invoke('backend_login', { homeserver: 'http://127.0.0.1:1', user: '@a:b', password: 'pw-123456' }),
-      /missing field `deviceName`/
+      /Invalid backend arguments/
     );
   } finally {
     await backend.close();

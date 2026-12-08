@@ -10,7 +10,8 @@ import { MatrixError } from 'matrix-js-sdk';
 import { Box, color, Icon, Icons, Input, Spinner, Text, toRem } from 'folds';
 import { isKeyHotkey } from 'is-hotkey';
 import { getMxIdServer } from '../../utils/matrix';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
 import { replaceSpaceWithDash } from '../../utils/common';
 import { AsyncState, AsyncStatus, useAsync } from '../../hooks/useAsyncCallback';
 import { useDebounce } from '../../hooks/useDebounce';
@@ -18,7 +19,10 @@ import { useTranslation } from 'react-i18next';
 
 export function CreateRoomAliasInput({ disabled }: { disabled?: boolean }) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const mx = useMatrixClientOptional();
+  const userId = nativeSession?.identity()?.userId ?? mx?.getSafeUserId() ?? '';
+  const serverName = getMxIdServer(userId) ?? '';
   const aliasInputRef = useRef<HTMLInputElement>(null);
   const [aliasAvail, setAliasAvail] = useState<AsyncState<boolean, Error>>({
     status: AsyncStatus.Idle,
@@ -33,7 +37,8 @@ export function CreateRoomAliasInput({ disabled }: { disabled?: boolean }) {
   const checkAliasAvail = useAsync(
     useCallback(
       async (aliasLocalPart: string) => {
-        const roomAlias = `#${aliasLocalPart}:${getMxIdServer(mx.getSafeUserId())}`;
+        if (nativeSession || !mx) return true;
+        const roomAlias = `#${aliasLocalPart}:${serverName}`;
         try {
           const result = await mx.getRoomIdForAlias(roomAlias);
           return typeof result.room_id !== 'string';
@@ -44,7 +49,7 @@ export function CreateRoomAliasInput({ disabled }: { disabled?: boolean }) {
           throw e;
         }
       },
-      [mx]
+      [nativeSession, mx, serverName]
     ),
     setAliasAvail
   );
@@ -58,7 +63,7 @@ export function CreateRoomAliasInput({ disabled }: { disabled?: boolean }) {
     const aliasLocalPart = replaceSpaceWithDash(aliasInput.value);
     if (aliasLocalPart) {
       aliasInput.value = aliasLocalPart;
-      debounceCheckAliasAvail(aliasLocalPart);
+      if (!nativeSession) debounceCheckAliasAvail(aliasLocalPart);
     } else {
       setAliasAvail({ status: AsyncStatus.Idle });
     }
@@ -71,7 +76,7 @@ export function CreateRoomAliasInput({ disabled }: { disabled?: boolean }) {
       const aliasInput = evt.currentTarget;
       const aliasLocalPart = replaceSpaceWithDash(aliasInput.value);
       if (aliasLocalPart) {
-        checkAliasAvail(aliasLocalPart);
+        if (!nativeSession) checkAliasAvail(aliasLocalPart);
       } else {
         setAliasAvail({ status: AsyncStatus.Idle });
       }
@@ -96,7 +101,7 @@ export function CreateRoomAliasInput({ disabled }: { disabled?: boolean }) {
         }
         after={
           <Text style={{ maxWidth: toRem(150) }} truncate>
-            :{getMxIdServer(mx.getSafeUserId())}
+            :{serverName}
           </Text>
         }
         onKeyDown={handleAliasKeyDown}

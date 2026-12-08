@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Text } from 'folds';
 import { canInvoke } from '../../../plugins/tauri';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
 import {
   AccountLabels,
   buildConnectionRows,
@@ -30,8 +31,11 @@ const errorText = (err: unknown, fallback: string): string => {
 export function ConnectedAccounts() {
   const { t } = useTranslation();
   const desktop = canInvoke();
-  const mx = useMatrixClient();
-  const myId = mx.getUserId() ?? undefined;
+  const nativeSession = useNativeSession();
+  const mx = useMatrixClientOptional();
+  const myId = nativeSession
+    ? nativeSession.identity()?.userId ?? undefined
+    : mx?.getUserId() ?? undefined;
   // this window's own account is known right here; the others were reported by their windows
   const withMe = useCallback(
     (labels: AccountLabels): AccountLabels => {

@@ -101,7 +101,7 @@ fn env_config() -> AcceptanceEnv {
         base: PathBuf::from(var("DIDDY_ACCEPTANCE_BASE")),
         phase: phase
             .parse()
-            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1, 2 or 3, got {phase:?}")),
+            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 7, got {phase:?}")),
         // The message text carries the git sha, so a CI log records which
         // commit was accepted; a local run stamps "local".
         sha: std::env::var("GITHUB_SHA").unwrap_or_else(|_| "local".to_owned()),
@@ -123,10 +123,10 @@ fn fail(step: u32, name: &str, detail: &str) -> ! {
 
 /// Unwraps a Result into an acceptance step: the error becomes the FAILED
 /// line of that step.
-fn must<T>(step: u32, name: &str, result: Result<T, String>) -> T {
+fn must<T>(step: u32, name: &str, result: Result<T, impl std::fmt::Display>) -> T {
     match result {
         Ok(value) => value,
-        Err(error) => fail(step, name, &error),
+        Err(error) => fail(step, name, &error.to_string()),
     }
 }
 
@@ -183,6 +183,30 @@ fn read_state_file(base: &Path, phase: u32) -> Result<AcceptanceState, String> {
         )
     })?;
     serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+}
+
+/// The recovery key of phase 3, for phase 4. A side file next to the state
+/// file (mode 0600 where the platform has modes); test accounts only.
+fn recovery_file_path(base: &Path) -> PathBuf {
+    base.join("acceptance-recovery.key")
+}
+
+fn write_recovery_file(base: &Path, key: &str) -> Result<(), String> {
+    let path = recovery_file_path(base);
+    std::fs::write(&path, key).map_err(|e| format!("write {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn read_recovery_file(base: &Path) -> Result<String, String> {
+    let path = recovery_file_path(base);
+    std::fs::read_to_string(&path)
+        .map_err(|e| format!("{}: {e} — phase 4 needs the recovery key of phase 3", path.display()))
 }
 
 // --- store and secrets assertions --------------------------------------------------
@@ -730,22 +754,52 @@ async fn phase_3(env: &AcceptanceEnv) {
         &format!("the message \"{}\" is still readable with utd false", shared.message),
     );
 
-    // Step 3 — log A out: the directory and the secrets go away.
-    let a_dir = must(
+    // Step 3 — recovery for a later device (#296): cross-signing with the password, then secret
+    // storage plus key backup; the recovery key goes to a side file for phase 4.
+    let mut bootstrap = must(3, "start cross-signing", backend_bootstrap_cross_signing(&state, None).await);
+    if let Some(session) = bootstrap["uia"]["session"].as_str() {
+        let auth = crate::devices::DeviceAuth { password: env.a_pass.clone(), session: Some(session.to_owned()) };
+        bootstrap = must(3, "finish cross-signing", backend_bootstrap_cross_signing(&state, Some(auth)).await);
+    }
+    check(3, "set up cross-signing", bootstrap["bootstrapped"] == true, "cross-signing must finish");
+
+    let recovery_key = must(3, "enable recovery", backend_enable_recovery(&state, None).await);
+    must(3, "save the recovery key", write_recovery_file(base, &recovery_key));
+    let status = must(3, "encryption state", backend_encryption_state(&state).await);
+    check(
         3,
+        "enable recovery",
+        status.recovery == "enabled" && status.cross_signing,
+        &format!(
+            "recovery {} and cross-signing {} after enabling",
+            status.recovery, status.cross_signing
+        ),
+    );
+    pass(
+        3,
+        "enable recovery",
+        &format!(
+            "recovery {}, backup {}, cross-signing set up",
+            status.recovery, status.backup
+        ),
+    );
+
+    // Step 4 — log A out: the directory and the secrets go away.
+    let a_dir = must(
+        4,
         "A's store directory",
         store_dir_at(base, &shared.homeserver, &shared.a_user_id),
     );
-    must(3, "logout A", run_logout(&state, LifecycleHooks::default()).await);
+    must(4, "logout A", run_logout(&state, LifecycleHooks::default()).await);
     check(
-        3,
+        4,
         "logout A",
         !a_dir.exists(),
         &format!("A's store {} is gone after the logout", a_dir.display()),
     );
-    must(3, "A's secrets after the logout", assert_secrets_gone(&a_dir, "A"));
+    must(4, "A's secrets after the logout", assert_secrets_gone(&a_dir, "A"));
     pass(
-        3,
+        4,
         "logout A",
         &format!(
             "A logged out: the store {} and the {} entry are gone",
@@ -754,21 +808,799 @@ async fn phase_3(env: &AcceptanceEnv) {
         ),
     );
 
-    // Step 4 — a later restore of A fails cleanly.
+    // Step 5 — a later restore of A fails cleanly.
     let error = run_restore(&state, base, &shared.homeserver, &shared.a_user_id)
         .await
         .expect_err("the logged-out account has no saved session any more");
     check(
-        4,
+        5,
         "restore after logout fails cleanly",
         error.contains("no saved session"),
         &format!("the restore after the logout fails cleanly (got: {error})"),
     );
     pass(
-        4,
+        5,
         "restore after logout fails cleanly",
         &format!("a later restore of A fails cleanly ({error})"),
     );
+}
+
+/// Phase 4 — a new device for A after the logout (#296): a fresh login cannot
+/// read the phase-1 message, a wrong recovery key is refused, the recovery key
+/// of phase 3 unlocks the key backup and the message becomes readable. A is
+/// logged out again at the end.
+async fn phase_4(env: &AcceptanceEnv) {
+    let base = &env.base;
+    let state = BackendState::default();
+    let shared = must(1, "read the phase-1 state file", read_state_file(base, 4));
+    let key = must(1, "read the recovery key", read_recovery_file(base));
+
+    // Step 1 — A logs in on a new device.
+    let info = must(
+        1,
+        "A logs in on a new device",
+        run_login(
+            &state,
+            base,
+            &shared.homeserver,
+            &env.a_user,
+            &env.a_pass,
+            "Diddy acceptance new device",
+        )
+        .await,
+    );
+    check(
+        1,
+        "A logs in on a new device",
+        info.device_id != shared.a_device_id,
+        &format!(
+            "the new device {} differs from phase 1's {}",
+            info.device_id, shared.a_device_id
+        ),
+    );
+    pass(1, "A logs in on a new device", &format!("device {}", info.device_id));
+
+    // Step 2 — a wrong key is refused and changes nothing.
+    let wrong = backend_recover(
+        &state,
+        "EsTC wron gkey 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+    )
+    .await;
+    check(
+        2,
+        "a wrong recovery key",
+        wrong.is_err(),
+        "a wrong recovery key must be refused",
+    );
+    let wrong_error = wrong.unwrap_err();
+    check(
+        2,
+        "a wrong recovery key",
+        !wrong_error.to_string().contains("wron gkey"),
+        "the refused key is not echoed in the error",
+    );
+    pass(2, "a wrong recovery key", "refused without echoing the key");
+
+    // Step 3 — the recovery key of phase 3 unlocks the backup.
+    must(3, "recover with the key", backend_recover(&state, &key).await);
+    let status = must(3, "encryption state", backend_encryption_state(&state).await);
+    check(
+        3,
+        "recover with the key",
+        status.recovery == "enabled",
+        &format!("recovery is {} after recovering", status.recovery),
+    );
+    pass(
+        3,
+        "recover with the key",
+        &format!("recovery {}, backup {}", status.recovery, status.backup),
+    );
+
+    // Step 4 — the message encrypted before the new device existed is readable.
+    let found = must(
+        4,
+        "read the old message on the new device",
+        wait_for_message(
+            &state,
+            &shared.room_id,
+            &shared.event_id,
+            &shared.message,
+            Duration::from_secs(60),
+        )
+        .await,
+    );
+    pass(
+        4,
+        "read the old message on the new device",
+        &format!(
+            "\"{}\" decrypted from the key backup (utd {})",
+            shared.message, found.utd
+        ),
+    );
+
+    // Step 5 — clean up: log A out.
+    must(5, "logout A", run_logout(&state, LifecycleHooks::default()).await);
+    pass(5, "logout A", "the new device is logged out");
+}
+
+/// Polls `check` every 300 ms until it yields a value or `timeout` passes.
+async fn poll<T, F, Fut>(timeout: Duration, mut check: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<T>, String>>,
+{
+    let deadline = Instant::now() + timeout;
+    let mut last = String::from("not checked yet");
+    loop {
+        match check().await {
+            Ok(Some(value)) => return Ok(value),
+            Ok(None) => {}
+            Err(error) => last = error,
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("not within {} s ({last})", timeout.as_secs()));
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// Phase 5 — rooms, live sync and history (#297), two sessions at once: A
+/// creates an encrypted room and invites B, B sees the invite and joins, A
+/// sends 25 messages (one twice with the same transaction id), B pages the
+/// history back in pages of 10 without duplicates, and an edit, a reaction
+/// and a redaction come through as relations / `redacted`.
+async fn phase_5(env: &AcceptanceEnv) {
+    let base = &env.base;
+    let a = BackendState::default();
+    let b = BackendState::default();
+    let hs = &env.homeserver;
+
+    // Step 1 — both accounts are logged in at the same time.
+    let info_a = must(
+        1,
+        "login A",
+        run_login(&a, base, hs, &env.a_user, &env.a_pass, "acceptance A").await,
+    );
+    let info_b = must(
+        1,
+        "login B",
+        run_login(&b, base, hs, &env.b_user, &env.b_pass, "acceptance B").await,
+    );
+    pass(1, "two sessions", &format!("{} and {}", info_a.user_id, info_b.user_id));
+
+    // Step 2 — A creates an encrypted room and invites B; B's invite list shows it.
+    let client_a = must(2, "A's client", client_of(&a));
+    let mut request = create_room_api::Request::new();
+    request.name = Some("Diddy acceptance history".to_owned());
+    request.preset = Some(RoomPreset::TrustedPrivateChat);
+    request.invite = vec![must(
+        2,
+        "B's user id",
+        info_b
+            .user_id
+            .parse()
+            .map_err(|e: matrix_sdk::ruma::IdParseError| e.to_string()),
+    )];
+    request.initial_state =
+        vec![
+            InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults())
+                .to_raw_any(),
+        ];
+    let room = must(
+        2,
+        "create the room",
+        client_a.create_room(request).await.map_err(|e| e.to_string()),
+    );
+    let room_id = room.room_id().to_string();
+    let invite = must(
+        2,
+        "B sees the invite",
+        poll(Duration::from_secs(30), || async {
+            Ok(backend_invites(&b).await?.into_iter().find(|i| i.room_id == room_id))
+        })
+        .await,
+    );
+    check(
+        2,
+        "B sees the invite",
+        invite.inviter.as_deref() == Some(info_a.user_id.as_str()),
+        &format!("the invite names A as inviter ({:?})", invite.inviter),
+    );
+    pass(
+        2,
+        "invite",
+        &format!("B is invited to {room_id} by {:?}", invite.inviter),
+    );
+
+    // Step 3 — B joins; both see the room as joined.
+    must(3, "B joins", backend_join(&b, &room_id).await.map(|_| ()));
+    must(
+        3,
+        "B's room list has the room",
+        poll(Duration::from_secs(30), || async {
+            Ok(backend_rooms(&b)
+                .await?
+                .into_iter()
+                .find(|r| r.room_id == room_id && r.encrypted))
+        })
+        .await,
+    );
+    // A must see B joined before sending, so the room key is shared with B's device.
+    let room_a = must(3, "A's room", room_of(&a, &room_id));
+    must(
+        3,
+        "A sees B joined",
+        poll(Duration::from_secs(30), || async {
+            Ok((room_a.joined_members_count() >= 2).then_some(()))
+        })
+        .await,
+    );
+    pass(3, "join", "B joined the encrypted room");
+
+    // Step 4 — 25 messages; one send repeated with the same transaction id is one event.
+    let mut sent = Vec::new();
+    for n in 0..25 {
+        let txn = format!("acceptance-{}-{n}", env.sha);
+        let event = must(
+            4,
+            "send",
+            backend_send_message(&a, &room_id, &format!("history {n}"), Some(&txn)).await,
+        );
+        sent.push(event);
+    }
+    let again = must(
+        4,
+        "resend with the same transaction id",
+        backend_send_message(&a, &room_id, "history 24", Some(&format!("acceptance-{}-24", env.sha))).await,
+    );
+    check(
+        4,
+        "resend with the same transaction id",
+        again == sent[24],
+        &format!("the retry answered {again}, the first send {}", sent[24]),
+    );
+    pass(
+        4,
+        "send with transaction ids",
+        "25 messages; the retry kept the same event id",
+    );
+
+    // Step 5 — B pages back in pages of 10: every message once, in order, decrypted.
+    let mut from: Option<String> = None;
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..20 {
+        let page = must(
+            5,
+            "history page",
+            poll(Duration::from_secs(30), || {
+                let from = from.clone();
+                let room_id = room_id.clone();
+                let b = &b;
+                async move {
+                    let page = backend_room_history(b, &room_id, from.as_deref(), Some(10)).await?;
+                    // Wait until the keys reached B: no undecryptable message among ours.
+                    let pending = page.messages.iter().any(|m| m.utd);
+                    Ok((!pending).then_some(page))
+                }
+            })
+            .await,
+        );
+        let mut older: Vec<String> = page
+            .messages
+            .iter()
+            .filter(|m| m.event_type == "m.room.message")
+            .filter_map(|m| m.body.clone())
+            .filter(|body| body.starts_with("history "))
+            .collect();
+        older.append(&mut seen);
+        seen = older;
+        match page.prev_batch {
+            Some(token) => from = Some(token),
+            None => break,
+        }
+        if seen.len() >= 25 && page.messages.is_empty() {
+            break;
+        }
+    }
+    let expected: Vec<String> = (0..25).map(|n| format!("history {n}")).collect();
+    check(
+        5,
+        "history pages",
+        seen == expected,
+        &format!("B read {} messages back: {seen:?}", seen.len()),
+    );
+    pass(
+        5,
+        "history pages",
+        "B paged back all 25 messages once, oldest first, decrypted",
+    );
+
+    // Step 6 — edit, reaction and redaction reach B through the data contract.
+    use matrix_sdk::ruma::events::{
+        reaction::ReactionEventContent, relation::Annotation, room::message::ReplacementMetadata,
+    };
+    let target: matrix_sdk::ruma::OwnedEventId = must(
+        6,
+        "target event id",
+        sent[3]
+            .parse()
+            .map_err(|e: matrix_sdk::ruma::IdParseError| e.to_string()),
+    );
+    let edit = RoomMessageEventContent::text_plain("* history 3 edited")
+        .make_replacement(ReplacementMetadata::new(target.clone(), None));
+    must(
+        6,
+        "edit",
+        room_a.send(edit).await.map(|_| ()).map_err(|e| e.to_string()),
+    );
+    must(
+        6,
+        "reaction",
+        room_a
+            .send(ReactionEventContent::new(Annotation::new(
+                target.clone(),
+                "👍".to_owned(),
+            )))
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+    );
+    let doomed: matrix_sdk::ruma::OwnedEventId = must(
+        6,
+        "redacted event id",
+        sent[5]
+            .parse()
+            .map_err(|e: matrix_sdk::ruma::IdParseError| e.to_string()),
+    );
+    must(
+        6,
+        "redact",
+        room_a
+            .redact(&doomed, None, None)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+    );
+    let target_id = sent[3].clone();
+    let doomed_id = sent[5].clone();
+    must(
+        6,
+        "B sees edit, reaction and redaction",
+        poll(Duration::from_secs(30), || {
+            let room_id = room_id.clone();
+            let target_id = target_id.clone();
+            let doomed_id = doomed_id.clone();
+            let b = &b;
+            async move {
+                let page = backend_room_history(b, &room_id, None, Some(50)).await?;
+                let rel = |rel_type: &str| {
+                    page.messages.iter().any(|m| {
+                        m.relation.as_ref().is_some_and(|r| {
+                            r.rel_type.as_deref() == Some(rel_type) && r.event_id.as_deref() == Some(target_id.as_str())
+                        })
+                    })
+                };
+                let redacted = page.messages.iter().any(|m| m.event_id == doomed_id && m.redacted);
+                Ok((rel("m.replace") && rel("m.annotation") && redacted).then_some(()))
+            }
+        })
+        .await,
+    );
+    pass(
+        6,
+        "relations",
+        "B sees the edit and the reaction as relations and the redacted message",
+    );
+
+    // Step 7 — clean up: both log out.
+    must(7, "logout B", backend_logout(&b, false).await);
+    must(7, "logout A", backend_logout(&a, false).await);
+    pass(7, "logout", "both sessions logged out");
+}
+
+/// Uploads `data` in chunks through the transfer commands, like the page does.
+async fn upload_in_chunks(state: &BackendState, data: &[u8], encrypt: bool) -> Result<serde_json::Value, String> {
+    use base64::Engine;
+    let info = backend_media_upload_begin(state, "application/octet-stream", data.len() as u64)?;
+    let mut offset = 0usize;
+    for chunk in data.chunks(crate::media::MAX_CHUNK_BYTES) {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(chunk);
+        backend_media_upload_append(state, info.handle, offset as u64, &encoded)?;
+        offset += chunk.len();
+    }
+    backend_media_upload_finish(state, info.handle, encrypt).await
+}
+
+/// Downloads a source through the transfer commands, chunk by chunk.
+async fn download_in_chunks(state: &BackendState, source: serde_json::Value) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let source = serde_json::from_value(source).map_err(|e| format!("source: {e}"))?;
+    let info = backend_media_download(state, source, None).await?;
+    let mut data = Vec::new();
+    loop {
+        let chunk = backend_media_read(
+            state,
+            info.handle,
+            data.len() as u64,
+            crate::media::MAX_CHUNK_BYTES as u64,
+        )?;
+        data.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.data)
+                .map_err(|e| e.to_string())?,
+        );
+        if chunk.eof {
+            break;
+        }
+    }
+    backend_media_close(state, info.handle)?;
+    Ok(data)
+}
+
+/// Phase 6 — media (#298): A uploads a 20 MiB file (over the 16 MiB line
+/// limit) plainly and encrypted into an encrypted room shared with B, sends
+/// the file events (a retry with the same transaction id posts nothing new),
+/// and B downloads both from the events in its history, byte for byte. A
+/// missing file answers 404, and A's transfer handle is unknown to B.
+async fn phase_6(env: &AcceptanceEnv) {
+    let base = &env.base;
+    let a = BackendState::default();
+    let b = BackendState::default();
+    let hs = &env.homeserver;
+    let info_a = must(
+        1,
+        "login A",
+        run_login(&a, base, hs, &env.a_user, &env.a_pass, "media A").await,
+    );
+    let info_b = must(
+        1,
+        "login B",
+        run_login(&b, base, hs, &env.b_user, &env.b_pass, "media B").await,
+    );
+
+    // An encrypted room with both.
+    let client_a = must(1, "A's client", client_of(&a));
+    let mut request = create_room_api::Request::new();
+    request.name = Some("Diddy acceptance media".to_owned());
+    request.preset = Some(RoomPreset::TrustedPrivateChat);
+    request.invite = vec![info_b.user_id.parse().expect("B's user id")];
+    request.initial_state =
+        vec![
+            InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults())
+                .to_raw_any(),
+        ];
+    let room = must(
+        1,
+        "create the room",
+        client_a.create_room(request).await.map_err(|e| e.to_string()),
+    );
+    let room_id = room.room_id().to_string();
+    must(
+        1,
+        "B joins",
+        poll(Duration::from_secs(30), || async {
+            Ok(backend_join(&b, &room_id).await.ok().map(|_| ()))
+        })
+        .await,
+    );
+    let room_a = must(1, "A's room", room_of(&a, &room_id));
+    must(
+        1,
+        "A sees B",
+        poll(Duration::from_secs(30), || async {
+            Ok((room_a.joined_members_count() >= 2).then_some(()))
+        })
+        .await,
+    );
+    pass(
+        1,
+        "room",
+        &format!("{} and {} share {room_id}", info_a.user_id, info_b.user_id),
+    );
+
+    // Step 2 — uploads over the line limit, plain and encrypted.
+    let data: Vec<u8> = (0..20 * 1024 * 1024).map(|i: usize| (i * 31 % 251) as u8).collect();
+    let plain = must(2, "plain upload", upload_in_chunks(&a, &data, false).await);
+    let encrypted = must(2, "encrypted upload", upload_in_chunks(&a, &data, true).await);
+    check(
+        2,
+        "uploads",
+        plain.get("url").is_some() && encrypted.get("file").is_some(),
+        &format!(
+            "plain answered {plain}, encrypted answered a file object: {}",
+            encrypted.get("file").is_some()
+        ),
+    );
+    pass(
+        2,
+        "uploads",
+        &format!(
+            "{} bytes plain and encrypted, in {} byte chunks",
+            data.len(),
+            crate::media::MAX_CHUNK_BYTES
+        ),
+    );
+
+    // Step 3 — the file events; the encrypted one sent twice with one transaction id.
+    let plain_event = must(
+        3,
+        "send the plain file event",
+        backend_send_event(
+            &a,
+            &room_id,
+            "m.room.message",
+            serde_json::json!({ "msgtype": "m.file", "body": "plain.bin", "url": plain["url"], "info": { "size": data.len() } }),
+            Some("media-plain"),
+        )
+        .await,
+    );
+    let content = serde_json::json!({ "msgtype": "m.file", "body": "secret.bin", "file": encrypted["file"], "info": { "size": data.len() } });
+    let first = must(
+        3,
+        "send the encrypted file event",
+        backend_send_event(&a, &room_id, "m.room.message", content.clone(), Some("media-enc")).await,
+    );
+    let again = must(
+        3,
+        "retry it",
+        backend_send_event(&a, &room_id, "m.room.message", content, Some("media-enc")).await,
+    );
+    check(
+        3,
+        "retry",
+        first == again,
+        &format!("the retry answered {again}, the send {first}"),
+    );
+    pass(3, "file events", "two file events; the retry kept the event id");
+
+    // Step 4 — B finds both in its history and downloads them byte for byte.
+    let sources = must(
+        4,
+        "B sees the file events",
+        poll(Duration::from_secs(30), || {
+            let room_id = room_id.clone();
+            let (plain_event, first) = (plain_event.clone(), first.clone());
+            let b = &b;
+            async move {
+                let page = backend_room_history(b, &room_id, None, Some(20)).await?;
+                let media = |id: &str| {
+                    page.messages
+                        .iter()
+                        .find(|m| m.event_id == id && !m.utd)
+                        .and_then(|m| m.media.clone())
+                };
+                Ok(media(&plain_event).zip(media(&first)))
+            }
+        })
+        .await,
+    );
+    let plain_back = must(4, "download plain", download_in_chunks(&b, sources.0).await);
+    let encrypted_back = must(4, "download encrypted", download_in_chunks(&b, sources.1).await);
+    check(
+        4,
+        "download",
+        plain_back == data && encrypted_back == data,
+        "both downloads equal the upload",
+    );
+    pass(4, "downloads", "B downloaded and decrypted both files, byte for byte");
+
+    // Step 5 — a missing file is a clean 404; a handle of A is unknown to B.
+    let missing = backend_media_download(
+        &b,
+        matrix_sdk::ruma::events::room::MediaSource::Plain(
+            format!(
+                "mxc://{}/doesnotexist",
+                info_a.user_id.split(':').nth(1).unwrap_or("localhost")
+            )
+            .into(),
+        ),
+        None,
+    )
+    .await
+    .expect_err("a missing file");
+    check(
+        5,
+        "missing file",
+        missing.contains("404") || missing.contains("M_NOT_FOUND"),
+        &format!("got {missing}"),
+    );
+    let handle = must(5, "A's transfer", backend_media_upload_begin(&a, "text/plain", 1)).handle;
+    let foreign = backend_media_close(&b, handle);
+    check(5, "foreign handle", foreign.is_err(), "B cannot close A's transfer");
+    must(5, "A closes its transfer", backend_media_close(&a, handle));
+    pass(
+        5,
+        "errors",
+        &format!("missing file: {missing}; A's handle is unknown to B"),
+    );
+
+    must(6, "logout B", backend_logout(&b, false).await);
+    must(6, "logout A", backend_logout(&a, false).await);
+    pass(6, "logout", "both sessions logged out");
+}
+
+/// Waits for a sync delta of `state` that `pick` accepts.
+async fn wait_delta<T>(
+    state: &BackendState,
+    timeout: Duration,
+    mut pick: impl FnMut(&serde_json::Value) -> Option<T>,
+) -> Result<T, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("no matching sync delta within {} s", timeout.as_secs()));
+        }
+        let feed = inner_of(state)?.sync_feed.clone().ok_or("no sync feed")?;
+        let delta = wait_sync(&feed, remaining.min(Duration::from_secs(5))).await?;
+        if let Some(found) = pick(&delta) {
+            return Ok(found);
+        }
+    }
+}
+
+/// Phase 7 — the call bridge (#299): A and B in an encrypted room; A reads
+/// the room state, sends a MatrixRTC membership that B receives live, sends
+/// the media key to B's device Olm-encrypted (B sees it as encrypted, from A's
+/// verified device, and no key material of the SDK) and gets an OpenID token.
+async fn phase_7(env: &AcceptanceEnv) {
+    let base = &env.base;
+    let a = BackendState::default();
+    let b = BackendState::default();
+    let hs = &env.homeserver;
+    let info_a = must(
+        1,
+        "login A",
+        run_login(&a, base, hs, &env.a_user, &env.a_pass, "call A").await,
+    );
+    let info_b = must(
+        1,
+        "login B",
+        run_login(&b, base, hs, &env.b_user, &env.b_pass, "call B").await,
+    );
+    let client_a = must(1, "A's client", client_of(&a));
+    let mut request = create_room_api::Request::new();
+    request.name = Some("Diddy acceptance call".to_owned());
+    request.preset = Some(RoomPreset::TrustedPrivateChat);
+    request.invite = vec![info_b.user_id.parse().expect("B's user id")];
+    request.initial_state =
+        vec![
+            InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults())
+                .to_raw_any(),
+        ];
+    let room = must(
+        1,
+        "create the room",
+        client_a.create_room(request).await.map_err(|e| e.to_string()),
+    );
+    let room_id = room.room_id().to_string();
+    must(
+        1,
+        "B joins",
+        poll(Duration::from_secs(30), || async {
+            Ok(backend_join(&b, &room_id).await.ok().map(|_| ()))
+        })
+        .await,
+    );
+    pass(1, "room", &format!("{room_id} with both"));
+
+    // Step 2 — room state as the widget reads it.
+    let members = must(
+        2,
+        "read member state",
+        poll(Duration::from_secs(30), || async {
+            let members = crate::rtc::backend_room_state(&a, &room_id, "m.room.member", None).await?;
+            Ok((members.len() >= 2).then_some(members))
+        })
+        .await,
+    );
+    let create = must(
+        2,
+        "read create state",
+        crate::rtc::backend_room_state(&a, &room_id, "m.room.create", Some("")).await,
+    );
+    check(
+        2,
+        "room state",
+        create.len() == 1 && create[0]["room_id"] == room_id.as_str(),
+        "the create event with its room id",
+    );
+    pass(
+        2,
+        "room state",
+        &format!("{} member events and the create event", members.len()),
+    );
+
+    // Step 3 — A's call membership reaches B live.
+    let state_key = format!("_{}_{}_m.call", info_a.user_id, info_a.device_id);
+    let member_content = serde_json::json!({
+        "application": "m.call", "call_id": "", "scope": "m.room", "device_id": info_a.device_id,
+        "expires": 14_400_000, "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
+        "foci_preferred": [{ "type": "livekit", "livekit_service_url": "https://livekit.invalid" }]
+    });
+    must(
+        3,
+        "send the membership",
+        crate::rtc::backend_send_state(
+            &a,
+            &room_id,
+            "org.matrix.msc3401.call.member",
+            &state_key,
+            member_content,
+        )
+        .await,
+    );
+    let seen = must(
+        3,
+        "B receives the membership",
+        wait_delta(&b, Duration::from_secs(30), |delta| {
+            delta["rtcEvents"]
+                .as_array()?
+                .iter()
+                .find(|e| {
+                    e["roomId"] == room_id.as_str()
+                        && e["event"]["type"] == "org.matrix.msc3401.call.member"
+                        && e["event"]["state_key"] == state_key.as_str()
+                })
+                .cloned()
+        })
+        .await,
+    );
+    pass(3, "membership", &format!("B got {} live", seen["event"]["type"]));
+
+    // Step 4 — the media key to B's device, Olm-encrypted.
+    let mut messages = crate::rtc::ToDeviceMessages::new();
+    messages.entry(info_b.user_id.clone()).or_default().insert(
+        info_b.device_id.clone(),
+        serde_json::json!({ "keys": { "index": 0, "key": "c2VjcmV0" }, "room_id": room_id, "member": { "claimed_device_id": info_a.device_id } }),
+    );
+    let sent = must(
+        4,
+        "send the key",
+        crate::rtc::backend_send_to_device(&a, "io.element.call.encryption_keys", true, messages).await,
+    );
+    check(
+        4,
+        "send the key",
+        sent["failures"].as_array().is_some_and(Vec::is_empty),
+        &format!("failures: {sent}"),
+    );
+    let received = must(
+        4,
+        "B receives the key",
+        wait_delta(&b, Duration::from_secs(30), |delta| {
+            delta["toDevice"]
+                .as_array()?
+                .iter()
+                .find(|m| m["type"] == "io.element.call.encryption_keys")
+                .cloned()
+        })
+        .await,
+    );
+    check(
+        4,
+        "B receives the key",
+        received["encrypted"] == true
+            && received["sender"] == info_a.user_id.as_str()
+            && received["senderDevice"] == info_a.device_id.as_str()
+            && received["content"]["keys"]["key"] == "c2VjcmV0",
+        &format!("received {received}"),
+    );
+    pass(4, "media key", "B got the key Olm-encrypted from A's device");
+
+    // Step 5 — the OpenID token for the call focus.
+    let token = must(5, "openid", crate::rtc::backend_openid_token(&a).await);
+    check(
+        5,
+        "openid",
+        token["access_token"].as_str().is_some_and(|t| !t.is_empty()) && token["matrix_server_name"].is_string(),
+        "an OpenID token with the server name",
+    );
+    pass(5, "openid", &format!("token for {}", token["matrix_server_name"]));
+
+    must(6, "logout B", backend_logout(&b, false).await);
+    must(6, "logout A", backend_logout(&a, false).await);
+    pass(6, "logout", "both sessions logged out");
 }
 
 /// The automated acceptance (docs/rust-backend.md, "Abnahme auf einem Mac —
@@ -791,6 +1623,10 @@ async fn acceptance() {
         1 => phase_1(&env).await,
         2 => phase_2(&env).await,
         3 => phase_3(&env).await,
-        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1, 2 or 3, got {other}"),
+        4 => phase_4(&env).await,
+        5 => phase_5(&env).await,
+        6 => phase_6(&env).await,
+        7 => phase_7(&env).await,
+        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 7, got {other}"),
     }
 }

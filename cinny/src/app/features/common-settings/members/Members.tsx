@@ -27,6 +27,8 @@ import { Page, PageContent, PageHeader } from '../../../components/page';
 import { useRoom } from '../../../hooks/useRoom';
 import { useRoomMembers } from '../../../hooks/useRoomMembers';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import { NativeMembersPage } from '../../room/NativeMembersDrawer';
 import { useGetMemberPowerLevel, usePowerLevels } from '../../../hooks/usePowerLevels';
 import { VirtualTile } from '../../../components/virtualizer';
 import { MemberTile } from '../../../components/member-tile';
@@ -74,7 +76,7 @@ const getRoomMemberStr: SearchItemStrGetter<RoomMember> = (m, query) =>
 type MembersProps = {
   requestClose: () => void;
 };
-export function Members({ requestClose }: MembersProps) {
+function JsMembers({ requestClose }: MembersProps) {
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
   const room = useRoom();
@@ -363,4 +365,19 @@ export function Members({ requestClose }: MembersProps) {
       </Box>
     </Page>
   );
+}
+
+export function Members(props: MembersProps) {
+  const nativeSession = useNativeSession();
+  const room = useRoom();
+  if (nativeSession) {
+    return (
+      <NativeMembersPage
+        roomId={room.roomId}
+        session={nativeSession}
+        requestClose={props.requestClose}
+      />
+    );
+  }
+  return <JsMembers {...props} />;
 }

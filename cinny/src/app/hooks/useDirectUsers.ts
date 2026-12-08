@@ -2,8 +2,10 @@ import { useMemo } from 'react';
 import { AccountDataEvent, MDirectContent } from '../../types/matrix/accountData';
 import { useAccountData } from './useAccountData';
 import { useAllJoinedRoomsSet, useGetRoom } from './useGetRoom';
+import { useNativeSession } from './useMatrixSession';
+import { useNativeRoomListState } from './useNativeRoomList';
 
-export const useDirectUsers = (): string[] => {
+const useJsDirectUsers = (): string[] => {
   const directEvent = useAccountData(AccountDataEvent.Direct);
   const content = directEvent?.getContent<MDirectContent>();
 
@@ -24,4 +26,26 @@ export const useDirectUsers = (): string[] => {
   }, [content, getRoom]);
 
   return users;
+};
+
+const useNativeDirectUsers = (): string[] => {
+  const nativeState = useNativeRoomListState();
+  return useMemo(() => {
+    if (!nativeState) return [];
+    const { mDirectContent, roomsById } = nativeState;
+    return Object.keys(mDirectContent).filter((userId) =>
+      mDirectContent[userId].some((roomId) => !!roomsById[roomId])
+    );
+  }, [nativeState]);
+};
+
+export const useDirectUsers = (): string[] => {
+  const nativeSession = useNativeSession();
+  // Mode is fixed for the lifetime of the router (JS vs native), so hook order never changes.
+  if (nativeSession) {
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    return useNativeDirectUsers();
+  }
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  return useJsDirectUsers();
 };

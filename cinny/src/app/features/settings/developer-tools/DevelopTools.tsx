@@ -1,22 +1,185 @@
 import React, { useCallback, useState } from 'react';
-import { Text, Switch, Button } from 'folds';
+import { Box, Button, Icon, Icons, MenuItem, Spinner, Switch, Text, color } from 'folds';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
 import {
   AccountDataEditor,
   AccountDataSubmitCallback,
 } from '../../../components/AccountDataEditor';
 import { copyToClipboard } from '../../../utils/dom';
 import { AccountData } from './AccountData';
-import { InsetGroup, InsetRow, InsetSection, SettingsPage } from '../inset-list';
+import { InsetGroup, InsetItem, InsetRow, InsetSection, SettingsPage } from '../inset-list';
+import { CutoutCard } from '../../../components/cutout-card';
 import * as sheetCss from '../../../components/sheet/Sheet.css';
 import { useTranslation } from 'react-i18next';
+import { RustBackendSetting } from './RustBackendSetting';
+import type { NativeSession } from '../../../../client/nativeSession';
+import {
+  KNOWN_NATIVE_ACCOUNT_DATA_KEYS,
+  getNativeAccountData,
+  setNativeAccountData,
+} from '../../../../client/nativeAccountData';
+import { formatNativeError } from '../../../../client/nativeErrorText';
+import { BreakWord } from '../../../styles/Text.css';
 
 type DeveloperToolsProps = {
   requestClose: () => void;
 };
-export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
+
+function NativeDeveloperTools({
+  session,
+  requestClose,
+}: DeveloperToolsProps & { session: NativeSession }) {
+  const { t } = useTranslation();
+  const [developerTools, setDeveloperTools] = useSetting(settingsAtom, 'developerTools');
+  const [expand, setExpand] = useState(false);
+  const [editing, setEditing] = useState<
+    { type: string | undefined; content: Record<string, unknown> | undefined } | undefined
+  >();
+  const [loadingKey, setLoadingKey] = useState<string>();
+  const [loadError, setLoadError] = useState<string>();
+
+  const openAccountData = useCallback(
+    async (type: string | null) => {
+      setLoadError(undefined);
+      if (type === null) {
+        setEditing({ type: undefined, content: undefined });
+        return;
+      }
+      setLoadingKey(type);
+      try {
+        const content = await getNativeAccountData(session, type);
+        setEditing({ type, content: content ?? {} });
+      } catch (err) {
+        setLoadError(formatNativeError(err));
+      } finally {
+        setLoadingKey(undefined);
+      }
+    },
+    [session]
+  );
+
+  const submitAccountData: AccountDataSubmitCallback = useCallback(
+    async (type, content) => {
+      try {
+        await setNativeAccountData(session, type, content as Record<string, unknown>);
+      } catch (err) {
+        throw new Error(formatNativeError(err));
+      }
+    },
+    [session]
+  );
+
+  if (editing !== undefined) {
+    return (
+      <AccountDataEditor
+        type={editing.type}
+        content={editing.content}
+        submitChange={submitAccountData}
+        requestClose={() => setEditing(undefined)}
+      />
+    );
+  }
+
+  return (
+    <SettingsPage title={t('settings.developTools.developerTools')} requestClose={requestClose}>
+      <InsetSection title={t('settings.developTools.options')}>
+        <InsetGroup>
+          <InsetRow
+            title={t('settings.developTools.enableDeveloperTools')}
+            after={<Switch variant="Primary" value={developerTools} onChange={setDeveloperTools} />}
+          />
+          <RustBackendSetting />
+        </InsetGroup>
+      </InsetSection>
+      {developerTools && (
+        <InsetSection title={t('settings.accountData.accountData')}>
+          <InsetGroup>
+            <InsetRow
+              title={t('settings.accountData.global')}
+              description="Inspect or edit Matrix and Diddy (app.diddy.*) account data via the native backend."
+              after={
+                <Button
+                  className={sheetCss.Pill}
+                  onClick={() => setExpand((v) => !v)}
+                  variant="Secondary"
+                  fill="Soft"
+                  size="300"
+                  radii="Pill"
+                  before={
+                    <Icon src={expand ? Icons.ChevronTop : Icons.ChevronBottom} size="100" filled />
+                  }
+                >
+                  <Text size="B300">
+                    {expand
+                      ? t('settings.accountData.collapse')
+                      : t('settings.accountData.expand')}
+                  </Text>
+                </Button>
+              }
+            >
+              {loadError && (
+                <Text size="T200" style={{ color: color.Critical.Main }} className={BreakWord}>
+                  {loadError}
+                </Text>
+              )}
+            </InsetRow>
+            {expand && (
+              <InsetItem>
+                <CutoutCard>
+                  <MenuItem
+                    variant="Surface"
+                    fill="None"
+                    size="300"
+                    radii="0"
+                    before={<Icon size="50" src={Icons.Plus} />}
+                    onClick={() => openAccountData(null)}
+                  >
+                    <Box grow="Yes">
+                      <Text size="T200" truncate>
+                        {t('settings.accountData.addNew')}
+                      </Text>
+                    </Box>
+                  </MenuItem>
+                  {KNOWN_NATIVE_ACCOUNT_DATA_KEYS.map((type) => (
+                    <MenuItem
+                      key={type}
+                      variant="Surface"
+                      fill="None"
+                      size="300"
+                      radii="0"
+                      disabled={loadingKey !== undefined}
+                      after={
+                        loadingKey === type ? (
+                          <Spinner size="50" />
+                        ) : (
+                          <Icon size="50" src={Icons.ChevronRight} />
+                        )
+                      }
+                      onClick={() => {
+                        openAccountData(type).catch(() => undefined);
+                      }}
+                    >
+                      <Box grow="Yes">
+                        <Text size="T200" truncate>
+                          {type}
+                        </Text>
+                      </Box>
+                    </MenuItem>
+                  ))}
+                </CutoutCard>
+              </InsetItem>
+            )}
+          </InsetGroup>
+        </InsetSection>
+      )}
+    </SettingsPage>
+  );
+}
+
+function JsDeveloperTools({ requestClose }: DeveloperToolsProps) {
   const { t } = useTranslation();
   const mx = useMatrixClient();
   const [developerTools, setDeveloperTools] = useSetting(settingsAtom, 'developerTools');
@@ -69,6 +232,7 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
               }
             />
           )}
+          <RustBackendSetting />
         </InsetGroup>
       </InsetSection>
       {developerTools && (
@@ -76,4 +240,12 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
       )}
     </SettingsPage>
   );
+}
+
+export function DeveloperTools(props: DeveloperToolsProps) {
+  const nativeSession = useNativeSession();
+  if (nativeSession) {
+    return <NativeDeveloperTools session={nativeSession} requestClose={props.requestClose} />;
+  }
+  return <JsDeveloperTools {...props} />;
 }

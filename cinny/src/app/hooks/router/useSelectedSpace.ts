@@ -1,19 +1,28 @@
 import { useMatch, useParams } from 'react-router-dom';
 import { getCanonicalAliasRoomId, isRoomAlias } from '../../utils/matrix';
-import { useMatrixClient } from '../useMatrixClient';
+import { useMatrixClientOptional } from '../useMatrixClient';
+import { useNativeSession } from '../useMatrixSession';
+import { useNativeRoomListState } from '../useNativeRoomList';
+import { resolveRoomIdFromAlias } from '../../../client/nativeRoomListStore';
 import { getSpaceLobbyPath, getSpaceSearchPath } from '../../pages/pathUtils';
 
 export const useSelectedSpace = (): string | undefined => {
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeState = useNativeRoomListState();
+  const mx = useMatrixClientOptional();
 
   const { spaceIdOrAlias } = useParams();
+  if (!spaceIdOrAlias) return undefined;
+  if (isRoomAlias(spaceIdOrAlias)) {
+    if (nativeSession) {
+      return nativeState
+        ? resolveRoomIdFromAlias(nativeState.roomsById, spaceIdOrAlias)
+        : undefined;
+    }
+    return mx ? getCanonicalAliasRoomId(mx, spaceIdOrAlias) : undefined;
+  }
 
-  const spaceId =
-    spaceIdOrAlias && isRoomAlias(spaceIdOrAlias)
-      ? getCanonicalAliasRoomId(mx, spaceIdOrAlias)
-      : spaceIdOrAlias;
-
-  return spaceId;
+  return spaceIdOrAlias;
 };
 
 export const useSpaceLobbySelected = (spaceIdOrAlias: string): boolean => {

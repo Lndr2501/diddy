@@ -35,6 +35,8 @@ import classNames from 'classnames';
 
 import * as css from './MembersDrawer.css';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { NativeMembersDrawer } from './NativeMembersDrawer';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import {
   SearchItemStrGetter,
@@ -422,7 +424,7 @@ type MembersDrawerProps = {
   room: Room;
   members: RoomMember[];
 };
-export function MembersDrawer({ room, members }: MembersDrawerProps) {
+function JsMembersDrawer({ room, members }: MembersDrawerProps) {
   const { t } = useTranslation();
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
@@ -738,4 +740,12 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
       </Box>
     </Box>
   );
+}
+
+export function MembersDrawer(props: MembersDrawerProps) {
+  const nativeSession = useNativeSession();
+  if (nativeSession) {
+    return <NativeMembersDrawer roomId={props.room.roomId} session={nativeSession} />;
+  }
+  return <JsMembersDrawer {...props} />;
 }

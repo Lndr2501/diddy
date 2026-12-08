@@ -5,6 +5,8 @@ import { JoinRule } from 'matrix-js-sdk';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { SettingsLayout, SettingsNavItem } from '../common-settings/SettingsLayout';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { NativeRoomSettings } from './NativeRoomSettings';
 import { mxcUrlToHttp } from '../../utils/matrix';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useRoomAvatar, useRoomJoinRule, useRoomName } from '../../hooks/useRoomMeta';
@@ -62,7 +64,7 @@ type RoomSettingsProps = {
   initialPage?: RoomSettingsPage;
   requestClose: () => void;
 };
-export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
+function JsRoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
   const room = useRoom();
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
@@ -142,4 +144,20 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
       )}
     </SettingsLayout>
   );
+}
+
+export function RoomSettings(props: RoomSettingsProps) {
+  const nativeSession = useNativeSession();
+  const room = useRoom();
+  if (nativeSession) {
+    return (
+      <NativeRoomSettings
+        roomId={room.roomId}
+        session={nativeSession}
+        initialPage={props.initialPage}
+        requestClose={props.requestClose}
+      />
+    );
+  }
+  return <JsRoomSettings {...props} />;
 }

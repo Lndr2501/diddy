@@ -142,6 +142,9 @@ export const SETTINGS_SEARCH_INDEX: Record<string, SettingsSearchEntry> = {
       'Keywords',
       'Add Keyword',
       'Block Messages',
+      'Push Rules (Native Backend)',
+      'Global push rules',
+      'Per-room overrides',
     ],
   },
   profile: {
@@ -211,6 +214,10 @@ export const SETTINGS_SEARCH_INDEX: Record<string, SettingsSearchEntry> = {
       'Local Backup',
       'Export Messages Data',
       'Import Messages Data',
+      'Encryption & Recovery',
+      'Cross-signing',
+      'Key backup',
+      'Recovery (Secret Storage)',
     ],
   },
   emojisStickers: {
@@ -225,10 +232,11 @@ export const SETTINGS_SEARCH_INDEX: Record<string, SettingsSearchEntry> = {
   },
   developerTools: {
     name: 'Developer Tools',
-    keywords: 'debug account data developer',
+    keywords: 'debug account data developer native rust sidecar',
     titles: [
       'Developer Tools',
       'Enable Developer Tools',
+      'Rust backend (experimental)',
       'Access Token',
       'Account Data',
       'Global',
@@ -254,6 +262,22 @@ export const SETTINGS_SEARCH_INDEX: Record<string, SettingsSearchEntry> = {
     ],
   },
 };
+
+const NATIVE_ONLY_TITLES = new Set([
+  'Push Rules (Native Backend)',
+  'Global push rules',
+  'Per-room overrides',
+  'Encryption & Recovery',
+  'Cross-signing',
+  'Key backup',
+  'Recovery (Secret Storage)',
+]);
+
+export const settingsEntryForBackend = (
+  entry: SettingsSearchEntry,
+  native: boolean
+): SettingsSearchEntry =>
+  native ? entry : { ...entry, titles: entry.titles.filter((title) => !NATIVE_ONLY_TITLES.has(title)) };
 
 const normalize = (text: string): string =>
   text

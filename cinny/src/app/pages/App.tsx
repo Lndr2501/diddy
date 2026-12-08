@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import { Provider as JotaiProvider } from 'jotai';
 import { OverlayContainerProvider, PopOutContainerProvider, TooltipContainerProvider } from 'folds';
 import { RouterProvider } from 'react-router-dom';
@@ -10,12 +10,14 @@ import { ClientConfigProvider } from '../hooks/useClientConfig';
 import { ConfigConfigError, ConfigConfigLoading } from './ConfigConfig';
 import { FeatureCheck } from './FeatureCheck';
 import { createRouter } from './Router';
+import { isNativeBackend } from '../../client/nativeBackend';
 import { ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
 import { DevWatermark } from '../components/DevWatermark';
 import './App.css';
 
 const queryClient = new QueryClient();
+const NativeRouter = lazy(() => import('./client/native/nativeRouter'));
 
 function App() {
   const screenSize = useScreenSize();
@@ -41,7 +43,13 @@ function App() {
                     <ClientConfigProvider value={clientConfig}>
                       <QueryClientProvider client={queryClient}>
                         <JotaiProvider>
-                          <RouterProvider router={createRouter(clientConfig, screenSize)} />
+                          {isNativeBackend() ? (
+                            <Suspense fallback={<ConfigConfigLoading />}>
+                              <NativeRouter clientConfig={clientConfig} />
+                            </Suspense>
+                          ) : (
+                            <RouterProvider router={createRouter(clientConfig, screenSize)} />
+                          )}
                         </JotaiProvider>
                         <ReactQueryDevtools initialIsOpen={false} />
                       </QueryClientProvider>

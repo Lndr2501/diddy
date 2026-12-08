@@ -3318,5 +3318,128 @@
       "savedLimit_other": "You can save up to {{count}} messages. Remove one from Saved first.",
       "serverUnreachable": "The server could not be reached: {{error}}"
     }
+  },
+  "nativeBackend": {
+    "setting": {
+      "title": "Rust backend (experimental)",
+      "description": "Runs Matrix through the native Rust client instead of the web client. Many areas are not available yet.",
+      "restartHint": "Takes effect after a restart.",
+      "restartNow": "Restart now"
+    },
+    "switchBack": "Switch back to the standard backend",
+    "boot": {
+      "probing": "Starting the Rust backend…",
+      "restoring": "Restoring your session…",
+      "unavailableTitle": "The Rust backend is not available",
+      "unavailableText": "The helper of the Rust backend could not be reached ({{reason}}). Switch back to the standard backend to keep using Diddy.",
+      "restoreFailedTitle": "Could not restore the session",
+      "retry": "Try again",
+      "loginAgain": "Log in again"
+    },
+    "login": {
+      "title": "Log in with the Rust backend",
+      "hint": "Choose a homeserver and sign in to Diddy.",
+      "newDevice": "This creates a new device next to your current session. Your standard session stays untouched.",
+      "reauth": "Sign in again to continue using this device and its encryption keys.",
+      "homeserver": "Homeserver",
+      "username": "Username",
+      "password": "Password",
+      "submit": "Log in",
+      "working": "Logging in…",
+      "checking": "Checking sign-in methods…",
+      "discoveryFailed": "Could not check the sign-in methods. Check the homeserver address or sign in with a password.",
+      "unsupported": "This homeserver offers no sign-in method supported by the Rust backend.",
+      "browserWaiting": "Finish signing in in your browser.",
+      "browserFailed": "Browser sign-in could not be completed. Try signing in again.",
+      "cancelSso": "Cancel browser sign-in",
+      "rejected": "The homeserver declined the sign-in. Check your password or restart browser sign-in.",
+      "failed": "Could not sign in. Check your connection and try again."
+    },
+    "bar": {
+      "badge": "Rust backend (experimental)",
+      "signedInAs": "Signed in as {{userId}}",
+      "logout": "Log out"
+    },
+    "unavailable": {
+      "title": "{{area}} is not available with the Rust backend yet",
+      "text": "This part still needs the standard backend. Switching back keeps your sessions."
+    },
+    "area": {
+      "home": "Home",
+      "direct": "Direct messages",
+      "space": "Spaces",
+      "explore": "Explore",
+      "inbox": "Inbox",
+      "create": "Create"
+    },
+    "recovery": {
+      "checking": "Checking encryption and backup status…",
+      "checkFailed": "The backup status is currently unavailable.",
+      "pending": "Unlock your key backup to read older encrypted messages.",
+      "noBackup": "Recovery is not set up for your account.",
+      "restore": "Recover encryption keys",
+      "restoreHelp": "Enter the recovery key or passphrase from your existing session.",
+      "keyLabel": "Recovery key or passphrase",
+      "restoreFailed": "Could not unlock recovery. Check your recovery key or passphrase and connection, then try again.",
+      "restoring": "Unlocking recovery…",
+      "restored": "Recovery unlocked.",
+      "downloading": "Downloading encryption keys…",
+      "dismiss": "Dismiss",
+      "enable": "Set up recovery",
+      "enableHelp": "Create a recovery key so you can recover your encryption keys on a new device.",
+      "enableFailed": "Could not set up recovery. Check the backup status and try again.",
+      "enabling": "Setting up recovery…",
+      "saveKey": "Store this key somewhere safe. Diddy only shows it now.",
+      "keySaved": "I saved the key",
+      "skip": "Skip for now",
+      "unverified": "This device is unverified. Interactive device verification is not available in the Rust backend yet."
+    },
+    "retry": "Try again",
+    "search": {
+      "orderRecent": "Newest first",
+      "orderRank": "Best match",
+      "allRooms": "Search all rooms",
+      "scopeAll": "Searching all your rooms.",
+      "scopeIn": "Searching in {{name}}.",
+      "encryptedNote_one": "{{count}} encrypted room is not searched: the server cannot read its messages.",
+      "encryptedNote_other": "{{count}} encrypted rooms are not searched: the server cannot read their messages.",
+      "emptyTitle": "Search Messages",
+      "emptyText": "Find messages in your rooms by searching with related keywords.",
+      "noRooms": "There are no rooms to search here.",
+      "noResults": "No results found for \"{{term}}\"",
+      "resultsFor": "Results for \"{{term}}\"",
+      "more": "Load more",
+      "openRoom": "Open room",
+      "unknownRoom": "Unknown room",
+      "edited": "edited",
+      "failed": "The search failed: {{message}}"
+    },
+    "explore": {
+      "server": "Server",
+      "serverPlaceholder": "Your own server, or e.g. matrix.org",
+      "invalidServer": "Enter a server name like matrix.org.",
+      "filter": "Search",
+      "filterPlaceholder": "Search public rooms",
+      "search": "Search",
+      "join": "Join",
+      "open": "Open",
+      "inviteOnly": "Invite only",
+      "members_one": "{{count}} member",
+      "members_other": "{{count}} members",
+      "emptyTitle": "No public rooms",
+      "emptyText": "This server lists no public rooms for this search.",
+      "more": "Load more",
+      "failed": "Could not load the room directory: {{message}}"
+    },
+    "userSearch": {
+      "none": "No matching users. Enter the full user ID to find someone on another server.",
+      "failed": "The user search failed: {{message}}"
+    },
+    "profile": {
+      "saved": "Saved",
+      "nameEmpty": "Enter a name.",
+      "nameTooLong": "This name is too long.",
+      "loadFailed": "Could not load your profile: {{message}}"
+    }
   }
 }

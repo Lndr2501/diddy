@@ -1,7 +1,8 @@
 import { Box, Spinner, Text } from 'folds';
 import { HttpApiEvent, HttpApiEventHandlerMap, MatrixClient } from 'matrix-js-sdk';
-import React, { ReactNode, useCallback, useEffect, useState } from 'react';
-import { initClient, startClient } from '../../../client/initMatrix';
+import React, { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { initClient, jsClientLike, startClient } from '../../../client/initMatrix';
+import { createJsSession } from '../../../client/matrixSession';
 import { SplashScreen } from '../../components/splash-screen';
 import { ServerConfigsLoader } from '../../components/ServerConfigsLoader';
 import {
@@ -11,6 +12,7 @@ import {
 import { CapabilitiesProvider } from '../../hooks/useCapabilities';
 import { MediaConfigProvider } from '../../hooks/useMediaConfig';
 import { MatrixClientProvider } from '../../hooks/useMatrixClient';
+import { MatrixSessionProvider } from '../../hooks/useMatrixSession';
 import { SpecVersions } from './SpecVersions';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useSyncState } from '../../hooks/useSyncState';
@@ -61,6 +63,8 @@ export function ClientRoot({ children }: { children: ReactNode }) {
     }, [])
   );
   const mx = loadState.status === AsyncStatus.Success ? loadState.data : undefined;
+  // The session contract (#295) over the JS client; the native desktop session replaces it later.
+  const session = useMemo(() => (mx ? createJsSession(jsClientLike(mx)) : null), [mx]);
   const [startState, startMatrix] = useAsyncCallback<void, Error, [MatrixClient]>(
     useCallback((m) => startClient(m), [])
   );
@@ -108,17 +112,19 @@ export function ClientRoot({ children }: { children: ReactNode }) {
           )
         ) : (
           <MatrixClientProvider value={mx}>
-            <ServerConfigsLoader>
-              {(serverConfigs) => (
-                <CapabilitiesProvider value={serverConfigs.capabilities ?? {}}>
-                  <MediaConfigProvider value={serverConfigs.mediaConfig ?? {}}>
-                    <AuthMetadataProvider value={serverConfigs.authMetadata}>
-                      {children}
-                    </AuthMetadataProvider>
-                  </MediaConfigProvider>
-                </CapabilitiesProvider>
-              )}
-            </ServerConfigsLoader>
+            <MatrixSessionProvider value={session}>
+              <ServerConfigsLoader>
+                {(serverConfigs) => (
+                  <CapabilitiesProvider value={serverConfigs.capabilities ?? {}}>
+                    <MediaConfigProvider value={serverConfigs.mediaConfig ?? {}}>
+                      <AuthMetadataProvider value={serverConfigs.authMetadata}>
+                        {children}
+                      </AuthMetadataProvider>
+                    </MediaConfigProvider>
+                  </CapabilitiesProvider>
+                )}
+              </ServerConfigsLoader>
+            </MatrixSessionProvider>
           </MatrixClientProvider>
         )}
       </SpecVersions>

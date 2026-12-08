@@ -11,7 +11,8 @@ import {
   joinPathComponent,
 } from '../../pathUtils';
 import { useClientConfig } from '../../../hooks/useClientConfig';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
 import { getMxIdServer } from '../../../utils/matrix';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
@@ -19,7 +20,8 @@ import { useTranslation } from 'react-i18next';
 
 export function ExploreTab() {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const mx = useMatrixClientOptional();
   const screenSize = useScreenSizeContext();
   const clientConfig = useClientConfig();
   const navigate = useNavigate();
@@ -43,7 +45,7 @@ export function ExploreTab() {
       navigate(getExploreFeaturedPath());
       return;
     }
-    const userId = mx.getUserId();
+    const userId = nativeSession?.identity()?.userId ?? mx?.getUserId();
     const userServer = userId ? getMxIdServer(userId) : undefined;
     if (userServer) {
       navigate(getExploreServerPath(userServer));

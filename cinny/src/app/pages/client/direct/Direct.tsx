@@ -25,7 +25,13 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import FocusTrap from 'focus-trap-react';
 import { useNavigate } from 'react-router-dom';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMatrixClient, useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import {
+  useNativeRoomAdapter,
+  useNativeRoomListState,
+  useNativeRoomListStore,
+} from '../../../hooks/useNativeRoomList';
 import { factoryRoomIdByActivity } from '../../../utils/sort';
 import {
   NavButton,
@@ -69,14 +75,22 @@ type DirectMenuProps = {
 };
 const DirectMenu = forwardRef<HTMLDivElement, DirectMenuProps>(({ requestClose }, ref) => {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeStore = useNativeRoomListStore();
+  const mx = useMatrixClientOptional();
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const orphanRooms = useDirectRooms();
   const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
 
   const handleMarkAsRead = () => {
     if (!unread) return;
-    orphanRooms.forEach((rId) => markAsRead(mx, rId, hideActivity));
+    if (nativeSession) {
+      orphanRooms.forEach((rId) => {
+        nativeStore?.markAsRead(rId, hideActivity).catch(() => undefined);
+      });
+    } else if (mx) {
+      orphanRooms.forEach((rId) => markAsRead(mx, rId, hideActivity));
+    }
     requestClose();
   };
 
@@ -195,7 +209,7 @@ const FAVOURITE_CATEGORY_ID = makeNavCategoryId('direct', 'favourite');
 type DirectVirtualItem =
   | { type: 'category'; id: string; name: string; closed: boolean }
   | { type: 'room'; roomId: string };
-export function Direct() {
+function JsDirect() {
   const { t } = useTranslation();
   const mx = useMatrixClient();
   useNavToActivePathMapper('direct');
@@ -379,4 +393,184 @@ export function Direct() {
       )}
     </PageNav>
   );
+}
+
+function NativeDirect() {
+  const { t } = useTranslation();
+  useNavToActivePathMapper('direct');
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const nativeState = useNativeRoomListState();
+  const getRoomAdapter = useNativeRoomAdapter();
+  const notificationPreferences = useRoomsNotificationPreferencesContext();
+  const unreadIds = useUnreadRoomIds(roomToUnreadAtom);
+  const navigate = useNavigate();
+
+  const createDirectSelected = useDirectCreateSelected();
+  const selectedRoomId = useSelectedRoom();
+  const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
+
+  const directs = useMemo(() => (nativeState ? [...nativeState.directIds] : []), [nativeState]);
+  const favouriteRoomIds = useMemo(
+    () => (nativeState ? [...nativeState.favouriteDirectRoomIds] : []),
+    [nativeState]
+  );
+  const otherRoomIds = useMemo(
+    () =>
+      nativeState
+        ? nativeState.directIds.filter((roomId) => !nativeState.favouriteRoomIds.has(roomId))
+        : [],
+    [nativeState]
+  );
+
+  const noRoomToDisplay = directs.length === 0;
+
+  const virtualItems = useMemo(() => {
+    const makeDirectList = (roomIds: string[], closed: boolean): string[] =>
+      closed ? roomIds.filter((rId) => unreadIds.has(rId) || rId === selectedRoomId) : roomIds;
+
+    const items: DirectVirtualItem[] = [];
+
+    if (favouriteRoomIds.length > 0) {
+      const closed = closedCategories.has(FAVOURITE_CATEGORY_ID);
+      items.push({
+        type: 'category',
+        id: FAVOURITE_CATEGORY_ID,
+        name: t('nav.direct.favourites'),
+        closed,
+      });
+      makeDirectList(favouriteRoomIds, closed).forEach((roomId) =>
+        items.push({ type: 'room', roomId })
+      );
+    }
+
+    if (otherRoomIds.length > 0 || favouriteRoomIds.length === 0) {
+      const closed = closedCategories.has(DEFAULT_CATEGORY_ID);
+      items.push({
+        type: 'category',
+        id: DEFAULT_CATEGORY_ID,
+        name: t('nav.direct.chats'),
+        closed,
+      });
+      makeDirectList(otherRoomIds, closed).forEach((roomId) =>
+        items.push({ type: 'room', roomId })
+      );
+    }
+
+    return items;
+  }, [favouriteRoomIds, otherRoomIds, closedCategories, unreadIds, selectedRoomId, t]);
+
+  const getItemKey = useCallback(
+    (index: number) => roomNavRowKey(virtualItems[index], index),
+    [virtualItems]
+  );
+  const virtualizer = useVirtualizer({
+    count: virtualItems.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 38,
+    getItemKey,
+    overscan: 10,
+  });
+
+  const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
+    closedCategories.has(categoryId)
+  );
+
+  return (
+    <PageNav>
+      <DirectHeader />
+      {noRoomToDisplay ? (
+        <DirectEmpty />
+      ) : (
+        <PageNavContent scrollRef={scrollRef}>
+          <Box direction="Column" gap="300">
+            <NavCategory>
+              <NavItem variant="Background" radii="400" aria-selected={createDirectSelected}>
+                <NavButton onClick={() => navigate(getDirectCreatePath())}>
+                  <NavItemContent>
+                    <Box as="span" grow="Yes" alignItems="Center" gap="200">
+                      <Avatar size="200" radii="400">
+                        <Icon src={Icons.Plus} size="100" />
+                      </Avatar>
+                      <Box as="span" grow="Yes">
+                        <Text as="span" size="Inherit" truncate>
+                          {t('nav.direct.createChat')}
+                        </Text>
+                      </Box>
+                    </Box>
+                  </NavItemContent>
+                </NavButton>
+              </NavItem>
+            </NavCategory>
+            <NavCategory
+              style={{
+                height: virtualizer.getTotalSize(),
+                position: 'relative',
+              }}
+            >
+              {virtualizer.getVirtualItems().map((vItem) => {
+                const item = virtualItems[vItem.index];
+                if (!item) return null;
+
+                if (item.type === 'category') {
+                  return (
+                    <VirtualTile
+                      virtualItem={vItem}
+                      key={vItem.index}
+                      ref={virtualizer.measureElement}
+                    >
+                      <div
+                        style={{ paddingTop: vItem.index === 0 ? undefined : config.space.S400 }}
+                      >
+                        <NavCategoryHeader>
+                          <RoomNavCategoryButton
+                            closed={item.closed}
+                            data-category-id={item.id}
+                            onClick={handleCategoryClick}
+                          >
+                            {item.name}
+                          </RoomNavCategoryButton>
+                        </NavCategoryHeader>
+                      </div>
+                    </VirtualTile>
+                  );
+                }
+
+                const room = getRoomAdapter(item.roomId);
+                if (!room) return null;
+                const selected = selectedRoomId === item.roomId;
+
+                return (
+                  <VirtualTile
+                    virtualItem={vItem}
+                    key={item.roomId}
+                    ref={virtualizer.measureElement}
+                  >
+                    <RoomNavItem
+                      room={room}
+                      selected={selected}
+                      showAvatar
+                      direct
+                      linkPath={getDirectRoomPath(item.roomId)}
+                      notificationMode={getRoomNotificationMode(
+                        notificationPreferences,
+                        room.roomId
+                      )}
+                    />
+                  </VirtualTile>
+                );
+              })}
+            </NavCategory>
+          </Box>
+        </PageNavContent>
+      )}
+    </PageNav>
+  );
+}
+
+export function Direct() {
+  const nativeSession = useNativeSession();
+  if (nativeSession) {
+    return <NativeDirect />;
+  }
+  return <JsDirect />;
 }

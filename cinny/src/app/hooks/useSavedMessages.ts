@@ -1,7 +1,9 @@
 import { useCallback, useMemo } from 'react';
 import { MatrixClient, Method } from 'matrix-js-sdk';
-import { useMatrixClient } from './useMatrixClient';
+import { useMatrixClientOptional } from './useMatrixClient';
 import { useAccountData } from './useAccountData';
+import { useNativeSession } from './useMatrixSession';
+import { updateNativeSavedMessages } from '../../client/nativeAccountData';
 import {
   SAVED_MESSAGES_TYPE,
   SaveResult,
@@ -74,7 +76,8 @@ export type SavedMessagesApi = {
 };
 
 export const useSavedMessages = (): SavedMessagesApi => {
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const mx = useMatrixClientOptional();
   const event = useAccountData(SAVED_MESSAGES_TYPE);
   const content = event?.getContent();
   const state = useMemo(() => parseSavedMessages(content, Date.now()), [content]);
@@ -84,18 +87,33 @@ export const useSavedMessages = (): SavedMessagesApi => {
     [state]
   );
   const save = useCallback(
-    (roomId: string, eventId: string) =>
-      update(mx, (base, now) => saveMessage(base, roomId, eventId, now)),
-    [mx]
+    (roomId: string, eventId: string) => {
+      if (nativeSession) {
+        return updateNativeSavedMessages(nativeSession, (base, now) =>
+          saveMessage(base, roomId, eventId, now)
+        );
+      }
+      if (!mx) throw new Error('MatrixClient not initialized!');
+      return update(mx, (base, now) => saveMessage(base, roomId, eventId, now));
+    },
+    [nativeSession, mx]
   );
   const remove = useCallback(
     async (items: { room_id: string; event_id: string }[]) => {
+      if (nativeSession) {
+        await updateNativeSavedMessages(nativeSession, (base, now) => ({
+          state: removeSavedMessages(base, items, now),
+          result: 'saved',
+        }));
+        return;
+      }
+      if (!mx) throw new Error('MatrixClient not initialized!');
       await update(mx, (base, now) => ({
         state: removeSavedMessages(base, items, now),
         result: 'saved',
       }));
     },
-    [mx]
+    [nativeSession, mx]
   );
 
   return { state, isSaved, save, remove };
