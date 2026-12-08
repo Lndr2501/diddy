@@ -42,7 +42,7 @@ Stand 2026-11-17, aus Code und CI abgeleitet (`src-tauri/`, `electron/`, `ios/`,
 
 Anmerkungen:
 - Desktop-Benachrichtigungen benötigen einen laufenden Client. Android hat UnifiedPush und optional eine dauerhafte Hintergrundverbindung; diese ist kein Ersatz für einen getesteten Push-Pfad.
-- Die Linux-Pakete (AppImage, DEB, RPM) gibt es nur für x86_64; die CI baut keine arm64-Pakete.
+- Die Linux-Pakete (AppImage, DEB, RPM) gibt es für x86_64 und arm64; die CI baut und prüft beide Architekturen (jeweils eigener Runner, Artefakte `diddy-linux-x64` und `diddy-linux-arm64`).
 - macOS und Linux teilen die Oberfläche. Unterschiede liegen im nativen Teil (Mikrofon, System-Ton, Hotkey).
 - Der globale Agent-Voice-Hotkey läuft unter Linux über das XDG-Portal `GlobalShortcuts` (Halten geht), ohne Portal unter X11 als Umschalter; sonst bleibt `diddy --agent-voice start|stop|toggle`. Einschalten unter Einstellungen > „Also in the background“. Prüfliste: [linux-checkliste.md](linux-checkliste.md).
 - Der Agent-Voice-Befehl (und der globale Hotkey) wirkt nur, wenn in den Einstellungen unter „Talking to an agent" der Schalter „Detect dictation hotkey" an ist (sonst ignoriert die Oberfläche den Befehl). Ohne Portal-Hotkey lässt er sich unter Linux auch an eine eigene Taste binden:
