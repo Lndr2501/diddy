@@ -63,27 +63,35 @@ fn parse_options(args: impl IntoIterator<Item = String>) -> Result<Options, Stri
     })
 }
 
-/// Resolves on SIGTERM or SIGINT (Ctrl-C / Ctrl-Break on Windows). If the
-/// handlers cannot be installed, it never resolves and stdin EOF still ends
-/// the process.
-async fn termination() {
+/// Installs the SIGTERM/SIGINT handlers (Ctrl-C / Ctrl-Break on Windows) right
+/// away and returns a future that resolves on the first of them. Called before
+/// `READY` is printed: a handler installed lazily on first poll left a window in
+/// which a signal right after `READY` hit the default action and killed the
+/// process uncleanly. If the handlers cannot be installed, the future never
+/// resolves and stdin EOF still ends the process.
+fn termination() -> impl std::future::Future<Output = ()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        match (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) {
-            (Ok(mut term), Ok(mut int)) => {
-                tokio::select! {
-                    _ = term.recv() => {}
-                    _ = int.recv() => {}
+        let handlers = (signal(SignalKind::terminate()), signal(SignalKind::interrupt()));
+        async move {
+            match handlers {
+                (Ok(mut term), Ok(mut int)) => {
+                    tokio::select! {
+                        _ = term.recv() => {}
+                        _ = int.recv() => {}
+                    }
                 }
+                _ => std::future::pending::<()>().await,
             }
-            _ => std::future::pending::<()>().await,
         }
     }
     #[cfg(not(unix))]
     {
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
+        async {
+            if tokio::signal::ctrl_c().await.is_err() {
+                std::future::pending::<()>().await;
+            }
         }
     }
 }
@@ -114,8 +122,9 @@ fn main() -> ExitCode {
     let result = runtime.block_on(async {
         let backend = Arc::new(Backend::new(options.data_dir));
         let stdin = tokio::io::BufReader::with_capacity(64 * 1024, tokio::io::stdin());
+        let stop = termination();
         eprintln!("READY");
-        serve(backend, stdin, tokio::io::stdout(), termination()).await
+        serve(backend, stdin, tokio::io::stdout(), stop).await
     });
     // Tokio's stdin reads on a blocking thread that only returns once a line
     // or EOF arrives; after a signal it may never return, so the runtime is
