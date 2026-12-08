@@ -2012,9 +2012,29 @@ pub async fn backend_send_message(
 
 /// Joins by room id or alias; returns the canonical room id.
 pub async fn backend_join(state: &BackendState, room: &str) -> Result<String, String> {
+    backend_join_via(state, room, &[]).await
+}
+
+/// Joins like [`backend_join`], asking the given servers first. A room id
+/// without an alias (room version 12 ids carry no server) is only reachable
+/// over federation through servers already in the room, such as the server
+/// whose public directory listed it.
+pub async fn backend_join_via(state: &BackendState, room: &str, via: &[String]) -> Result<String, String> {
     let client = client_of(state)?;
     let id = RoomOrAliasId::parse(room).map_err(|e: matrix_sdk::ruma::IdParseError| e.to_string())?;
-    let via = join_via_servers(&id, client.user_id().map(|user| user.server_name()));
+    let mut servers = Vec::new();
+    for server in via {
+        let server = matrix_sdk::ruma::ServerName::parse(server.trim()).map_err(|e| format!("via: {e}"))?;
+        if !servers.contains(&server) {
+            servers.push(server);
+        }
+    }
+    for server in join_via_servers(&id, client.user_id().map(|user| user.server_name())) {
+        if !servers.contains(&server) {
+            servers.push(server);
+        }
+    }
+    let via = servers;
     let joined = client
         .join_room_by_id_or_alias(&id, &via)
         .await

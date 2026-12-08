@@ -363,6 +363,9 @@ struct RoomThreadArgs {
 #[serde(rename_all = "camelCase")]
 struct JoinArgs {
     room: String,
+    /// Servers to ask first, e.g. the one whose directory listed the room.
+    #[serde(default)]
+    via: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -518,7 +521,7 @@ impl Backend {
             }
             "backend_join" => {
                 let a: JoinArgs = parse_args(cmd, args, false)?;
-                to_value(backend::backend_join(state, &a.room).await?)
+                to_value(backend::backend_join_via(state, &a.room, &a.via).await?)
             }
             "backend_leave" => {
                 let a: RoomIdArgs = parse_args(cmd, args, false)?;

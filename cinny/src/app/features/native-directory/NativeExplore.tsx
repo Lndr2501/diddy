@@ -67,8 +67,13 @@ function DirectoryAvatar({ room }: { room: BackendPublicRoom }) {
   );
 }
 
-type DirectoryRowProps = { room: BackendPublicRoom; joined: boolean };
-function DirectoryRow({ room, joined }: DirectoryRowProps) {
+type DirectoryRowProps = {
+  room: BackendPublicRoom;
+  joined: boolean;
+  /** The server whose directory listed the room; asked first when joining. */
+  server?: string;
+};
+function DirectoryRow({ room, joined, server }: DirectoryRowProps) {
   const { t } = useTranslation();
   const store = useNativeRoomListStore();
   const state = useNativeRoomListState();
@@ -89,7 +94,7 @@ function DirectoryRow({ room, joined }: DirectoryRowProps) {
     setJoining(true);
     setError(undefined);
     try {
-      const roomId = await store.joinRoom(publicRoomJoinTarget(room));
+      const roomId = await store.joinRoom(publicRoomJoinTarget(room), server ? [server] : []);
       if (alive()) open(roomId);
     } catch (err) {
       if (alive()) setError(formatNativeError(err));
@@ -307,6 +312,7 @@ export function NativeExplore() {
                       <DirectoryRow
                         key={room.roomId}
                         room={room}
+                        server={query.server}
                         joined={!!state?.roomsById[room.roomId]}
                       />
                     ))}
