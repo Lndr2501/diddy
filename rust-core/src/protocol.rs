@@ -3,7 +3,7 @@
 //!
 //! - Request (stdin): `{"id": "<string or number>", "cmd": "backend_…", "args": {…}}`
 //! - Response (stdout): `{"id": …, "ok": true, "value": …}` or
-//!   `{"id": …, "ok": false, "error": "<message>"}`
+//!   `{"id": …, "ok": false, "error": "<message>"}` (typed failures use an error object).
 //!
 //! The command names and argument keys are exactly the ones the page passes
 //! to `invoke` (`cinny/src/client/rustBackend.ts`): Tauri turned the Rust
@@ -37,17 +37,18 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Semaphore};
 
 use crate::backend::{self, BackendState};
+use crate::command_error::{ApiFailure, CommandError};
 use crate::presence::{self, ReadReceiptType};
 
 /// Version of the command contract (`backend_info`). 1 is the ten stage-1
 /// commands the Tauri shell also has; 2 adds `backend_info` and the `session`
-/// argument. Bumped whenever a command changes in a way an older page cannot
-/// handle; new commands alone are announced through the command list.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// argument. 3 adds typed secret-bearing errors and the cross-signing UIA
+/// round trip. New commands alone are announced through the command list.
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 46] = [
+pub const COMMANDS: [&str; 48] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -91,6 +92,8 @@ pub const COMMANDS: [&str; 46] = [
     "backend_devices",
     "backend_rename_device",
     "backend_delete_devices",
+    "backend_room_thread",
+    "backend_reauthenticate",
     "backend_kick",
     "backend_ban",
     "backend_unban",
@@ -191,8 +194,15 @@ struct EnableRecoveryArgs {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BootstrapArgs {
-    #[serde(default)]
+    auth: Option<crate::devices::DeviceAuth>,
+}
+
+#[derive(Deserialize)]
+struct ReauthenticateArgs {
+    homeserver: String,
+    user: String,
     password: Option<String>,
+    token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -338,6 +348,17 @@ struct RoomHistoryArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RoomThreadArgs {
+    room_id: String,
+    root_id: String,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct JoinArgs {
     room: String,
 }
@@ -407,8 +428,14 @@ fn parse_args<T: DeserializeOwned>(cmd: &str, args: Value, redact: bool) -> Resu
     })
 }
 
-fn to_value<T: Serialize>(value: T) -> Result<Value, String> {
-    serde_json::to_value(value).map_err(|e| format!("backend: encode answer: {e}"))
+fn private_args<T: DeserializeOwned>(cmd: &str, args: Value) -> Result<T, CommandError> {
+    parse_args(cmd, args, true).map_err(|_| {
+        ApiFailure::new("unknown", "Invalid backend arguments", false).into()
+    })
+}
+
+fn to_value<T: Serialize>(value: T) -> Result<Value, CommandError> {
+    serde_json::to_value(value).map_err(|e| format!("backend: encode answer: {e}").into())
 }
 
 impl Backend {
@@ -434,7 +461,7 @@ impl Backend {
     /// argument (the generation from `SessionInfo`) binds the command to that
     /// session: it fails with `stale session` once another one replaced it.
     /// Login and restore start a new session and ignore it.
-    pub async fn invoke(&self, cmd: &str, args: Value) -> Result<Value, String> {
+    pub async fn invoke(&self, cmd: &str, args: Value) -> Result<Value, CommandError> {
         let expected = match args.get("session") {
             None | Some(Value::Null) => None,
             Some(value) => Some(
@@ -445,7 +472,7 @@ impl Backend {
         };
         let expected = if matches!(
             cmd,
-            "backend_login" | "backend_login_token" | "backend_login_flows" | "backend_restore" | "backend_info"
+            "backend_login" | "backend_login_token" | "backend_login_flows" | "backend_restore" | "backend_info" | "backend_reauthenticate"
         ) {
             None
         } else {
@@ -454,11 +481,11 @@ impl Backend {
         backend::with_expected_session(expected, self.dispatch(cmd, args)).await
     }
 
-    async fn dispatch(&self, cmd: &str, args: Value) -> Result<Value, String> {
+    async fn dispatch(&self, cmd: &str, args: Value) -> Result<Value, CommandError> {
         let state = &self.state;
         match cmd {
             "backend_login" => {
-                let a: LoginArgs = parse_args(cmd, args, true)?;
+                let a: LoginArgs = private_args(cmd, args)?;
                 to_value(
                     backend::backend_login(
                         state,
@@ -510,7 +537,7 @@ impl Backend {
             }
             "backend_login_token" => {
                 // The token logs the account in: never quoted in an error.
-                let a: LoginTokenArgs = parse_args(cmd, args, true)?;
+                let a: LoginTokenArgs = private_args(cmd, args)?;
                 to_value(
                     backend::backend_login_token(state, &self.data_dir, &a.homeserver, &a.token, &a.device_name).await?,
                 )
@@ -548,7 +575,7 @@ impl Backend {
             }
             "backend_media_upload_finish" => {
                 let a: UploadFinishArgs = parse_args(cmd, args, false)?;
-                backend::backend_media_upload_finish(state, a.handle, a.encrypt).await
+                backend::backend_media_upload_finish(state, a.handle, a.encrypt).await.map_err(Into::into)
             }
             "backend_room_state" => {
                 let a: RoomStateArgs = parse_args(cmd, args, false)?;
@@ -565,9 +592,9 @@ impl Backend {
             "backend_send_to_device" => {
                 // The contents carry media keys: never quoted in an error.
                 let a: ToDeviceArgs = parse_args(cmd, args, true)?;
-                crate::rtc::backend_send_to_device(state, &a.event_type, a.encrypted, a.messages).await
+                crate::rtc::backend_send_to_device(state, &a.event_type, a.encrypted, a.messages).await.map_err(Into::into)
             }
-            "backend_openid_token" => crate::rtc::backend_openid_token(state).await,
+            "backend_openid_token" => crate::rtc::backend_openid_token(state).await.map_err(Into::into),
             "backend_send_event" => {
                 let a: SendEventArgs = parse_args(cmd, args, true)?;
                 to_value(
@@ -576,19 +603,19 @@ impl Backend {
             }
             "backend_encryption_state" => to_value(backend::backend_encryption_state(state).await?),
             "backend_recover" => {
-                let a: RecoverArgs = parse_args(cmd, args, true)?;
+                let a: RecoverArgs = private_args(cmd, args)?;
                 to_value(backend::backend_recover(state, &a.key).await?)
             }
             "backend_enable_recovery" => {
-                let a: EnableRecoveryArgs = parse_args(cmd, args, true)?;
+                let a: EnableRecoveryArgs = private_args(cmd, args)?;
                 let key = backend::backend_enable_recovery(state, a.passphrase.as_deref()).await?;
                 Ok(json!({ "recoveryKey": key }))
             }
             "backend_bootstrap_cross_signing" => {
-                let a: BootstrapArgs = parse_args(cmd, args, true)?;
-                to_value(backend::backend_bootstrap_cross_signing(state, a.password.as_deref()).await?)
+                let a: BootstrapArgs = private_args(cmd, args)?;
+                backend::backend_bootstrap_cross_signing(state, a.auth).await
             }
-            "backend_wait_sync" => backend::backend_wait_sync(state).await,
+            "backend_wait_sync" => backend::backend_wait_sync(state).await.map_err(Into::into),
             "backend_get_account_data" => {
                 let a: GetAccountDataArgs = parse_args(cmd, args, false)?;
                 to_value(crate::account::get_account_data(state, &a.event_type, a.room_id).await?)
@@ -597,7 +624,7 @@ impl Backend {
                 let a: SetAccountDataArgs = parse_args(cmd, args, true)?;
                 to_value(crate::account::set_account_data(state, &a.target.event_type, a.content, a.target.room_id).await?)
             }
-            "backend_push_rules" => crate::account::push_rules(state).await,
+            "backend_push_rules" => crate::account::push_rules(state).await.map_err(Into::into),
             "backend_set_room_notification_mode" => {
                 let a: RoomNotificationArgs = parse_args(cmd, args, false)?;
                 to_value(crate::account::set_room_notification_mode(state, a.room_id, a.mode).await?)
@@ -629,8 +656,18 @@ impl Backend {
             }
             "backend_delete_devices" => {
                 // The password is in `auth`: no serde detail that could quote it.
-                let a: DeleteDevicesArgs = parse_args(cmd, args, true)?;
+                let a: DeleteDevicesArgs = private_args(cmd, args)?;
                 crate::devices::backend_delete_devices(state, &a.device_ids, a.auth).await
+            }
+            "backend_room_thread" => {
+                let a: RoomThreadArgs = parse_args(cmd, args, false)?;
+                to_value(crate::threads::backend_room_thread(state, &a.room_id, &a.root_id, a.from.as_deref(), a.limit).await?)
+            }
+            "backend_reauthenticate" => {
+                let a: ReauthenticateArgs = private_args(cmd, args)?;
+                to_value(backend::backend_reauthenticate(
+                    state, &self.data_dir, &a.homeserver, &a.user, a.password.as_deref(), a.token.as_deref(),
+                ).await?)
             }
             "backend_kick" => {
                 let a: MemberActionArgs = parse_args(cmd, args, false)?;
@@ -644,7 +681,7 @@ impl Backend {
                 let a: MemberActionArgs = parse_args(cmd, args, false)?;
                 to_value(crate::moderation::backend_unban(state, a.room_id, a.user_id, a.reason).await?)
             }
-            _ => Err(format!("unknown command: {cmd}")),
+            _ => Err(format!("unknown command: {cmd}").into()),
         }
     }
 
@@ -690,7 +727,7 @@ fn parse_request(line: &[u8]) -> Incoming {
 /// The response line (without the newline) for one answer.
 /// Always emits `"id"` first so clients can extract the request id from the leading bytes of an
 /// oversized reply (including error responses) before dropping the rest of the line.
-fn response_line(id: Value, result: Result<Value, String>) -> String {
+fn response_line(id: Value, result: Result<Value, CommandError>) -> String {
     let id_json = serde_json::to_string(&id).unwrap_or_else(|_| "null".to_string());
     match result {
         Ok(value) => {
@@ -801,7 +838,7 @@ where
             Ok(Line::Eof) => break Ok(()),
             Ok(Line::TooLong) => {
                 let error = format!("request line longer than {} bytes", limits.max_line_bytes);
-                let _ = tx.send(response_line(Value::Null, Err(error))).await;
+                let _ = tx.send(response_line(Value::Null, Err(error.into()))).await;
                 continue;
             }
             Ok(Line::Complete(bytes)) => bytes,
@@ -811,14 +848,14 @@ where
         }
         let (id, cmd, args) = match parse_request(&bytes) {
             Incoming::Invalid { id, error } => {
-                let _ = tx.send(response_line(id, Err(error))).await;
+                let _ = tx.send(response_line(id, Err(error.into()))).await;
                 continue;
             }
             Incoming::Request { id, cmd, args } => (id, cmd, args),
         };
         let Ok(permit) = permits.clone().try_acquire_owned() else {
             let error = format!("too many requests in flight (limit {max_in_flight})");
-            let _ = tx.send(response_line(id, Err(error))).await;
+            let _ = tx.send(response_line(id, Err(error.into()))).await;
             continue;
         };
         let backend = backend.clone();
@@ -830,8 +867,8 @@ where
             let worker = tokio::spawn(async move { backend.invoke(&cmd, args).await });
             let result = match worker.await {
                 Ok(result) => result,
-                Err(error) if error.is_panic() => Err("backend command panicked".to_string()),
-                Err(_) => Err("backend command cancelled".to_string()),
+                Err(error) if error.is_panic() => Err("backend command panicked".to_string().into()),
+                Err(_) => Err("backend command cancelled".to_string().into()),
             };
             let _ = tx.send(response_line(id, result)).await;
         });
@@ -974,11 +1011,11 @@ mod tests {
     fn response_lines_always_start_with_the_id() {
         let ok = response_line(json!(7), Ok(json!({ "zeta": 1, "alpha": 2 })));
         assert!(ok.starts_with("{\"id\":7,\"ok\":true,"), "{ok}");
-        let err = response_line(json!("a-1"), Err("boom \"quoted\"".into()));
+        let err = response_line(json!("a-1"), Err("boom \"quoted\"".to_string().into()));
         assert!(err.starts_with("{\"id\":\"a-1\",\"ok\":false,"), "{err}");
         let parsed: Value = serde_json::from_str(&err).unwrap();
         assert_eq!(parsed["error"], "boom \"quoted\"");
-        let null_id = response_line(Value::Null, Err("x".into()));
+        let null_id = response_line(Value::Null, Err("x".to_string().into()));
         assert!(null_id.starts_with("{\"id\":null,"), "{null_id}");
     }
 
@@ -1128,18 +1165,15 @@ mod tests {
                 json!({"homeserver": "http://127.0.0.1:1", "user": "a", "password": "p", "device_name": "d"}),
             )
             .await
-            .unwrap_err();
-        assert_eq!(
-            error,
-            "invalid args for command backend_login: missing field `deviceName`"
-        );
+            .unwrap_err().to_string();
+        assert!(error.contains("Invalid backend arguments"), "{error}");
         let error = backend
             .invoke("backend_room_messages", json!({"room_id": "!a:b"}))
             .await
-            .unwrap_err();
+            .unwrap_err().to_string();
         assert!(error.contains("missing field `roomId`"), "{error}");
         // No arguments at all (`null`) is the same as `{}`.
-        let error = backend.invoke("backend_join", Value::Null).await.unwrap_err();
+        let error = backend.invoke("backend_join", Value::Null).await.unwrap_err().to_string();
         assert!(error.contains("missing field `room`"), "{error}");
         // The restore checks run before anything else: a bare localpart is refused.
         let error = backend
@@ -1148,13 +1182,13 @@ mod tests {
                 json!({"homeserver": "https://hs.example", "user": "alice"}),
             )
             .await
-            .unwrap_err();
+            .unwrap_err().to_string();
         assert!(error.contains("full user id"), "{error}");
         // `limit` is optional.
         let error = backend
             .invoke("backend_room_messages", json!({"roomId": "!a:b"}))
             .await
-            .unwrap_err();
+            .unwrap_err().to_string();
         assert_eq!(error, "backend not started");
     }
 
@@ -1167,8 +1201,8 @@ mod tests {
                 json!({"homeserver": "h", "user": "u", "password": 987654321, "deviceName": "d"}),
             )
             .await
-            .unwrap_err();
-        assert_eq!(error, "invalid args for command backend_login");
+            .unwrap_err().to_string();
+        assert!(error.contains("Invalid backend arguments"), "{error}");
         assert!(!error.contains("987654321"));
     }
 
@@ -1183,7 +1217,7 @@ mod tests {
                 json!({"homeserver": "http://127.0.0.1:1", "user": "@a:b", "password": "secret-pw", "deviceName": "d"}),
             )
             .await
-            .unwrap_err();
+            .unwrap_err().to_string();
         assert!(!error.contains("secret-pw"), "{error}");
         assert!(!dir.join("backend").exists());
     }
@@ -1211,13 +1245,13 @@ mod tests {
         feed.push(json!({"rooms": []}));
         // Late calls made for session 0 never reach session 1.
         for cmd in ["backend_wait_sync", "backend_whoami", "backend_rooms", "backend_logout"] {
-            let error = backend.invoke(cmd, json!({"session": 0, "roomId": "!r:x"})).await.unwrap_err();
+            let error = backend.invoke(cmd, json!({"session": 0, "roomId": "!r:x"})).await.unwrap_err().to_string();
             assert!(error.starts_with("stale session"), "{cmd}: {error}");
         }
         // The current session still gets its delta, which the stale wait did not take.
         let delta = backend.invoke("backend_wait_sync", json!({"session": 1})).await.unwrap();
         assert_eq!(delta, json!({"rooms": []}));
-        let error = backend.invoke("backend_rooms", json!({"session": "1"})).await.unwrap_err();
+        let error = backend.invoke("backend_rooms", json!({"session": "1"})).await.unwrap_err().to_string();
         assert!(error.contains("session must be a session number"), "{error}");
     }
 
@@ -1232,13 +1266,13 @@ mod tests {
             if cmd == "backend_wait_sync" || cmd == "backend_logout" || cmd == "backend_info" {
                 continue;
             }
-            let error = runtime.block_on(backend.invoke(cmd, json!({}))).unwrap_err();
+            let error = runtime.block_on(backend.invoke(cmd, json!({}))).unwrap_err().to_string();
             assert!(!error.starts_with("unknown command"), "{cmd} is not dispatched");
         }
         assert_eq!(
             runtime
                 .block_on(backend.invoke("backend_wait_sync", json!({})))
-                .unwrap_err(),
+                .unwrap_err().to_string(),
             "backend not started"
         );
         // Logout without a session is a no-op, like on Tauri.

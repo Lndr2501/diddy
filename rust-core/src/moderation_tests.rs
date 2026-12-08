@@ -53,7 +53,7 @@ async fn kick_ban_and_unban_reach_the_server_and_forbidden_stays_typed() {
             .await
             .unwrap();
         backend.invoke(command, args("@bob:hs", json!("  "))).await.unwrap();
-        let error = backend.invoke(command, args("@admin:hs", Value::Null)).await.unwrap_err();
+        let error = backend.invoke(command, args("@admin:hs", Value::Null)).await.unwrap_err().to_string();
         assert!(error.contains("[403 / M_FORBIDDEN]"), "{command}: {error}");
         assert!(error.starts_with(&format!("{}: ", command.trim_start_matches("backend_"))), "{error}");
         // A malformed id never reaches the network.

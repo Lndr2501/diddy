@@ -27,7 +27,7 @@ const load = (name) => {
   );
   return exports;
 };
-const { NativeSession, STAGE1_COMMANDS } = load('nativeSession');
+const { NativeSession, STAGE1_COMMANDS, NATIVE_RENDERER_COMMANDS } = load('nativeSession');
 
 // Objects from the vm realm have other prototypes; compare their JSON shape.
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -86,7 +86,7 @@ test('capabilities come from the commands the backend announces', async () => {
     backend_info: () => ({
       kind: 'rust',
       protocol: 2,
-      commands: [...STAGE1_COMMANDS, 'backend_info', 'backend_media_download'],
+      commands: [...new Set([...STAGE1_COMMANDS, ...NATIVE_RENDERER_COMMANDS, 'backend_info', 'backend_media_download'])],
       session: 0,
       active: false,
     }),
@@ -101,7 +101,7 @@ test('capabilities come from the commands the backend announces', async () => {
   assert.equal(support.capabilities.calls, false);
 });
 
-test('a backend without backend_info is a stage-1 backend (Tauri)', async () => {
+test('the stage-1 Tauri bridge does not qualify for the renderer opt-in', async () => {
   const sidecar = fakeSidecar({
     backend_info: () => {
       throw new Error('Command backend_info not found');
@@ -111,9 +111,19 @@ test('a backend without backend_info is a stage-1 backend (Tauri)', async () => 
     },
   });
   const support = await sessionWith(sidecar).probe();
-  assert.equal(support.available, true);
+  assert.equal(support.available, false);
   assert.equal(support.protocol, 1);
   assert.deepEqual([...support.commands].sort(), [...STAGE1_COMMANDS].sort());
+});
+
+test('an advertised command list must include room history to offer the renderer', async () => {
+  const support = await sessionWith(fakeSidecar({
+    backend_info: () => ({
+      protocol: 2,
+      commands: NATIVE_RENDERER_COMMANDS.filter((cmd) => cmd !== 'backend_room_history'),
+    }),
+  })).probe();
+  assert.equal(support.available, false);
 });
 
 test('no bridge, or a bridge without the helper, is unavailable with the reason', async () => {
@@ -217,7 +227,15 @@ test('sync deltas become events, idle answers are skipped, stopped ends the sess
   await tick();
   sidecar.waits
     .shift()
-    .resolve({ nextBatch: 's2', rooms: [{ roomId: '!r:hs', newEvents: 2, limited: false }] });
+    .resolve({
+      nextBatch: 's2',
+      rooms: [
+        { roomId: '!r:hs', newEvents: 2, limited: false },
+        { roomId: '!typing:hs', newEvents: 0, limited: false },
+      ],
+      accountData: ['m.direct'],
+      ephemeral: [{ roomId: '!typing:hs', typingUserIds: ['@a:hs'] }],
+    });
   await tick();
   sidecar.waits.shift().resolve({ error: 'http 502' });
   await tick();
@@ -228,7 +246,10 @@ test('sync deltas become events, idle answers are skipped, stopped ends the sess
   assert.deepEqual(plain(events.find((e) => e.type === 'sync')), {
     type: 'sync',
     nextBatch: 's2',
-    roomIds: ['!r:hs'],
+    roomIds: ['!r:hs', '!typing:hs'],
+    activityRoomIds: ['!r:hs'],
+    accountData: ['m.direct'],
+    ephemeral: [{ roomId: '!typing:hs', typingUserIds: ['@a:hs'] }],
   });
   assert.equal(events.find((e) => e.type === 'error').error.retryable, true);
   assert.equal(kinds[kinds.length - 1], 'stopped');
@@ -337,6 +358,7 @@ test('#296: token login, local logout, recovery calls and soft logout', async ()
         'backend_recover',
         'backend_enable_recovery',
         'backend_bootstrap_cross_signing',
+        'backend_reauthenticate',
       ],
       session: 0,
       active: false,
@@ -348,6 +370,9 @@ test('#296: token login, local logout, recovery calls and soft logout', async ()
       session: 3,
     }),
     backend_enable_recovery: () => ({ recoveryKey: 'EsT0 key' }),
+    backend_reauthenticate: ({ homeserver, user }) => ({
+      userId: user, deviceId: 'SSO', homeserver, session: 4,
+    }),
   });
   const session = sessionWith(sidecar);
   const support = await session.probe();
@@ -358,21 +383,147 @@ test('#296: token login, local logout, recovery calls and soft logout', async ()
   const identity = await session.loginWithToken('https://hs', 'tok', 'Diddy');
   assert.equal(identity.deviceId, 'SSO');
   await session.recover('EsT0 key');
+  assert.ok(events.some((event) => event.type === 'recovery_unlocked'));
   assert.deepEqual(plain(sidecar.calls.find((c) => c.cmd === 'backend_recover').args), {
     key: 'EsT0 key',
     session: 3,
   });
   assert.equal(await session.enableRecovery(), 'EsT0 key');
-  // The server soft-logged the session out: signed out, reason says so.
+  // A soft logout leaves the saved device available for re-authentication.
   sidecar.waits
     .shift()
     .resolve({ stopped: true, error: 'M_UNKNOWN_TOKEN: soft', softLogout: true });
   await tick();
   await tick();
-  assert.equal(session.getState(), 'signed_out');
+  assert.equal(session.getState(), 'reauth_required');
+  assert.deepEqual(plain(session.identity()), plain(identity));
   assert.equal(events[events.length - 1].reason, 'soft_logout');
+  const reauthenticated = await session.reauthenticate(identity.homeserver, identity.userId, {
+    password: 'fixture-password',
+  });
+  assert.deepEqual(plain(reauthenticated), plain(identity));
+  assert.equal(session.getState(), 'syncing');
+  assert.deepEqual(plain(sidecar.calls.find((c) => c.cmd === 'backend_reauthenticate').args), {
+    homeserver: 'https://hs',
+    user: '@a:hs',
+    password: 'fixture-password',
+  });
   await session.logout(true);
   assert.deepEqual(plain(sidecar.calls.filter((c) => c.cmd === 'backend_logout').pop().args), {
     localOnly: true,
+    session: 4,
   });
+});
+
+test('an unconfirmed logout keeps the same session and lets sync continue until local removal', async () => {
+  const failure = {
+    code: 'logout_unconfirmed',
+    message: 'The homeserver could not confirm logout',
+    retryable: true,
+    status: 503,
+  };
+  const logoutAnswer = deferred();
+  const sidecar = fakeSidecar({
+    backend_logout: ({ localOnly }) => (localOnly ? null : logoutAnswer.promise),
+  });
+  const session = sessionWith(sidecar);
+  const events = [];
+  session.subscribe((event) => events.push(event));
+  const identity = await session.login('https://hs', 'a', 'fixture-password', 'Diddy');
+
+  const pending = session.logout();
+  assert.equal(session.getState(), 'syncing');
+  sidecar.waits.shift().resolve({ nextBatch: 'during-logout' });
+  await tick();
+  const rejected = assert.rejects(pending, (error) =>
+    error.code === failure.code && error.retryable && error.status === failure.status
+  );
+  logoutAnswer.reject(failure);
+  await rejected;
+  assert.ok(events.some((event) => event.type === 'sync' && event.nextBatch === 'during-logout'));
+  assert.equal(session.getState(), 'syncing');
+  assert.deepEqual(plain(session.identity()), plain(identity));
+
+  await session.logout(true);
+  assert.equal(session.getState(), 'signed_out');
+  assert.equal(session.identity(), undefined);
+});
+
+test('sync signals a gap and stops on a structured 401 without errcode', async () => {
+  const sidecar = fakeSidecar();
+  const session = sessionWith(sidecar);
+  const events = [];
+  session.subscribe((event) => events.push(event));
+  await session.restore('https://hs', '@a:hs');
+  sidecar.waits.shift().resolve({ gap: true });
+  await tick();
+  assert.ok(events.some(({ type }) => type === 'sync_gap'));
+  assert.equal(sidecar.waits.length, 1, 'keeps waiting after signaling the gap');
+  const failure = {
+    code: 'auth_failed', message: 'The homeserver ended this session', retryable: false, status: 401,
+  };
+  sidecar.waits.shift().resolve({ stopped: true, failure });
+  await tick();
+  assert.equal(session.getState(), 'signed_out');
+  assert.deepEqual(plain(events.find(({ type }) => type === 'error').error), failure);
+  assert.equal(sidecar.waits.length, 0);
+});
+
+test('cross-signing passes the UIA password and session while IPC is bound to the session generation', async () => {
+  const sidecar = fakeSidecar({
+    backend_info: () => ({
+      kind: 'rust',
+      protocol: 3,
+      commands: [...STAGE1_COMMANDS, 'backend_bootstrap_cross_signing'],
+    }),
+    backend_bootstrap_cross_signing: ({ auth }) => auth
+      ? { bootstrapped: true }
+      : { uia: { session: 'uia-session', flows: [{ stages: ['m.login.password'] }] } },
+  });
+  const session = sessionWith(sidecar);
+  await session.restore('https://hs', '@a:hs');
+  const first = await session.bootstrapCrossSigning();
+  const result = await session.bootstrapCrossSigning({ password: 'fixture-password', session: first.uia.session });
+  assert.deepEqual(plain(result), { bootstrapped: true });
+  const calls = sidecar.calls.filter(({ cmd }) => cmd === 'backend_bootstrap_cross_signing');
+  assert.deepEqual(plain(calls.map(({ args }) => args)), [{
+    session: 1,
+  }, {
+    session: 1,
+    auth: { password: 'fixture-password', session: 'uia-session' },
+  }]);
+});
+
+test('private inputs never reach rejected login or recovery messages or session events', async () => {
+  const password = 'fixture-password';
+  const token = 'fixture-login-token';
+  const key = '  fixture-recovery-passphrase  ';
+  const sidecar = fakeSidecar({
+    backend_info: () => ({
+      protocol: 2,
+      commands: [...STAGE1_COMMANDS, 'backend_login_token', 'backend_recover'],
+      session: 0,
+      active: false,
+    }),
+    backend_login: () => { throw new Error(`login: M_FORBIDDEN: ${password}`); },
+    backend_login_token: () => { throw new Error(`login: M_FORBIDDEN: ${token}`); },
+    backend_recover: ({ key: value }) => { throw new Error(`bad recovery key ${value.trim()}`); },
+  });
+  const session = sessionWith(sidecar);
+  const events = [];
+  session.subscribe((event) => events.push(event));
+  await assert.rejects(session.login('https://hs', 'a', password, 'D'), {
+    code: 'auth_failed',
+    message: 'Could not log in',
+  });
+  await assert.rejects(session.loginWithToken('https://hs', token, 'D'), {
+    code: 'auth_failed',
+    message: 'Could not log in',
+  });
+  await session.restore('https://hs', '@a:hs');
+  await assert.rejects(session.recover(key), { message: 'Could not unlock secret storage' });
+  assert.equal(sidecar.calls.find((call) => call.cmd === 'backend_recover').args.key, key);
+  assert.ok(events.every((event) => !JSON.stringify(event).includes('fixture-')));
+  assert.ok(!events.some((event) => event.type === 'recovery_unlocked'));
+  await session.stop();
 });

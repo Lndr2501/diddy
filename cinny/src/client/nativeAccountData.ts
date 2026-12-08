@@ -7,7 +7,7 @@ import type { IPushRules } from 'matrix-js-sdk';
 import type { MatrixBackendEvent } from './matrixBackendContract';
 import type { SessionIdentity } from './matrixSession';
 import { asNativeError } from './nativeBackendError';
-import type { BackendEncryptionState, BackendRoomNotificationMode } from './rustBackend';
+import type { BackendBootstrapResult, BackendEncryptionState, BackendPasswordAuth, BackendRoomNotificationMode } from './rustBackend';
 import {
   SAVED_MESSAGES_TYPE,
   SaveResult,
@@ -42,7 +42,7 @@ export type NativeAccountSession = {
   encryptionState(): Promise<BackendEncryptionState>;
   recover(key: string): Promise<void>;
   enableRecovery(passphrase?: string): Promise<string>;
-  bootstrapCrossSigning(password?: string): Promise<void>;
+  bootstrapCrossSigning(auth?: BackendPasswordAuth): Promise<BackendBootstrapResult>;
   logout(localOnly?: boolean): Promise<void>;
 };
 

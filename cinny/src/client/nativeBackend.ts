@@ -4,9 +4,10 @@
  * The pure rules are in nativeBoot.ts; this file only reads the real
  * `localStorage` and the shell bridge.
  */
-import { canInvoke, invoke } from '../app/plugins/tauri';
+import { canInvoke, invoke, isElectronShell } from '../app/plugins/tauri';
 import { hasBackend } from './rustBackend';
 import { NativeSession } from './nativeSession';
+import { asNativeError } from './nativeBackendError';
 import {
   BackendChoice,
   chooseBackend,
@@ -44,12 +45,22 @@ export const getNativeOptIn = (): boolean => readNativeOptIn(storage());
 export const setNativeOptIn = (on: boolean): void => writeNativeOptIn(storage(), on);
 
 /** Reloads the window: the router is built again and boots the stored choice. */
-export const restartApp = (): void => window.location.reload();
+export const restartApp = async (): Promise<void> => {
+  if (isNativeBackend() && !getNativeOptIn()) {
+    await getNativeSession().stop();
+    if (isElectronShell()) {
+      await invoke('native_session_deactivate').catch((err) => {
+        if (asNativeError(err).code !== 'main_window_only') throw err;
+      });
+    }
+  }
+  window.location.reload();
+};
 
 /** One click back: setting off, then restart. The stored native session stays for a later try. */
-export const leaveNativeBackend = (): void => {
+export const leaveNativeBackend = (): Promise<void> => {
   setNativeOptIn(false);
-  restartApp();
+  return restartApp();
 };
 
 let nativeSession: NativeSession | undefined;

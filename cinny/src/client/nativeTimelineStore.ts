@@ -114,6 +114,30 @@ const byTimeThenArrival = (left: Timestamped, right: Timestamped): number => {
 };
 
 /**
+ * History can still hold an older copy of an event after its redaction was
+ * delivered. Strip its content as soon as the target and redaction meet.
+ */
+export const applyTimelineRedactions = (messages: readonly BackendMessage[]): BackendMessage[] => {
+  const targets = new Set(
+    messages.flatMap((message) =>
+      message.eventType === 'm.room.redaction' && message.redacts ? [message.redacts] : []
+    )
+  );
+  return messages.map((message) => {
+    if (!message.redacted && !targets.has(message.eventId)) return message;
+    return {
+      ...message,
+      redacted: true,
+      utd: false,
+      body: null,
+      formattedBody: undefined,
+      newContent: undefined,
+      media: undefined,
+    };
+  });
+};
+
+/**
  * Merges both lists into one chronological list, oldest first, deduplicated
  * by `eventId`:
  * - A decrypted copy (`utd: false`) is never downgraded back to undecryptable
@@ -144,10 +168,13 @@ export const mergeChronologicalMessages = (
       byEventId.set(message.eventId, { message, source: 1, index });
       return;
     }
-    if (!prior.message.utd && message.utd) return;
+    if (prior.message.redacted && !message.redacted) return;
+    if (!prior.message.utd && message.utd && !message.redacted) return;
     byEventId.set(message.eventId, { ...prior, message });
   });
-  return [...byEventId.values()].sort(byTimeThenArrival).map((entry) => entry.message);
+  return applyTimelineRedactions(
+    [...byEventId.values()].sort(byTimeThenArrival).map((entry) => entry.message)
+  );
 };
 
 /**

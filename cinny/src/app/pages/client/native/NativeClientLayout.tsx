@@ -4,6 +4,7 @@ import { useLocation, useMatch } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { TitleBar, useHasCustomTitleBar } from '../../../components/titlebar';
 import * as titleBarCss from '../../../components/titlebar/TitleBar.css';
+import { ImageViewerHost } from '../../../components/image-viewer/ImageViewerHost';
 import { PageRoot } from '../../../components/page';
 import { useNativeSession } from '../../../hooks/useMatrixSession';
 import {
@@ -12,6 +13,7 @@ import {
   useNativeRoomListState,
 } from '../../../hooks/useNativeRoomList';
 import { CapabilitiesProvider } from '../../../hooks/useCapabilities';
+import { NativeCallProvider } from '../../../hooks/useNativeCall';
 import { SpaceProvider } from '../../../hooks/useSpace';
 import { resolveRoomIdFromAlias } from '../../../../client/nativeRoomListStore';
 import { leaveNativeBackend } from '../../../../client/nativeBackend';
@@ -32,6 +34,7 @@ import { Home } from '../home';
 import { Inbox } from '../inbox';
 import { Space } from '../space';
 import { isRoomAlias } from '../../../utils/matrix';
+import { NativeLoginSecurity } from './NativeLoginSecurity';
 
 const EMPTY_CAPABILITIES = {};
 
@@ -175,7 +178,13 @@ function NativeNavigationBody({ children }: { children: ReactNode }) {
 }
 
 /** The shell around the native routes: a bar with Settings/Members/Room Settings, and the routed area below. */
-export function NativeClientLayout({ children }: { children: ReactNode }) {
+export function NativeClientLayout({
+  children,
+  freshLogin,
+}: {
+  children: ReactNode;
+  freshLogin: boolean;
+}) {
   const hasTitleBar = useHasCustomTitleBar();
   const session = useNativeSession();
   const location = useLocation();
@@ -193,6 +202,9 @@ export function NativeClientLayout({ children }: { children: ReactNode }) {
           onToggleMembers={() => setMembersOpen(!membersOpen)}
           onOpenSettings={() => setSettingsOpen(true)}
         />
+        {session?.capabilities.recovery && (
+          <NativeLoginSecurity session={session} freshLogin={freshLogin} />
+        )}
         <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
           <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
             {session ? <NativeNavigationBody>{children}</NativeNavigationBody> : children}
@@ -213,6 +225,7 @@ export function NativeClientLayout({ children }: { children: ReactNode }) {
       )}
       <RoomSettingsRenderer />
       <UserRoomProfileRenderer />
+      <ImageViewerHost />
     </ClientRoomsNotificationPreferences>
   );
   // The room list store and the providers the shared lists expect wrap everything, so settings,
@@ -220,7 +233,9 @@ export function NativeClientLayout({ children }: { children: ReactNode }) {
   const body = session ? (
     <NativeRoomListProvider session={session}>
       <ClientInitStorageAtom>
-        <CapabilitiesProvider value={EMPTY_CAPABILITIES}>{content}</CapabilitiesProvider>
+        <CapabilitiesProvider value={EMPTY_CAPABILITIES}>
+          <NativeCallProvider session={session}>{content}</NativeCallProvider>
+        </CapabilitiesProvider>
       </ClientInitStorageAtom>
     </NativeRoomListProvider>
   ) : (

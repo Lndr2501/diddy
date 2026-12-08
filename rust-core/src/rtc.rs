@@ -178,6 +178,9 @@ pub async fn backend_redact(
     Ok(response.event_id.to_string())
 }
 
+/// Element Call's per-participant media key event.
+pub const MEDIA_KEYS_EVENT_TYPE: &str = "io.element.call.encryption_keys";
+
 /// `messages`: user id → device id (or `*`) → content.
 pub type ToDeviceMessages = BTreeMap<String, BTreeMap<String, Value>>;
 
@@ -191,6 +194,10 @@ pub async fn backend_send_to_device(
     encrypted: bool,
     messages: ToDeviceMessages,
 ) -> Result<Value, String> {
+    // MatrixRTC media keys only ever travel Olm-encrypted, whatever the page asks for.
+    if !encrypted && event_type == MEDIA_KEYS_EVENT_TYPE {
+        return Err("send to-device: media keys must be sent encrypted".into());
+    }
     let client = client_of(state)?;
     if !encrypted {
         use matrix_sdk::ruma::api::client::to_device::send_event_to_device::v3::Request;
@@ -333,6 +340,15 @@ mod tests {
                 "{private}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn media_keys_are_refused_unencrypted_before_anything_else() {
+        let state = BackendState::default();
+        let err = backend_send_to_device(&state, MEDIA_KEYS_EVENT_TYPE, false, ToDeviceMessages::new())
+            .await
+            .unwrap_err();
+        assert!(err.contains("must be sent encrypted"), "{err}");
     }
 
     #[tokio::test]

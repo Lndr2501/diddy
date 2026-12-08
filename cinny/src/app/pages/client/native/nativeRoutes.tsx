@@ -18,7 +18,6 @@ import {
   SPACE_SEARCH_PATH,
 } from '../../paths';
 import { NativeClientRoot } from './NativeClientRoot';
-import { NativeClientLayout } from './NativeClientLayout';
 import { NativeUnavailable } from './NativeUnavailable';
 import { nativeRoomRoutes } from '../../../features/room/native/nativeRoomRoutes';
 import { WelcomePage } from '../WelcomePage';
@@ -113,9 +112,7 @@ export const nativeRoutes = () =>
     <Route
       element={
         <NativeClientRoot>
-          <NativeClientLayout>
-            <Outlet />
-          </NativeClientLayout>
+          <Outlet />
         </NativeClientRoot>
       }
     >
