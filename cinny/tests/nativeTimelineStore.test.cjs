@@ -18,8 +18,12 @@ const compiled = ts.transpileModule(source, {
 const mod = {};
 vm.runInNewContext(compiled, { exports: mod }, { filename });
 const {
+  DEFAULT_ROOM_MESSAGES_LIMIT,
+  MAX_ROOM_MESSAGES_LIMIT,
+  MIN_ROOM_MESSAGES_LIMIT,
   applyRoomList,
   applyRoomMessages,
+  clampRoomMessagesLimit,
   createNativeTimelineState,
   mergeChronologicalMessages,
   reconcileLocalEcho,
@@ -62,21 +66,53 @@ test('merge: chronological oldest first, one copy per event id, inputs untouched
   assert.deepEqual(eventIds(incoming), ['$c', '$b'], 'the incoming list keeps its order');
 });
 
-test('merge: an event that arrives decrypted replaces its undecryptable copy', () => {
+test('merge: decrypted messages never downgrade to UTD regardless of arrival order or duplicates', () => {
   const locked = message('$1', 100, { utd: true, body: null, msgtype: null });
   const decrypted = message('$1', 100, { utd: false, body: 'hello' });
-  const merged = mergeChronologicalMessages([locked], [decrypted]);
-  assert.equal(merged.length, 1, 'the event stays a single entry');
-  assert.equal(merged[0].eventId, '$1');
-  assert.equal(merged[0].utd, false);
-  assert.equal(merged[0].body, 'hello');
+
+  // UTD first, decrypted later -> upgrades to plaintext.
+  const upgraded = mergeChronologicalMessages([locked], [decrypted]);
+  assert.equal(upgraded.length, 1);
+  assert.equal(upgraded[0].utd, false);
+  assert.equal(upgraded[0].body, 'hello');
+
+  // Plaintext already loaded, late UTD snapshot arrives -> plaintext stays.
+  const preserved = mergeChronologicalMessages([decrypted], [locked]);
+  assert.equal(preserved.length, 1);
+  assert.equal(preserved[0].utd, false);
+  assert.equal(preserved[0].body, 'hello');
+
+  // Duplicates within existing list: [UTD, plaintext] -> plaintext wins.
+  const dedupedExisting = mergeChronologicalMessages([locked, decrypted], []);
+  assert.equal(dedupedExisting.length, 1);
+  assert.equal(dedupedExisting[0].utd, false);
+  assert.equal(dedupedExisting[0].body, 'hello');
+
+  // Duplicates within incoming list: [plaintext, UTD] -> plaintext wins.
+  const dedupedIncoming = mergeChronologicalMessages([], [decrypted, locked]);
+  assert.equal(dedupedIncoming.length, 1);
+  assert.equal(dedupedIncoming[0].utd, false);
+  assert.equal(dedupedIncoming[0].body, 'hello');
 });
 
-test('merge: equal timestamps keep existing before incoming, undated events stay last', () => {
-  const existing = [message('$x1', null), message('$y', 100), message('$x2', null)];
-  const incoming = [message('$p', 100), message('$q', null)];
+test('merge: replacing an existing event keeps its equal-timestamp position stable', () => {
+  const existing = [message('$a', 100, { body: 'old a' }), message('$b', 100)];
+  const incoming = [message('$a', 100, { body: 'new a' })];
   const merged = mergeChronologicalMessages(existing, incoming);
-  assert.deepEqual(eventIds(merged), ['$y', '$p', '$x1', '$x2', '$q']);
+  assert.deepEqual(eventIds(merged), ['$a', '$b'], '$a stays before $b after reload');
+  assert.equal(merged[0].body, 'new a');
+});
+
+test('merge: equal timestamps keep existing before incoming; invalid/negative/null timestamps stay last', () => {
+  const existing = [
+    message('$x1', null),
+    message('$y', 100),
+    message('$neg', -5),
+    message('$x2', NaN),
+  ];
+  const incoming = [message('$p', 100), message('$inf', Infinity), message('$ninf', -Infinity)];
+  const merged = mergeChronologicalMessages(existing, incoming);
+  assert.deepEqual(eventIds(merged), ['$y', '$p', '$x1', '$neg', '$x2', '$inf', '$ninf']);
 });
 
 test('room list: replacing it drops the rooms that left', () => {
@@ -155,15 +191,69 @@ test('messages: paging backwards merges into what is already loaded', () => {
   assert.equal(older.hasMoreByRoom['!a'], false);
 });
 
-test('room switch guard: a response sent before the switch is stale', () => {
-  let state = switchActiveRoom(createNativeTimelineState(), '!a');
+test('messages: a short sync tail keeps hasMore intact while history pages update it', () => {
+  const open = switchActiveRoom(createNativeTimelineState(), '!a');
+  const full = applyRoomMessages(open, {
+    roomId: '!a',
+    epoch: open.requestEpoch,
+    messages: [message('$1', 100), message('$2', 200), message('$3', 300)],
+    requestedLimit: 3,
+  });
+  assert.equal(full.hasMoreByRoom['!a'], true);
+
+  // Sync tail brings 1 new message; updatesHasMore: false preserves backward pagination.
+  const afterTail = applyRoomMessages(full, {
+    roomId: '!a',
+    epoch: full.requestEpoch,
+    messages: [message('$4', 400)],
+    requestedLimit: 30,
+    updatesHasMore: false,
+  });
+  assert.deepEqual(eventIds(afterTail.messagesByRoom['!a']), ['$1', '$2', '$3', '$4']);
+  assert.equal(afterTail.hasMoreByRoom['!a'], true, 'sync tail does not clobber hasMore');
+  assert.equal(afterTail.hasMoreByRoom, full.hasMoreByRoom);
+});
+
+test('messages: requestedLimit is clamped to the Rust 1..=100 range', () => {
+  assert.equal(MIN_ROOM_MESSAGES_LIMIT, 1);
+  assert.equal(DEFAULT_ROOM_MESSAGES_LIMIT, 30);
+  assert.equal(MAX_ROOM_MESSAGES_LIMIT, 100);
+  assert.equal(clampRoomMessagesLimit(0), 1);
+  assert.equal(clampRoomMessagesLimit(-5), 1);
+  assert.equal(clampRoomMessagesLimit(200), 100);
+  assert.equal(clampRoomMessagesLimit(undefined), 30);
+  assert.equal(clampRoomMessagesLimit(NaN), 30);
+
+  const open = switchActiveRoom(createNativeTimelineState(), '!a');
+  // requestedLimit 0 clamps to 1 so an empty page is NOT hasMore: true.
+  const emptyZero = applyRoomMessages(open, {
+    roomId: '!a',
+    epoch: open.requestEpoch,
+    messages: [],
+    requestedLimit: 0,
+  });
+  assert.equal(emptyZero.hasMoreByRoom['!a'], false);
+
+  // requestedLimit 200 clamps to 100 so a 100-message backend page IS hasMore: true.
+  const hundred = Array.from({ length: 100 }, (_, i) => message(`$m${i}`, 1000 + i));
+  const fullHundred = applyRoomMessages(open, {
+    roomId: '!a',
+    epoch: open.requestEpoch,
+    messages: hundred,
+    requestedLimit: 200,
+  });
+  assert.equal(fullHundred.hasMoreByRoom['!a'], true);
+});
+
+test('room switch guard: rejects stale epochs (including A -> B -> A) and future epochs', () => {
+  let state = switchActiveRoom(createNativeTimelineState(), '!a'); // epoch 1
   state = applyRoomMessages(state, {
     roomId: '!a',
     epoch: state.requestEpoch,
     messages: [message('$1', 100)],
     requestedLimit: 3,
   });
-  state = switchActiveRoom(state, '!b');
+  state = switchActiveRoom(state, '!b'); // epoch 2
   const late = applyRoomMessages(state, {
     roomId: '!a',
     epoch: 1,
@@ -173,6 +263,65 @@ test('room switch guard: a response sent before the switch is stale', () => {
   assert.equal(late, state, 'the state is handed back unchanged');
   assert.equal(late.messagesByRoom['!a'].length, 1, 'room A keeps only what it had loaded');
   assert.equal(late.messagesByRoom['!b'], undefined, 'room B stays empty');
+
+  // Switch back to !a (epoch 3): an epoch 1 response for !a is still stale.
+  const backToA = switchActiveRoom(state, '!a');
+  assert.equal(backToA.requestEpoch, 3);
+  const lateBackToA = applyRoomMessages(backToA, {
+    roomId: '!a',
+    epoch: 1,
+    messages: [message('$stale-a', 600)],
+    requestedLimit: 3,
+  });
+  assert.equal(lateBackToA, backToA, 'A -> B -> A still drops epoch 1 responses');
+
+  // A future epoch is also rejected for active room responses (and requireActive: false on active room).
+  const future = applyRoomMessages(backToA, {
+    roomId: '!a',
+    epoch: 99,
+    messages: [message('$future', 700)],
+    requestedLimit: 3,
+  });
+  assert.equal(future, backToA, 'future epoch is rejected');
+  const futureBg = applyRoomMessages(backToA, {
+    roomId: '!a',
+    epoch: 99,
+    requireActive: false,
+    messages: [message('$future-bg', 701)],
+    requestedLimit: 3,
+  });
+  assert.equal(futureBg, backToA, 'future epoch on active room is rejected even when requireActive is false');
+});
+
+test('prototype safety: room ids like __proto__ and constructor never collide with Object.prototype', () => {
+  let state = createNativeTimelineState();
+  assert.equal(Object.getPrototypeOf(state.rooms), null);
+  assert.equal(Object.getPrototypeOf(state.messagesByRoom), null);
+  assert.equal(Object.getPrototypeOf(state.hasMoreByRoom), null);
+
+  state = applyRoomList(state, [room('__proto__'), room('constructor')]);
+  assert.equal(Object.getPrototypeOf(state.rooms), null);
+  assert.equal(state.rooms.constructor.roomId, 'constructor');
+
+  state = switchActiveRoom(state, 'constructor');
+  state = applyRoomMessages(state, {
+    roomId: 'constructor',
+    epoch: state.requestEpoch,
+    messages: [message('$1', 100)],
+    requestedLimit: 3,
+  });
+  assert.equal(Object.getPrototypeOf(state.messagesByRoom), null);
+  assert.equal(Object.getPrototypeOf(state.hasMoreByRoom), null);
+  assert.deepEqual(eventIds(state.messagesByRoom.constructor), ['$1']);
+
+  state = switchActiveRoom(state, '__proto__');
+  state = applyRoomMessages(state, {
+    roomId: '__proto__',
+    epoch: state.requestEpoch,
+    messages: [message('$2', 200)],
+    requestedLimit: 3,
+  });
+  assert.deepEqual(eventIds(state.messagesByRoom['__proto__']), ['$2']);
 });
 
 test('room switch guard: a response for another room is ignored', () => {
@@ -263,6 +412,36 @@ test('local echo: a list without the placeholder is returned as it is', () => {
   const reconciled = reconcileLocalEcho(messages, '$local', '$real');
   assert.deepEqual(eventIds(reconciled), ['$real']);
   assert.notEqual(reconciled, messages);
+});
+
+test('local echo: duplicate placeholders or confirmed copies collapse to one confirmed entry', () => {
+  const dupLocal = [
+    message('$local', 100, { body: 'first' }),
+    message('$local', 100, { body: 'second' }),
+    message('$other', 200),
+  ];
+  const fromDupLocal = reconcileLocalEcho(dupLocal, '$local', '$real');
+  assert.deepEqual(eventIds(fromDupLocal), ['$real', '$other']);
+
+  const dupBoth = [
+    message('$local', 100, { body: 'local' }),
+    message('$real', 100, { utd: true, body: null }),
+    message('$real', 100, { utd: false, body: 'decrypted real' }),
+    message('$other', 200),
+  ];
+  const fromDupBoth = reconcileLocalEcho(dupBoth, '$local', '$real');
+  assert.deepEqual(eventIds(fromDupBoth), ['$real', '$other']);
+  assert.equal(fromDupBoth[0].body, 'decrypted real');
+  assert.equal(fromDupBoth[0].utd, false);
+
+  const sameIdDups = [
+    message('$same', 100, { utd: true, body: null }),
+    message('$same', 100, { utd: false, body: 'ok' }),
+    message('$other', 200),
+  ];
+  const collapsedSame = reconcileLocalEcho(sameIdDups, '$same', '$same');
+  assert.deepEqual(eventIds(collapsedSame), ['$same', '$other']);
+  assert.equal(collapsedSame[0].body, 'ok');
 });
 
 test('the store needs no SDK: a type-only import and nothing else', () => {

@@ -19,20 +19,57 @@
  */
 import type { BackendMessage, BackendRoom, BackendSyncDelta } from './rustBackend';
 
+/** Default page size of `backend_room_messages` (matches `rust-core/src/backend.rs`). */
+export const DEFAULT_ROOM_MESSAGES_LIMIT = 30;
+
+/** Minimum page size accepted by `backend_room_messages` (matches Rust clamp). */
+export const MIN_ROOM_MESSAGES_LIMIT = 1;
+
+/** Maximum page size accepted by `backend_room_messages` (matches Rust clamp). */
+export const MAX_ROOM_MESSAGES_LIMIT = 100;
+
+/**
+ * Clamps a requested message page size to the exact `[1, 100]` range enforced by
+ * `rust-core/src/backend.rs` (`limit.unwrap_or(30).clamp(1, 100)`).
+ */
+export const clampRoomMessagesLimit = (limit?: number): number => {
+  if (typeof limit !== 'number' || !Number.isFinite(limit)) {
+    return DEFAULT_ROOM_MESSAGES_LIMIT;
+  }
+  const truncated = Math.trunc(limit);
+  if (truncated < MIN_ROOM_MESSAGES_LIMIT) return MIN_ROOM_MESSAGES_LIMIT;
+  if (truncated > MAX_ROOM_MESSAGES_LIMIT) return MAX_ROOM_MESSAGES_LIMIT;
+  return truncated;
+};
+
+const emptyRecord = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
+
+const cloneRecordWith = <T>(
+  record: Record<string, T>,
+  key: string,
+  value: T
+): Record<string, T> => {
+  const copy = Object.assign(Object.create(null), record) as Record<string, T>;
+  copy[key] = value;
+  return copy;
+};
+
+const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
+
 /** The complete chat state of the native backend integration. */
 export type NativeTimelineState = {
   /** The room whose timeline is on screen; `null` until one is opened. */
   activeRoomId: string | null;
   /**
-   * Bumped by `switchActiveRoom`. A message response is stale when it carries
-   * an epoch below this one — see `applyRoomMessages`.
+   * Bumped by `switchActiveRoom`. A message response for the active room must
+   * match this exact epoch — see `applyRoomMessages`.
    */
   requestEpoch: number;
-  /** Every room the backend reported, keyed by room id. */
+  /** Every room the backend reported, keyed by room id (null-prototype map). */
   rooms: Record<string, BackendRoom>;
-  /** Messages loaded per room, chronological (oldest first). */
+  /** Messages loaded per room, chronological (oldest first, null-prototype map). */
   messagesByRoom: Record<string, BackendMessage[]>;
-  /** Whether a room still has older messages to page in. */
+  /** Whether a room still has older messages to page in (null-prototype map). */
   hasMoreByRoom: Record<string, boolean>;
   /** `next_batch` of the newest sync delta, handed on by the sync handler. */
   nextBatch: string | null;
@@ -42,9 +79,9 @@ export type NativeTimelineState = {
 export const createNativeTimelineState = (): NativeTimelineState => ({
   activeRoomId: null,
   requestEpoch: 0,
-  rooms: {},
-  messagesByRoom: {},
-  hasMoreByRoom: {},
+  rooms: emptyRecord<BackendRoom>(),
+  messagesByRoom: emptyRecord<BackendMessage[]>(),
+  hasMoreByRoom: emptyRecord<boolean>(),
   nextBatch: null,
 });
 
@@ -56,16 +93,19 @@ type Timestamped = {
   index: number;
 };
 
+const normalizeTimestampMs = (value: number | null): number | null =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+
 const byArrival = (left: Timestamped, right: Timestamped): number => {
   if (left.source !== right.source) return left.source - right.source;
   return left.index - right.index;
 };
 
 const byTimeThenArrival = (left: Timestamped, right: Timestamped): number => {
-  const leftTime = left.message.timestampMs;
-  const rightTime = right.message.timestampMs;
+  const leftTime = normalizeTimestampMs(left.message.timestampMs);
+  const rightTime = normalizeTimestampMs(right.message.timestampMs);
   if (leftTime === null || rightTime === null) {
-    // Without a timestamp an event cannot be placed: it stays at the end.
+    // Without a valid non-negative timestamp an event cannot be placed: it stays at the end.
     if (leftTime === null && rightTime === null) return byArrival(left, right);
     return leftTime === null ? 1 : -1;
   }
@@ -75,11 +115,13 @@ const byTimeThenArrival = (left: Timestamped, right: Timestamped): number => {
 
 /**
  * Merges both lists into one chronological list, oldest first, deduplicated
- * by `eventId`: when an event is in both lists the incoming copy replaces the
- * existing one, which is how an event arrives decrypted (`utd: false`) after
- * it was first shown undecryptable (`utd: true`). Equal timestamps keep a
- * stable order — the existing list first, then the incoming one — and events
- * without a timestamp stay at the end, in the order they were given.
+ * by `eventId`:
+ * - A decrypted copy (`utd: false`) is never downgraded back to undecryptable
+ *   (`utd: true`), regardless of arrival order or duplicates within either list.
+ * - When an event already exists and gets replaced, it keeps its original
+ *   `(source, index)` tie-break slot so equal-timestamp siblings do not reorder.
+ * - Non-finite or negative timestamps are treated like `null` (matching Rust's
+ *   `Option<u64>`) and stay at the end in arrival order.
  *
  * Neither input list nor any of its messages is modified.
  */
@@ -89,14 +131,21 @@ export const mergeChronologicalMessages = (
 ): BackendMessage[] => {
   const byEventId = new Map<string, Timestamped>();
   existing.forEach((message, index) => {
-    // An event id already loaded keeps its first copy until the backend
-    // answers with the same event again.
-    if (!byEventId.has(message.eventId)) {
+    const prior = byEventId.get(message.eventId);
+    if (!prior) {
       byEventId.set(message.eventId, { message, source: 0, index });
+    } else if (prior.message.utd && !message.utd) {
+      byEventId.set(message.eventId, { ...prior, message });
     }
   });
   incoming.forEach((message, index) => {
-    byEventId.set(message.eventId, { message, source: 1, index });
+    const prior = byEventId.get(message.eventId);
+    if (!prior) {
+      byEventId.set(message.eventId, { message, source: 1, index });
+      return;
+    }
+    if (!prior.message.utd && message.utd) return;
+    byEventId.set(message.eventId, { ...prior, message });
   });
   return [...byEventId.values()].sort(byTimeThenArrival).map((entry) => entry.message);
 };
@@ -123,7 +172,7 @@ export const applyRoomList = (
   state: NativeTimelineState,
   rooms: readonly BackendRoom[]
 ): NativeTimelineState => {
-  const roomsById: Record<string, BackendRoom> = {};
+  const roomsById = emptyRecord<BackendRoom>();
   rooms.forEach((room) => {
     roomsById[room.roomId] = room;
   });
@@ -136,50 +185,69 @@ export type RoomMessagesUpdate = {
   /** The `requestEpoch` the request was sent with. */
   epoch: number;
   messages: readonly BackendMessage[];
-  /** The `limit` that was requested, to tell a full page from the end. */
+  /**
+   * The `limit` that was requested, clamped with `clampRoomMessagesLimit` to
+   * match `rust-core/src/backend.rs` (`1..=100`, default `30`).
+   */
   requestedLimit: number;
   /**
    * Whether this response belongs to the room that is open (the default).
    * `false` marks a background prefetch, which fills the cache of another
-   * room and is merged even when its epoch is already behind.
+   * room and is merged even when its epoch differs.
    */
   requireActive?: boolean;
+  /**
+   * Whether this response updates `hasMoreByRoom[roomId]` (default `true` for
+   * history pages). Pass `false` for short sync-tail refreshes so newly arrived
+   * tail events do not falsely terminate backward pagination.
+   */
+  updatesHasMore?: boolean;
 };
 
 /**
  * Merges one message response into the timeline.
  *
- * Ignored — the state comes back unchanged — when the response is stale: it
- * was requested before the last room switch (`epoch < requestEpoch`) and is
- * either an update of the open room or an update that has to match it
- * (`requireActive !== false`). A response for a room that is not open is
- * ignored as well, unless it is marked as a background prefetch.
+ * Ignored — the state comes back unchanged — when the response carries an epoch
+ * that does not match `state.requestEpoch` (stale or future) and is either an
+ * update of the open room or an update that requires the open room
+ * (`requireActive !== false`). A response for a room that is not open is ignored
+ * as well, unless it is marked as a background prefetch (`requireActive: false`).
  *
- * Otherwise the messages are merged (see `mergeChronologicalMessages`) and
- * `hasMoreByRoom` is set from the page size: a full page means there is
- * probably more history to load.
+ * Otherwise the messages are merged (see `mergeChronologicalMessages`). When
+ * `updatesHasMore !== false`, `hasMoreByRoom[roomId]` is updated against the
+ * Rust-clamped limit (`clampRoomMessagesLimit(requestedLimit)`).
  */
 export const applyRoomMessages = (
   state: NativeTimelineState,
   update: RoomMessagesUpdate
 ): NativeTimelineState => {
   const requiresActive = update.requireActive !== false;
-  const isStale =
-    update.epoch < state.requestEpoch && (requiresActive || update.roomId === state.activeRoomId);
-  if (isStale) return state;
-  if (requiresActive && update.roomId !== state.activeRoomId) return state;
+  const targetsActiveRoom = update.roomId === state.activeRoomId;
+  if ((requiresActive || targetsActiveRoom) && update.epoch !== state.requestEpoch) {
+    return state;
+  }
+  if (requiresActive && !targetsActiveRoom) return state;
 
-  const loaded = state.messagesByRoom[update.roomId] ?? [];
+  const loaded = hasOwn(state.messagesByRoom, update.roomId)
+    ? state.messagesByRoom[update.roomId]
+    : [];
+  const nextMessagesByRoom = cloneRecordWith(
+    state.messagesByRoom,
+    update.roomId,
+    mergeChronologicalMessages(loaded, update.messages)
+  );
+  const nextHasMoreByRoom =
+    update.updatesHasMore === false
+      ? state.hasMoreByRoom
+      : cloneRecordWith(
+          state.hasMoreByRoom,
+          update.roomId,
+          update.messages.length >= clampRoomMessagesLimit(update.requestedLimit)
+        );
   return {
     ...state,
-    messagesByRoom: {
-      ...state.messagesByRoom,
-      [update.roomId]: mergeChronologicalMessages(loaded, update.messages),
-    },
-    hasMoreByRoom: {
-      ...state.hasMoreByRoom,
-      [update.roomId]: update.messages.length >= update.requestedLimit,
-    },
+    messagesByRoom: nextMessagesByRoom,
+    hasMoreByRoom: nextHasMoreByRoom,
   };
 };
 
@@ -203,24 +271,45 @@ export const roomsNeedingRefresh = (delta: BackendSyncDelta): string[] => {
 /**
  * Replaces the placeholder of a locally sent message with the event id the
  * backend confirmed. When the confirmed event already reached the timeline
- * (the sync delta beat the confirmation) the placeholder is dropped instead,
- * so the message stays exactly once.
+ * (the sync delta beat the confirmation) the placeholder is dropped instead.
+ * Any duplicate copies of `localEventId` or `confirmedEventId` (including when
+ * both ids are identical) collapse to a single entry, preferring the confirmed
+ * decrypted copy. Neither input array nor any item is mutated.
  */
 export const reconcileLocalEcho = (
   messages: readonly BackendMessage[],
   localEventId: string,
   confirmedEventId: string
 ): BackendMessage[] => {
-  // Nothing to reconcile: the placeholder already carries the confirmed id.
-  if (localEventId === confirmedEventId) return [...messages];
-  const confirmedArrived = messages.some((message) => message.eventId === confirmedEventId);
-  const reconciled: BackendMessage[] = [];
+  let preferredConfirmed: BackendMessage | null = null;
   messages.forEach((message) => {
-    if (message.eventId !== localEventId) {
+    if (message.eventId !== confirmedEventId) return;
+    if (!preferredConfirmed || (preferredConfirmed.utd && !message.utd)) {
+      preferredConfirmed = message;
+    }
+  });
+
+  const reconciled: BackendMessage[] = [];
+  let emittedConfirmed = false;
+
+  messages.forEach((message) => {
+    const isConfirmed = message.eventId === confirmedEventId;
+    const isLocal = message.eventId === localEventId;
+    if (!isConfirmed && !isLocal) {
       reconciled.push(message);
       return;
     }
-    if (!confirmedArrived) reconciled.push({ ...message, eventId: confirmedEventId });
+    if (emittedConfirmed) return;
+    if (preferredConfirmed) {
+      if (isConfirmed) {
+        reconciled.push(preferredConfirmed);
+        emittedConfirmed = true;
+      }
+      return;
+    }
+    reconciled.push({ ...message, eventId: confirmedEventId });
+    emittedConfirmed = true;
   });
+
   return reconciled;
 };
