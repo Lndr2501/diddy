@@ -488,11 +488,15 @@ final class TimelineController: ObservableObject {
     private var lastRebuild: TimeInterval = 0
     private static let rebuildDelay: UInt64 = 40_000_000
 
-    private static func mayPrepend(_ diff: ListDiff<TimelineItem>, countBefore: Int) -> Bool {
+    private static func mayPrepend(_ diff: ListDiff<TimelineItem>, current: [TimelineItem]) -> Bool {
         switch diff {
-        case .pushFront, .reset: return true
+        case .pushFront: return true
+        case .reset(let values):
+            // An eyeball-im buffer overflow emits `.reset` with the same leading item; only count
+            // it as pagination when the timeline head actually changed (or grew from empty).
+            return !values.isEmpty && values.first?.uniqueId().id != current.first?.uniqueId().id
         case .insert(let index, _): return index <= 1
-        case .append, .pushBack: return countBefore == 0
+        case .append, .pushBack: return current.isEmpty
         case .clear, .popFront, .popBack, .set, .remove, .truncate: return false
         }
     }
@@ -503,7 +507,7 @@ final class TimelineController: ObservableObject {
         var sawPrepend = false
         for diff in diffs {
             let step = ListDiff<TimelineItem>(diff)
-            if Self.mayPrepend(step, countBefore: items.count) { sawPrepend = true }
+            if Self.mayPrepend(step, current: items) { sawPrepend = true }
             step.apply(to: &items)
         }
         if sawPrepend { prependGeneration &+= 1 }

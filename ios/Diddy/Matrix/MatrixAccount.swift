@@ -229,6 +229,7 @@ final class MatrixAccount: ObservableObject, Identifiable {
     /// Servers' channels read by `loadEveryServersChannels`, applied in one go when all are in.
     private var stagedChannels: [String: (gen: UInt64, voice: Set<String>, categories: [ChannelCategory])] = [:]
     private var publishedChannelGeneration: [String: UInt64] = [:]
+    private var channelStopFloor: UInt64 = 0
     private var nextChannelGeneration: UInt64 = 0
     /// RoomInfo subscriptions per room. The room list only fires for "notable" changes, and people
     /// joining or leaving a call are not among them, so these keep the voice rosters live.
@@ -307,6 +308,7 @@ final class MatrixAccount: ObservableObject, Identifiable {
         roomInfoFlush = nil
         pendingRoomInfos = [:]
         roomInfoGeneration = [:]
+        channelStopFloor = nextChannelGeneration
         publishedChannelGeneration = [:]
         stagedChannels = [:]
         retentionGenerations = [:]
@@ -583,6 +585,9 @@ final class MatrixAccount: ObservableObject, Identifiable {
                             result[index] = self.makeSummary(read.info, lastMessage: last, lastActivity: date)
                         }
                     } else {
+                        // Drop any older RoomInfo queued before `infoGenBefore` so a later flush
+                        // cannot overwrite this fresher first rebuild.
+                        self.pendingRoomInfos.removeValue(forKey: roomId)
                         result[index] = self.makeSummary(read.info, lastMessage: last, lastActivity: date)
                     }
                 } else if infoAdvanced, let prior = result[index] {
@@ -862,11 +867,15 @@ final class MatrixAccount: ObservableObject, Identifiable {
         if !loadedServers.contains(spaceId) { loadedServers.insert(spaceId) }
     }
 
+    private func publishedChannelFloor(_ spaceId: String) -> UInt64 {
+        max(channelStopFloor, publishedChannelGeneration[spaceId] ?? 0)
+    }
+
     /// Loads the channels of a server: its rooms, and the rooms of each sub-space as a category.
     func loadChannels(spaceId: String) async {
         let gen = takeChannelGeneration()
         guard let loaded = await fetchChannels(spaceId: spaceId) else { return }
-        let published = publishedChannelGeneration[spaceId] ?? 0
+        let published = publishedChannelFloor(spaceId)
         // If a concurrent batch already fetched an even newer snapshot for this server, publish it
         // now so manual refreshes never return before the UI reflects the server's channels.
         if let staged = stagedChannels.removeValue(forKey: spaceId), staged.gen > max(gen, published) {
@@ -898,7 +907,7 @@ final class MatrixAccount: ObservableObject, Identifiable {
     private func stageChannels(spaceId: String) async {
         let gen = takeChannelGeneration()
         guard let loaded = await fetchChannels(spaceId: spaceId),
-              gen > (publishedChannelGeneration[spaceId] ?? 0),
+              gen > publishedChannelFloor(spaceId),
               gen > (stagedChannels[spaceId]?.gen ?? 0) else { return }
         stagedChannels[spaceId] = (gen: gen, voice: loaded.voice, categories: loaded.categories)
     }
@@ -979,7 +988,7 @@ final class MatrixAccount: ObservableObject, Identifiable {
         var voice = voiceRoomIds
         var allCategories = categories
         var loaded = loadedServers
-        for (spaceId, entry) in staged where entry.gen > (publishedChannelGeneration[spaceId] ?? 0) {
+        for (spaceId, entry) in staged where entry.gen > publishedChannelFloor(spaceId) {
             publishedChannelGeneration[spaceId] = entry.gen
             voice.formUnion(entry.voice)
             allCategories[spaceId] = entry.categories
