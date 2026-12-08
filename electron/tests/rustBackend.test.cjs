@@ -430,6 +430,14 @@ test('passwords and other arguments never reach the log', async () => {
   child.stderr.write('backend: sync error: something\n');
   child.reply({ id: request.id, ok: false, error: 'login: M_FORBIDDEN' });
   await assert.rejects(login, { message: 'login: M_FORBIDDEN' });
+  for (const [command, secretArg] of [['backend_login_token', 'token'], ['backend_recover', 'key']]) {
+    const operation = backend.invoke(command, { [secretArg]: secret });
+    const privateRequest = await child.nextRequest();
+    assert.equal(privateRequest.cmd, command);
+    assert.equal(privateRequest.args[secretArg], secret);
+    child.reply({ id: privateRequest.id, ok: false, error: 'request failed' });
+    await assert.rejects(operation, { message: 'request failed' });
+  }
   // A timeout and a crash with a login pending log too — still without arguments.
   const slow = createRustBackend({
     binary: '/b',

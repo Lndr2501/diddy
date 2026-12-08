@@ -95,19 +95,25 @@ test('only the opt-in with a sidecar boots the native session; everything else s
   });
 });
 
-test('the stored native identity round-trips; a damaged entry counts as none', () => {
+test('only the homeserver and user ID are persisted; a damaged entry counts as none', () => {
   const storage = memory();
   assert.equal(boot.readNativeIdentity(storage), undefined);
   boot.writeNativeIdentity(storage, {
     homeserver: 'https://matrix.example.org',
     userId: '@alice:example.org',
-    deviceId: 'SECRET-NOT-STORED',
+    deviceId: 'D',
+    password: 'fixture-password',
+    recoveryKey: 'fixture-recovery',
+    loginToken: 'fixture-token',
   });
   assert.deepEqual(plain(boot.readNativeIdentity(storage)), {
     homeserver: 'https://matrix.example.org',
     userId: '@alice:example.org',
   });
-  assert.ok(!storage.getItem(boot.NATIVE_IDENTITY_KEY).includes('SECRET'));
+  assert.deepEqual(JSON.parse(storage.getItem(boot.NATIVE_IDENTITY_KEY)), {
+    homeserver: 'https://matrix.example.org',
+    userId: '@alice:example.org',
+  });
   boot.clearNativeIdentity(storage);
   assert.equal(boot.readNativeIdentity(storage), undefined);
   for (const bad of ['{', 'null', '{"homeserver":"x"}', '{"homeserver":"","userId":""}', '[]']) {

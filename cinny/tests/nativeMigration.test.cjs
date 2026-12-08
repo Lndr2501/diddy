@@ -83,6 +83,7 @@ const state = (over) => ({
 
 test('the recovery step follows the encryption state', () => {
   assert.equal(recoveryStep(state({ recovery: 'enabled', backup: 'enabled' })), 'done');
+  assert.equal(recoveryStep(state({ recovery: 'incomplete', backup: 'enabled' })), 'done');
   assert.equal(recoveryStep(state({ recovery: 'incomplete' })), 'enter_recovery_key');
   assert.equal(
     recoveryStep(state({ recovery: 'disabled', backupOnServer: true })),
@@ -94,7 +95,15 @@ test('the recovery step follows the encryption state', () => {
   );
   assert.equal(
     recoveryStep(state({ recovery: 'disabled', backupOnServer: false, deviceVerified: true })),
-    'done'
+    'verify_or_set_up'
+  );
+  assert.equal(
+    recoveryStep(state({ recovery: 'disabled', backupOnServer: true, backup: 'enabled' })),
+    'verify_or_set_up'
+  );
+  assert.equal(
+    recoveryStep(state({ recovery: 'enabled', backupOnServer: false })),
+    'unlocked_without_backup'
   );
   // Offline the backup question has no answer: wait instead of guessing.
   assert.equal(recoveryStep(state({ recovery: 'unknown', backupOnServer: null })), 'wait');
@@ -103,6 +112,7 @@ test('the recovery step follows the encryption state', () => {
 test('JS data goes only once the native device reads its history', () => {
   const plan = planNativeMigration({ nativeAvailable: true, js });
   assert.equal(canRemoveJsData(plan, 'enter_recovery_key'), false);
+  assert.equal(canRemoveJsData(plan, 'unlocked_without_backup'), false);
   assert.equal(canRemoveJsData(plan, undefined), false);
   assert.equal(canRemoveJsData(plan, 'done'), true);
   assert.equal(canRemoveJsData({ action: 'stay_js', reason: 'rolled_back' }, 'done'), false);

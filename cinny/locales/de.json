@@ -3338,13 +3338,21 @@
     },
     "login": {
       "title": "Mit dem Rust-Backend anmelden",
-      "hint": "Melde dich mit deinem Kontopasswort an. Single Sign-on wird mit dem Rust-Backend noch nicht unterstützt.",
+      "hint": "Wähle einen Homeserver und melde dich bei Diddy an.",
       "newDevice": "Das legt ein neues Gerät neben deiner aktuellen Sitzung an. Deine Standard-Sitzung bleibt unverändert.",
       "homeserver": "Homeserver",
       "username": "Benutzername",
       "password": "Passwort",
       "submit": "Anmelden",
-      "working": "Anmeldung läuft…"
+      "working": "Anmeldung läuft…",
+      "checking": "Anmeldemethoden werden geprüft…",
+      "discoveryFailed": "Anmeldemethoden konnten nicht geprüft werden. Prüfe die Homeserver-Adresse oder melde dich mit einem Passwort an.",
+      "unsupported": "Dieser Homeserver bietet keine vom Rust-Backend unterstützte Anmeldemethode an.",
+      "browserWaiting": "Schließe die Anmeldung im Browser ab.",
+      "browserFailed": "Die Anmeldung im Browser konnte nicht abgeschlossen werden. Versuche es erneut.",
+      "cancelSso": "Browser-Anmeldung abbrechen",
+      "rejected": "Der Homeserver hat die Anmeldung abgelehnt. Prüfe dein Passwort oder starte die Browser-Anmeldung erneut.",
+      "failed": "Die Anmeldung ist fehlgeschlagen. Prüfe deine Verbindung und versuche es erneut."
     },
     "bar": {
       "badge": "Rust-Backend (experimentell)",
@@ -3362,6 +3370,28 @@
       "explore": "Entdecken",
       "inbox": "Eingang",
       "create": "Erstellen"
+    },
+    "recovery": {
+      "checking": "Verschlüsselung und Schlüsselsicherung werden geprüft…",
+      "checkFailed": "Der Status der Schlüsselsicherung ist gerade nicht verfügbar.",
+      "pending": "Entsperre deine Schlüsselsicherung, um ältere verschlüsselte Nachrichten zu lesen.",
+      "noBackup": "Für dein Konto ist keine Wiederherstellung eingerichtet.",
+      "restore": "Verschlüsselungsschlüssel wiederherstellen",
+      "restoreHelp": "Gib den Wiederherstellungsschlüssel oder die Passphrase aus deiner bestehenden Sitzung ein.",
+      "keyLabel": "Wiederherstellungsschlüssel oder Passphrase",
+      "restoreFailed": "Wiederherstellung fehlgeschlagen. Prüfe deinen Wiederherstellungsschlüssel oder deine Passphrase und deine Verbindung.",
+      "restoring": "Wiederherstellung wird entsperrt…",
+      "restored": "Wiederherstellung entsperrt.",
+      "downloading": "Verschlüsselungsschlüssel werden geladen…",
+      "dismiss": "Ausblenden",
+      "enable": "Wiederherstellung einrichten",
+      "enableHelp": "Erstelle einen Wiederherstellungsschlüssel, um deine Verschlüsselungsschlüssel auf einem neuen Gerät wiederherzustellen.",
+      "enableFailed": "Wiederherstellung konnte nicht eingerichtet werden. Prüfe den Status der Schlüsselsicherung und versuche es erneut.",
+      "enabling": "Wiederherstellung wird eingerichtet…",
+      "saveKey": "Bewahre diesen Schlüssel sicher auf. Diddy zeigt ihn nur jetzt an.",
+      "keySaved": "Ich habe den Schlüssel gespeichert",
+      "skip": "Jetzt überspringen",
+      "unverified": "Dieses Gerät ist unverifiziert. Interaktive Geräteverifizierung ist im Rust-Backend noch nicht verfügbar."
     }
   }
 }

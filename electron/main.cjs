@@ -39,6 +39,7 @@ const { createStartupGate } = require('./lib/startupGate.cjs');
 const { shouldReloadAfter, createRateLimiter, describeError } = require('./lib/crashGuard.cjs');
 const { startStaticServer } = require('./lib/staticServer.cjs');
 const { isSsoStart, openSsoWindow } = require('./lib/ssoWindow.cjs');
+const { createNativeSso } = require('./lib/nativeSso.cjs');
 const { createSystemAudio, bindSystemAudioLifecycle, systemAudioSupport, helperName } = require('./lib/systemAudio.cjs');
 const { createMicrophoneAccess } = require('./lib/microphone.cjs');
 const { createScreenPicker, screenSourceOptions } = require('./lib/screenPicker.cjs');
@@ -457,14 +458,16 @@ const rustBackend = createRustBackend({
   appVersion: VERSION,
   log: (line) => diag.writeLine(line),
 });
-const backendCommand = (name) => (args, sender) => {
+const mainWindowCommand = (command) => (args, sender) => {
   // Stage 1 runs a single sidecar session: block secondary connection windows so separate accounts
   // cannot switch or read each other's active session.
   if (profilesByContents.has(sender?.id) || windows.get('main')?.webContents !== sender) {
     throw new Error('Rust backend is only available in the main window');
   }
-  return rustBackend.invoke(name, args);
+  return command(args, sender);
 };
+const backendCommand = (name) => mainWindowCommand((args) => rustBackend.invoke(name, args));
+const nativeSso = createNativeSso({ openExternal: (url) => shell.openExternal(url) });
 
 // ---- commands of the page (same names and arguments as the Tauri commands) ----------------
 
@@ -515,6 +518,8 @@ const commands = {
   // Windows: whether "Let desktop apps access your microphone" lets Diddy in (lib/microphone.cjs).
   microphone_access: () => microphoneAccess(),
   open_microphone_settings: () => openMicrophoneSettings(),
+  native_sso_start: mainWindowCommand((args, sender) => nativeSso.start(sender, args)),
+  native_sso_cancel: mainWindowCommand((_args, sender) => nativeSso.cancel(sender)),
   // Rust backend (matrix-rust-sdk, lib/rustBackend.cjs): every command of the sidecar's list is
   // forwarded with the page's args. The list grows with the native session (docs/rust-backend.md).
   ...Object.fromEntries(BACKEND_COMMANDS.map((name) => [name, backendCommand(name)])),

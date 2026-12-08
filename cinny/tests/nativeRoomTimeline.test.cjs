@@ -163,6 +163,17 @@ test('arriving room keys re-read undecryptable messages of the open room', async
   assert.equal(timeline.visibleMessages()[0].body, 'now readable');
 });
 
+test('unlocking recovery retries decryption of the open room immediately', async () => {
+  const session = fakeSession();
+  session.room.splice(0, 25, msg('$backed-up', 1, { utd: true, body: null }));
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  session.room[0] = msg('$backed-up', 1, { body: 'restored history' });
+  session.emit({ type: 'recovery_unlocked' });
+  await tick();
+  assert.equal(timeline.visibleMessages()[0].body, 'restored history');
+});
+
 test('a failed send keeps its echo and the retry reuses the transaction id', async () => {
   let attempts = 0;
   const session = fakeSession({

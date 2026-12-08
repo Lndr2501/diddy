@@ -32,6 +32,7 @@ import { Home } from '../home';
 import { Inbox } from '../inbox';
 import { Space } from '../space';
 import { isRoomAlias } from '../../../utils/matrix';
+import { NativeLoginSecurity } from './NativeLoginSecurity';
 
 const EMPTY_CAPABILITIES = {};
 
@@ -175,7 +176,13 @@ function NativeNavigationBody({ children }: { children: ReactNode }) {
 }
 
 /** The shell around the native routes: a bar with Settings/Members/Room Settings, and the routed area below. */
-export function NativeClientLayout({ children }: { children: ReactNode }) {
+export function NativeClientLayout({
+  children,
+  freshLogin,
+}: {
+  children: ReactNode;
+  freshLogin: boolean;
+}) {
   const hasTitleBar = useHasCustomTitleBar();
   const session = useNativeSession();
   const location = useLocation();
@@ -193,6 +200,9 @@ export function NativeClientLayout({ children }: { children: ReactNode }) {
           onToggleMembers={() => setMembersOpen(!membersOpen)}
           onOpenSettings={() => setSettingsOpen(true)}
         />
+        {session?.capabilities.recovery && (
+          <NativeLoginSecurity session={session} freshLogin={freshLogin} />
+        )}
         <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
           <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
             {session ? <NativeNavigationBody>{children}</NativeNavigationBody> : children}

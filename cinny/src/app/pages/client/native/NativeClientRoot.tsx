@@ -16,6 +16,8 @@ import {
 } from '../../../../client/nativeBoot';
 import { asNativeError } from '../../../../client/nativeBackendError';
 import { NativeLoginForm, NativeLoginValues } from './NativeLoginForm';
+import { NativeClientLayout } from './NativeClientLayout';
+import type { SessionIdentity } from '../../../../client/matrixSession';
 
 type Phase =
   | { name: 'probing' }
@@ -23,7 +25,7 @@ type Phase =
   | { name: 'restoring' }
   | { name: 'restore_failed'; message: string; homeserver: string; userId: string }
   | { name: 'login'; homeserver: string; userId: string; keepJs: boolean; error?: string }
-  | { name: 'ready' };
+  | { name: 'ready'; freshLogin: boolean };
 
 function Centered({ children }: { children: ReactNode }) {
   return (
@@ -55,6 +57,7 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>({ name: 'probing' });
   const [busy, setBusy] = useState(false);
   const started = useRef(false);
+  const busyRef = useRef(false);
 
   const loginPhase = useCallback(
     (step: Extract<NativeBootStep, { screen: 'login' }>, error?: string): Phase => ({
@@ -73,7 +76,7 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
       try {
         const identity = await session.restore(homeserver, userId);
         writeNativeIdentity(window.localStorage, identity);
-        setPhase({ name: 'ready' });
+        setPhase({ name: 'ready', freshLogin: false });
       } catch (err) {
         setPhase({
           name: 'restore_failed',
@@ -113,7 +116,7 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
   useEffect(
     () =>
       session.subscribe((event) => {
-        if (event.type !== 'state' || event.state !== 'signed_out') return;
+        if (event.type !== 'state' || event.state !== 'signed_out' || busyRef.current) return;
         clearNativeIdentity(window.localStorage);
         setPhase(
           loginPhase({
@@ -127,25 +130,30 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
     [session, loginPhase]
   );
 
-  const login = async (values: NativeLoginValues) => {
+  const completeLogin = async (startLogin: () => Promise<SessionIdentity>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
+    setPhase((prev) => (prev.name === 'login' ? { ...prev, error: undefined } : prev));
     try {
-      const identity = await session.login(
-        values.homeserver,
-        values.user,
-        values.password,
-        'Diddy'
-      );
+      const identity = await startLogin();
       writeNativeIdentity(window.localStorage, identity);
-      setPhase({ name: 'ready' });
+      setPhase({ name: 'ready', freshLogin: true });
     } catch (err) {
-      setPhase((prev) =>
-        prev.name === 'login' ? { ...prev, error: asNativeError(err).message } : prev
+      const error = t(
+        asNativeError(err).code === 'auth_failed'
+          ? 'nativeBackend.login.rejected'
+          : 'nativeBackend.login.failed'
       );
+      setPhase((prev) => (prev.name === 'login' ? { ...prev, error } : prev));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
+
+  const login = ({ homeserver, user, password }: NativeLoginValues) =>
+    completeLogin(() => session.login(homeserver, user, password, 'Diddy'));
 
   const back = (
     <Button variant="Secondary" fill="Soft" onClick={leaveNativeBackend}>
@@ -155,17 +163,25 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
 
   switch (phase.name) {
     case 'ready':
-      return <MatrixSessionProvider value={session}>{children}</MatrixSessionProvider>;
+      return (
+        <MatrixSessionProvider value={session}>
+          <NativeClientLayout freshLogin={phase.freshLogin}>{children}</NativeClientLayout>
+        </MatrixSessionProvider>
+      );
     case 'login':
       return (
         <Centered>
           <NativeLoginForm
+            session={session}
             homeserver={phase.homeserver}
             user={phase.userId}
             keepJs={phase.keepJs}
             error={phase.error}
             busy={busy}
             onSubmit={login}
+            onSsoLogin={(homeserver, token) =>
+              completeLogin(() => session.loginWithToken(homeserver, token, 'Diddy'))
+            }
             onUseStandard={leaveNativeBackend}
           />
         </Centered>

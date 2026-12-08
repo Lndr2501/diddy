@@ -29,7 +29,7 @@ import {
   classifyBackendError,
 } from './matrixBackendContract';
 import { BackendSyncDelta, runBackendSyncLoop } from './backendSyncLoop';
-import { NativeBackendError, asNativeError, staleError } from './nativeBackendError';
+import { NativeBackendError, asNativeError, asPrivateNativeError, staleError } from './nativeBackendError';
 import type { DesktopMatrixSession, SessionIdentity } from './matrixSession';
 import type { BackendEncryptionState, BackendLoginFlows } from './rustBackend';
 
@@ -255,8 +255,11 @@ export class NativeSession implements DesktopMatrixSession {
   }
 
   /** Unlocks the key backup of the account with the recovery key or passphrase. */
-  recover(key: string): Promise<void> {
-    return this.call('backend_recover', { key });
+  async recover(key: string): Promise<void> {
+    await this.call('backend_recover', { key }).catch((err) => {
+      throw asPrivateNativeError(err, 'Could not unlock secret storage');
+    });
+    this.emit({ type: 'recovery_unlocked' });
   }
 
   /** Sets up recovery and the key backup; resolves to the recovery key to show once. */
@@ -264,12 +267,19 @@ export class NativeSession implements DesktopMatrixSession {
     const answer = await this.call<{ recoveryKey: string }>(
       'backend_enable_recovery',
       passphrase ? { passphrase } : {}
-    );
+    ).catch((err) => {
+      throw asPrivateNativeError(err, 'Could not set up secret storage and backup');
+    });
+    this.emit({ type: 'recovery_enabled' });
     return answer.recoveryKey;
   }
 
   bootstrapCrossSigning(password?: string): Promise<void> {
-    return this.call('backend_bootstrap_cross_signing', password ? { password } : {});
+    return this.call<void>('backend_bootstrap_cross_signing', password ? { password } : {}).catch(
+      (err) => {
+        throw asPrivateNativeError(err, 'Could not set up cross-signing');
+      }
+    );
   }
 
   /**
@@ -368,7 +378,10 @@ export class NativeSession implements DesktopMatrixSession {
         if (!this.support) await this.probe();
         answer = await this.deps.invoke<SessionAnswer>(cmd, args);
       } catch (err) {
-        const error = asNativeError(err);
+        const error =
+          cmd === 'backend_restore'
+            ? asNativeError(err)
+            : asPrivateNativeError(err, 'Could not log in');
         if (this.epoch === epoch) {
           this.setState(this.current ? 'error' : 'signed_out');
           this.emit({

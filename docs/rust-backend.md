@@ -370,8 +370,12 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   liefert die Login-Typen samt SSO-Anbietern. `backend_login_token` meldet mit
   dem einmaligen `m.login.token` an, den ein SSO-Ablauf zurückgibt. Beide
   nutzen denselben Ablauf wie der Passwort-Login (`run_login_with`): erst die
-  Anfrage ohne Store, dann der Store. OIDC (MSC3861) ist noch nicht
-  angebunden. Server mit OIDC-only bleiben vorerst beim JS-Client.
+  Anfrage ohne Store, dann der Store. Electron öffnet die Matrix-SSO-URL im
+  Systembrowser. Ein temporärer Loopback-Port mit einmaligem Callback-Pfad
+  liefert den Token an das wartende Login-Formular. Das Hauptfenster lädt
+  keine URL mit Token. Abbruch, Zeitablauf und Fensterschließung beenden den
+  Listener. Der Homeserver muss Loopback-Redirects erlauben. OIDC (MSC3861)
+  ist noch nicht angebunden.
 - **Abgelaufene Tokens:** Der Login fordert ein Refresh-Token an, der Client
   erneuert abgelaufene Access-Tokens (`handle_refresh_tokens`), und
   `save_refreshed_tokens` schreibt das neue Paar in Keychain bzw.
@@ -388,9 +392,10 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   richtet beides ein und gibt den Schlüssel einmal zurück.
   `backend_bootstrap_cross_signing` legt die Identität an, mit Passwort für die
   UI-Auth. Fehlende Raumschlüssel holt der Client einzeln aus dem Backup
-  (`BackupDownloadStrategy::AfterDecryptionFailure`). Schlüssel, Passwort und
-  Token stehen nie in Fehlertexten (`redact_secret`, redigiertes
-  Argument-Parsing).
+  (`BackupDownloadStrategy::AfterDecryptionFailure`). Nach dem Entsperren
+  versucht die offene Zeitleiste fehlgeschlagene Entschlüsselungen erneut.
+  Anmeldung und Recovery verwenden Fehlertexte ohne freie Serverantworten.
+  Ein bestehender Secret Store wird beim Einrichten von Recovery nicht ersetzt.
 - **Geräte (#312, nur Desktop):** `backend_devices` listet die eigenen Geräte
   (`deviceId`, `displayName`, `verified`, `lastSeenTs`, `lastSeenIp`,
   `isCurrent`), `backend_rename_device` setzt den Namen. `backend_delete_devices`
@@ -407,10 +412,10 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   übernommen. Sein Krypto-Store liegt in IndexedDB, und ein Key-Pool darf nicht
   von zwei SDK-Clients geschrieben werden. Gibt es für das Konto eine native
   Sitzung, wird sie wiederhergestellt. Sonst meldet sich die native Sitzung als
-  **neues Gerät** an und holt den Verlauf über Recovery oder Verifikation
-  (`recoveryStep`). Die JS-Sitzung und ihre Daten bleiben bis dahin unberührt.
-  Das ist der Rückweg. `canRemoveJsData` erlaubt das Aufräumen erst, wenn der
-  Verlauf lesbar ist.
+  **neues Gerät** an und holt den Verlauf über Recovery (`recoveryStep`).
+  Beim Überspringen bietet ein Banner die Wiederherstellung weiterhin an.
+  Ohne Sicherung lässt sich Recovery einrichten. Die gespeicherte JS-Sitzung
+  samt Schlüsseln dient als Rückweg.
 - **Store je Konto:** Verzeichnis und Keychain-Eintrag sind wie in Stufe 1 über
   Homeserver und kanonische Benutzer-ID geschlüsselt. Die Abnahme prüft, dass
   Login, Restore und Logout eines Kontos den Store des anderen nicht berühren.
@@ -421,10 +426,10 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   Phase 1 lesbar. Der Workflow `Backend acceptance` führt jetzt auch die vier
   Phasen des Sidecar-Kerns aus. Am 08.12.2026 lief das lokal auf macOS gegen
   Synapse 1.166.0 und die echte Keychain grün durch.
-- **Offen:** OIDC, die Anbindung an die bestehende Login- und Recovery-UI
-  (`pages/auth/`, `BackupRestore.tsx`, `DeviceVerification.tsx`) hinter dem
-  Fähigkeitsschalter, die Geräteverifikation per Emoji-Vergleich über den
-  Sidecar, offene SQLite-Dateien unter Windows im echten Prozess.
+- **Offen:** OIDC, die interaktive Geräteverifikation über den Sidecar und
+  offene SQLite-Dateien unter Windows im echten Prozess. Der Client zeigt
+  den Verifizierungsstatus an. Die Recovery-API erwartet Secret Storage
+  für den Import der gesicherten Schlüssel.
 
 ## Räume, Live-Sync und Verlauf (#297)
 
@@ -730,10 +735,11 @@ Ohne Sidecar bootet immer das JS-SDK, was auch gespeichert ist.
 - `NativeClientRoot` fragt den Sidecar (`probe()`), liest die gespeicherte native
   Identität (`diddy_rust_backend_identity`: Homeserver + Benutzer-ID, keine
   Geheimnisse) und folgt `planNativeMigration`: Identität da → `restore`; nur eine
-  JS-Sitzung da → Passwort-Anmeldung als **neues Gerät** (Formular mit Konto
-  vorbelegt, die JS-Sitzung bleibt unberührt); nichts da → leeres Formular.
-  Single Sign-on und die Schlüsselwiederherstellung des neuen Geräts
-  (`recoveryStep`) sind in dieser Stufe nicht verdrahtet.
+  JS-Sitzung da → Anmeldung als **neues Gerät** mit vorbelegtem Konto;
+  nichts da → leeres Formular. Über den Homeserver angebotene Passwort-
+  und SSO-Methoden sind in Electron verfügbar. Bei einer neuen Sitzung
+  fragt Diddy nach dem Recovery-Schlüssel, wenn verschlüsselte Schlüssel
+  auf dem Server liegen und das Gerät sie noch nicht nutzen kann.
 - Danach liefert `MatrixSessionProvider` die native Sitzung:
   `useMatrixSession()?.kind === 'rust'`, und `useNativeSession()` (in
   `app/hooks/useMatrixSession.ts`) gibt sie zurück — nur bei `kind === 'rust'`,
@@ -751,8 +757,8 @@ Leiste oben zeigt „Rust-Backend (experimentell)“, die Benutzer-ID, Abmelden 
 **„Zurück zum Standard-Backend“**: das schaltet den Schalter aus und startet
 neu; die gespeicherte native Sitzung bleibt für einen späteren Versuch.
 
-**Was heute geht:** Start, Anmeldung per Passwort, Wiederherstellung nach
-Neustart, Abmelden und der Rückweg — mit der echten nativen Sitzung. Die
+**Was heute geht:** Start, Anmeldung per Passwort oder SSO, Recovery,
+Wiederherstellung nach Neustart, Abmelden und der Rückweg — mit der echten nativen Sitzung. Die
 Raumliste, Zeitleiste, Medien und Calls sind als Bausteine da
 (`nativeRoomTimeline.ts`, `nativeMedia.ts`, `nativeRtcTransport.ts`), aber noch
 nicht in den Bereichen verdrahtet. Die Einstellungsseiten brauchen den JS-Client

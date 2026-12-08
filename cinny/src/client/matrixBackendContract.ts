@@ -91,6 +91,9 @@ export type MatrixBackendEvent =
     }
   /** New room keys arrived: undecryptable messages in these rooms may decrypt now. */
   | { type: 'room_keys'; roomIds: string[] }
+  /** Recovery unlocked the backup, so failed decryptions can now request room keys. */
+  | { type: 'recovery_unlocked' }
+  | { type: 'recovery_enabled' }
   /** To-device messages for the call bridge (sender and device from Olm when encrypted). */
   | {
       type: 'to_device';

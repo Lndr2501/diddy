@@ -694,9 +694,8 @@ fn error_kind_label(kind: &ErrorKind) -> &'static str {
     }
 }
 
-/// Summarises a sync error by class, HTTP status, and known Matrix errcode without logging raw
-/// server response bodies or free-form server text to the persistent diagnostic log.
-fn summarize_sync_error(error: &matrix_sdk::Error) -> String {
+/// Summarises an SDK error without exposing server response bodies or free-form server text.
+fn summarize_sdk_error(error: &matrix_sdk::Error) -> String {
     match error {
         matrix_sdk::Error::AuthenticationRequired => "authentication_required".to_string(),
         matrix_sdk::Error::Http(http) => {
@@ -883,7 +882,7 @@ async fn sync_loop(client: Client, feed: Arc<SyncFeed>) {
                     feed.push(delta);
                 }
                 Err(error) => {
-                    diag::diag_log(format!("backend: sync error: {}", summarize_sync_error(&error)));
+                    diag::diag_log(format!("backend: sync error: {}", summarize_sdk_error(&error)));
                     if is_auth_error(&error) {
                         // The token is dead: a terminal delta, then stop.
                         feed.push(serde_json::json!({
@@ -1293,7 +1292,7 @@ async fn send_login(
         .send(login_request(method, device_name))
         .with_request_config(RequestConfig::short_retry())
         .await
-        .map_err(|e| format!("login: {e}"))
+        .map_err(|e| format!("login: {}", summarize_sdk_error(&e.into())))
 }
 
 /// Builds the persistent session of a successful login in `dir`.
@@ -2081,13 +2080,14 @@ pub async fn backend_encryption_state(state: &BackendState) -> Result<Encryption
 /// cross-signing keys and the backup key, so this (new) device can read the
 /// history the backup holds. The key itself is never logged or echoed.
 pub async fn backend_recover(state: &BackendState, key: &str) -> Result<(), String> {
+    let _lifecycle = state.lifecycle.lock().await;
     let client = client_of(state)?;
     client
         .encryption()
         .recovery()
-        .recover(key.trim())
+        .recover(key)
         .await
-        .map_err(|e| format!("recover: {}", redact_secret(&e.to_string(), key)))
+        .map_err(|_| "recover: could not unlock secret storage".to_owned())
 }
 
 /// Sets up recovery: secret storage, a server-side key backup and the
@@ -2095,20 +2095,24 @@ pub async fn backend_recover(state: &BackendState, key: &str) -> Result<(), Stri
 /// are uploaded, then returns the new recovery key, which the page shows once
 /// (an optional passphrase unlocks it as well).
 pub async fn backend_enable_recovery(state: &BackendState, passphrase: Option<&str>) -> Result<String, String> {
+    let _lifecycle = state.lifecycle.lock().await;
     let client = client_of(state)?;
-    let recovery = client.encryption().recovery();
+    let encryption = client.encryption();
+    let has_secret_storage = encryption
+        .secret_storage()
+        .is_enabled()
+        .await
+        .map_err(|_| "enable recovery: could not check secret storage".to_owned())?;
+    if has_secret_storage {
+        return Err("enable recovery: secret storage already exists".to_owned());
+    }
+    let recovery = encryption.recovery();
     let enable = recovery.enable().wait_for_backups_to_upload();
     let enable = match passphrase {
         Some(passphrase) if !passphrase.is_empty() => enable.with_passphrase(passphrase),
         _ => enable,
     };
-    enable.await.map_err(|e| {
-        let message = e.to_string();
-        format!(
-            "enable recovery: {}",
-            passphrase.map_or(message.clone(), |secret| redact_secret(&message, secret))
-        )
-    })
+    enable.await.map_err(|_| "enable recovery: could not set up secret storage and backup".to_owned())
 }
 
 /// The session generation a media transfer belongs to: the running one, after
@@ -3289,8 +3293,61 @@ mod tests {
             .expect("a login request");
         assert!(login.contains("\"type\":\"m.login.token\""), "{login}");
         assert!(login.contains("\"refresh_token\":true"), "{login}");
-        assert!(store_dir_at(&base, &mock.url, "@alice:example.com").unwrap().exists());
+        let dir = store_dir_at(&base, &mock.url, "@alice:example.com").unwrap();
+        let metadata = std::fs::read_to_string(session_path(&dir)).unwrap();
+        assert!(!metadata.contains("loginToken123"));
+        let fields: Value = serde_json::from_str(&metadata).unwrap();
+        assert_eq!(fields.as_object().unwrap().len(), 3);
         backend_logout(&state, true).await.expect("logout");
+    }
+
+    #[tokio::test]
+    async fn authentication_errors_exclude_server_supplied_text_and_create_no_session() {
+        let mock = MockHomeserver::with_routes(vec![], |method, path, _| {
+            (method == "POST" && path.ends_with("/login")).then(|| (403, json!({
+                "errcode": "M_FORBIDDEN",
+                "error": "fixture-password fixture-one-time-token",
+            })))
+        });
+        let base = temp_dir("private-login");
+        let state = BackendState::default();
+        let password = run_login(&state, &base, &mock.url, "alice", "fixture-password", "Diddy")
+            .await
+            .unwrap_err();
+        let sso = backend_login_token(&state, &base, &mock.url, "fixture-one-time-token", "Diddy")
+            .await
+            .unwrap_err();
+        assert_eq!(password, "login: http 403 (M_FORBIDDEN)");
+        assert_eq!(sso, password);
+        assert!(!base.join("backend").exists());
+    }
+
+    #[tokio::test]
+    async fn recovery_errors_exclude_server_supplied_text_and_existing_secret_storage_is_kept() {
+        let mock = MockHomeserver::with_routes(vec![], |method, path, _| {
+            if method == "GET" && path.ends_with("/m.secret_storage.default_key") {
+                Some((200, json!({ "key": "fixture-key-id" })))
+            } else if method == "GET" && path.ends_with("/m.secret_storage.key.fixture-key-id") {
+                Some((403, json!({ "errcode": "M_FORBIDDEN", "error": "fixture-private-recovery-key" })))
+            } else {
+                None
+            }
+        });
+        let client = build_login_client(&mock.url).await.unwrap();
+        client.restore_session(MatrixSession {
+            meta: SessionMeta {
+                user_id: "@alice:example.com".try_into().unwrap(),
+                device_id: "DEV".into(),
+            },
+            tokens: SessionTokens { access_token: "fixture-access-token".to_owned(), refresh_token: None },
+        }).await.unwrap();
+        let state = BackendState::default();
+        install_test_client(&state, client);
+        let error = backend_recover(&state, "fixture-private-recovery-key").await.unwrap_err();
+        assert_eq!(error, "recover: could not unlock secret storage");
+        let error = backend_enable_recovery(&state, Some("fixture-private-recovery-key")).await.unwrap_err();
+        assert_eq!(error, "enable recovery: secret storage already exists");
+        assert!(!mock.requests().iter().any(|request| request.starts_with("PUT")));
     }
 
     #[tokio::test]

@@ -66,29 +66,32 @@ export const planNativeMigration = (input: MigrationInput): MigrationPlan => {
 export type RecoveryStep =
   /** Keys are in place: history readable, the JS data may be cleaned up. */
   | 'done'
+  /** Secret storage is unlocked but the server has no room key backup. */
+  | 'unlocked_without_backup'
   /** A backup exists: ask for the recovery key or passphrase (`backend_recover`). */
   | 'enter_recovery_key'
-  /** No backup anywhere: offer to verify with another device, then to set up recovery. */
+  /** No secret storage or key backup: offer to set up recovery. */
   | 'verify_or_set_up'
   /** The SDK has not settled yet (or the server was unreachable): ask again shortly. */
   | 'wait';
 
 /** The next step of the new native device towards a readable history. */
 export const recoveryStep = (state: BackendEncryptionState): RecoveryStep => {
-  if (
-    state.recovery === 'enabled' &&
-    (state.backup === 'enabled' || state.backup === 'downloading')
-  ) {
+  const backupUnlocked = state.backup === 'enabled' || state.backup === 'downloading';
+  if (backupUnlocked && (state.recovery === 'enabled' || state.recovery === 'incomplete')) {
     return 'done';
+  }
+  if (state.recovery === 'enabled') {
+    if (state.backupOnServer === false) return 'unlocked_without_backup';
+  }
+  if (state.recovery === 'disabled' && (state.backupOnServer === false || backupUnlocked)) {
+    return 'verify_or_set_up';
   }
   if (
     state.recovery === 'incomplete' ||
     (state.backupOnServer === true && state.recovery !== 'enabled')
   ) {
     return 'enter_recovery_key';
-  }
-  if (state.recovery === 'disabled' && state.backupOnServer === false) {
-    return state.deviceVerified ? 'done' : 'verify_or_set_up';
   }
   return 'wait';
 };

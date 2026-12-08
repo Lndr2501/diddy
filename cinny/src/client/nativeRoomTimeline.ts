@@ -152,7 +152,11 @@ export class NativeRoomTimeline {
   /** Opens a room: the newest page, unless it is loaded already. */
   async open(roomId: string): Promise<void> {
     this.set({ ...this.state, ...switchActiveRoom(this.state, roomId) });
-    if (Object.prototype.hasOwnProperty.call(this.state.messagesByRoom, roomId)) return;
+    const cached = this.state.messagesByRoom[roomId];
+    if (cached) {
+      if (cached.some((message) => message.utd)) this.refreshNewest(roomId);
+      return;
+    }
     await this.fetchPage(roomId, null, true);
   }
 
@@ -330,10 +334,12 @@ export class NativeRoomTimeline {
       if (event.roomIds.length || event.invitedRoomIds?.length || event.leftRoomIds?.length) {
         this.loadRooms().catch((err) => this.fail(err, 'rooms'));
       }
-    } else if (event.type === 'room_keys') {
+    } else if (event.type === 'recovery_unlocked' || event.type === 'room_keys') {
       const active = this.state.activeRoomId;
       const undecrypted = active && (this.state.messagesByRoom[active] ?? []).some((m) => m.utd);
-      if (active && undecrypted && event.roomIds.includes(active)) this.refreshNewest(active);
+      if (active && undecrypted && (event.type === 'recovery_unlocked' || event.roomIds.includes(active))) {
+        this.refreshNewest(active);
+      }
     }
   }
 

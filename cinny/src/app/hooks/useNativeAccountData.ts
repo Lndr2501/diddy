@@ -177,9 +177,19 @@ export function useNativeEncryptionState(
 
   useEffect(() => {
     if (!session) return undefined;
+    let lastSyncRefresh = Date.now();
     return session.subscribe((evt) => {
-      if (evt.type === 'room_keys' || evt.type === 'sync') refresh();
+      if (evt.type === 'recovery_unlocked' || evt.type === 'recovery_enabled') refresh();
       else if (evt.type === 'stopped') setData(undefined);
+      else if (
+        (evt.type === 'room_keys' || evt.type === 'sync') &&
+        Date.now() - lastSyncRefresh >= 15_000
+      ) {
+        // Checking encryption state queries the server. Batch sync-driven refreshes now that
+        // the login security banner stays mounted while chat is open.
+        lastSyncRefresh = Date.now();
+        refresh();
+      }
     });
   }, [session, refresh]);
 

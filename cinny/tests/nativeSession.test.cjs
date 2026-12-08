@@ -358,6 +358,7 @@ test('#296: token login, local logout, recovery calls and soft logout', async ()
   const identity = await session.loginWithToken('https://hs', 'tok', 'Diddy');
   assert.equal(identity.deviceId, 'SSO');
   await session.recover('EsT0 key');
+  assert.ok(events.some((event) => event.type === 'recovery_unlocked'));
   assert.deepEqual(plain(sidecar.calls.find((c) => c.cmd === 'backend_recover').args), {
     key: 'EsT0 key',
     session: 3,
@@ -375,4 +376,38 @@ test('#296: token login, local logout, recovery calls and soft logout', async ()
   assert.deepEqual(plain(sidecar.calls.filter((c) => c.cmd === 'backend_logout').pop().args), {
     localOnly: true,
   });
+});
+
+test('private inputs never reach rejected login or recovery messages or session events', async () => {
+  const password = 'fixture-password';
+  const token = 'fixture-login-token';
+  const key = '  fixture-recovery-passphrase  ';
+  const sidecar = fakeSidecar({
+    backend_info: () => ({
+      protocol: 2,
+      commands: [...STAGE1_COMMANDS, 'backend_login_token', 'backend_recover'],
+      session: 0,
+      active: false,
+    }),
+    backend_login: () => { throw new Error(`login: M_FORBIDDEN: ${password}`); },
+    backend_login_token: () => { throw new Error(`login: M_FORBIDDEN: ${token}`); },
+    backend_recover: ({ key: value }) => { throw new Error(`bad recovery key ${value.trim()}`); },
+  });
+  const session = sessionWith(sidecar);
+  const events = [];
+  session.subscribe((event) => events.push(event));
+  await assert.rejects(session.login('https://hs', 'a', password, 'D'), {
+    code: 'auth_failed',
+    message: 'Could not log in',
+  });
+  await assert.rejects(session.loginWithToken('https://hs', token, 'D'), {
+    code: 'auth_failed',
+    message: 'Could not log in',
+  });
+  await session.restore('https://hs', '@a:hs');
+  await assert.rejects(session.recover(key), { message: 'Could not unlock secret storage' });
+  assert.equal(sidecar.calls.find((call) => call.cmd === 'backend_recover').args.key, key);
+  assert.ok(events.every((event) => !JSON.stringify(event).includes('fixture-')));
+  assert.ok(!events.some((event) => event.type === 'recovery_unlocked'));
+  await session.stop();
 });
