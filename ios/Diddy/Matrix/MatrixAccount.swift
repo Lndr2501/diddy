@@ -228,7 +228,7 @@ final class MatrixAccount: ObservableObject, Identifiable {
     private var nextRoomInfoGeneration: UInt64 = 0
     /// Servers' channels read by `loadEveryServersChannels`, applied in one go when all are in.
     private var stagedChannels: [String: (gen: UInt64, voice: Set<String>, categories: [ChannelCategory])] = [:]
-    private var channelGeneration: [String: UInt64] = [:]
+    private var publishedChannelGeneration: [String: UInt64] = [:]
     private var nextChannelGeneration: UInt64 = 0
     /// RoomInfo subscriptions per room. The room list only fires for "notable" changes, and people
     /// joining or leaving a call are not among them, so these keep the voice rosters live.
@@ -307,7 +307,7 @@ final class MatrixAccount: ObservableObject, Identifiable {
         roomInfoFlush = nil
         pendingRoomInfos = [:]
         roomInfoGeneration = [:]
-        channelGeneration = [:]
+        publishedChannelGeneration = [:]
         stagedChannels = [:]
         retentionGenerations = [:]
         await syncService?.stop()
@@ -452,6 +452,7 @@ final class MatrixAccount: ObservableObject, Identifiable {
         guard !pendingRoomInfos.isEmpty else { return }
         let infos = pendingRoomInfos
         pendingRoomInfos = [:]
+        let knownIds = Set(roomObjects.map { roomId(of: $0) })
         var positions: [String: Int] = [:]
         positions.reserveCapacity(rooms.count)
         for (index, room) in rooms.enumerated() where positions[room.id] == nil { positions[room.id] = index }
@@ -459,7 +460,11 @@ final class MatrixAccount: ObservableObject, Identifiable {
         var changed = false
         var calls: [RoomSummary] = []
         for (id, info) in infos {
-            guard let index = positions[id] else { continue }
+            guard let index = positions[id] else {
+                // Keep updates for rooms still waiting on their first summary rebuild.
+                if knownIds.contains(id) { pendingRoomInfos[id] = info }
+                continue
+            }
             let summary = makeSummary(info, lastMessage: next[index].lastMessage, lastActivity: next[index].lastActivity)
             if next[index] != summary {
                 next[index] = summary
@@ -509,6 +514,23 @@ final class MatrixAccount: ObservableObject, Identifiable {
         )
     }
 
+    /// Keeps the newer preview date when combining an in-flight room read with a live summary.
+    private static func mergePreview(
+        liveMessage: String?, liveDate: Date?,
+        readMessage: String?, readDate: Date?
+    ) -> (message: String?, date: Date?) {
+        if let readDate {
+            if liveDate.map({ readDate >= $0 }) ?? true {
+                return (readMessage, readDate)
+            }
+            return (liveMessage, liveDate)
+        }
+        if liveMessage == nil && liveDate == nil {
+            return (readMessage, nil)
+        }
+        return (liveMessage, liveDate)
+    }
+
     private func scheduleSummaryRebuild() {
         summaryTask?.cancel()
         let snapshot = roomObjects
@@ -545,19 +567,17 @@ final class MatrixAccount: ObservableObject, Identifiable {
                     let date = read.latest.flatMap { Self.date(of: $0) }
                     if infoAdvanced {
                         // A newer RoomInfo (for instance an incoming call) arrived during `readRooms`:
-                        // keep its live fields and only attach the freshly read message preview.
+                        // keep its live fields and never regress `lastActivity` to an older/missing read.
                         stillDirty.insert(roomId)
-                        if let pending = self.pendingRoomInfos[roomId] {
-                            result[index] = self.makeSummary(pending, lastMessage: last, lastActivity: date)
-                        } else if var live = self.roomsById[roomId] {
-                            if let date {
-                                if live.lastActivity.map({ date >= $0 }) ?? true {
-                                    live.lastMessage = last
-                                    live.lastActivity = date
-                                }
-                            } else if live.lastMessage == nil {
-                                live.lastMessage = last
-                            }
+                        let existing = self.roomsById[roomId]
+                        let merged = Self.mergePreview(
+                            liveMessage: existing?.lastMessage, liveDate: existing?.lastActivity,
+                            readMessage: last, readDate: date)
+                        if let pending = self.pendingRoomInfos.removeValue(forKey: roomId) {
+                            result[index] = self.makeSummary(pending, lastMessage: merged.message, lastActivity: merged.date)
+                        } else if var live = existing {
+                            live.lastMessage = merged.message
+                            live.lastActivity = merged.date
                             result[index] = live
                         } else {
                             result[index] = self.makeSummary(read.info, lastMessage: last, lastActivity: date)
@@ -567,7 +587,7 @@ final class MatrixAccount: ObservableObject, Identifiable {
                     }
                 } else if infoAdvanced, let prior = result[index] {
                     stillDirty.insert(roomId)
-                    if let pending = self.pendingRoomInfos[roomId] {
+                    if let pending = self.pendingRoomInfos.removeValue(forKey: roomId) {
                         result[index] = self.makeSummary(pending, lastMessage: prior.lastMessage, lastActivity: prior.lastActivity)
                     } else if let live = self.roomsById[roomId] {
                         result[index] = live
@@ -829,20 +849,32 @@ final class MatrixAccount: ObservableObject, Identifiable {
         spaces = await spaceService.topLevelJoinedSpaces()
     }
 
-    private func bumpChannelGeneration(_ spaceId: String) -> UInt64 {
-        nextChannelGeneration &+= 1
-        channelGeneration[spaceId] = nextChannelGeneration
+    private func takeChannelGeneration() -> UInt64 {
+        nextChannelGeneration += 1
         return nextChannelGeneration
+    }
+
+    private func publishChannels(spaceId: String, gen: UInt64, voice: Set<String>, categories loadedCategories: [ChannelCategory]) {
+        publishedChannelGeneration[spaceId] = gen
+        // Only real changes are published: each one redraws every view of the account.
+        if !voice.isSubset(of: voiceRoomIds) { voiceRoomIds.formUnion(voice) }
+        if categories[spaceId] != loadedCategories { categories[spaceId] = loadedCategories }
+        if !loadedServers.contains(spaceId) { loadedServers.insert(spaceId) }
     }
 
     /// Loads the channels of a server: its rooms, and the rooms of each sub-space as a category.
     func loadChannels(spaceId: String) async {
-        let gen = bumpChannelGeneration(spaceId)
-        guard let loaded = await fetchChannels(spaceId: spaceId), channelGeneration[spaceId] == gen else { return }
-        // Only real changes are published: each one redraws every view of the account.
-        if !loaded.voice.isSubset(of: voiceRoomIds) { voiceRoomIds.formUnion(loaded.voice) }
-        if categories[spaceId] != loaded.categories { categories[spaceId] = loaded.categories }
-        if !loadedServers.contains(spaceId) { loadedServers.insert(spaceId) }
+        let gen = takeChannelGeneration()
+        guard let loaded = await fetchChannels(spaceId: spaceId) else { return }
+        let published = publishedChannelGeneration[spaceId] ?? 0
+        // If a concurrent batch already fetched an even newer snapshot for this server, publish it
+        // now so manual refreshes never return before the UI reflects the server's channels.
+        if let staged = stagedChannels.removeValue(forKey: spaceId), staged.gen > max(gen, published) {
+            publishChannels(spaceId: spaceId, gen: staged.gen, voice: staged.voice, categories: staged.categories)
+            return
+        }
+        guard gen > published else { return }
+        publishChannels(spaceId: spaceId, gen: gen, voice: loaded.voice, categories: loaded.categories)
     }
 
     /// A server's voice rooms and channel categories, read without changing anything yet.
@@ -864,10 +896,11 @@ final class MatrixAccount: ObservableObject, Identifiable {
 
     /// For `loadEveryServersChannels`: reads one server and keeps the answer for the batch.
     private func stageChannels(spaceId: String) async {
-        let gen = bumpChannelGeneration(spaceId)
-        if let loaded = await fetchChannels(spaceId: spaceId), channelGeneration[spaceId] == gen {
-            stagedChannels[spaceId] = (gen: gen, voice: loaded.voice, categories: loaded.categories)
-        }
+        let gen = takeChannelGeneration()
+        guard let loaded = await fetchChannels(spaceId: spaceId),
+              gen > (publishedChannelGeneration[spaceId] ?? 0),
+              gen > (stagedChannels[spaceId]?.gen ?? 0) else { return }
+        stagedChannels[spaceId] = (gen: gen, voice: loaded.voice, categories: loaded.categories)
     }
 
     private func fetchVoiceRooms(inSpace spaceId: String) async -> Set<String> {
@@ -946,7 +979,8 @@ final class MatrixAccount: ObservableObject, Identifiable {
         var voice = voiceRoomIds
         var allCategories = categories
         var loaded = loadedServers
-        for (spaceId, entry) in staged where channelGeneration[spaceId] == entry.gen {
+        for (spaceId, entry) in staged where entry.gen > (publishedChannelGeneration[spaceId] ?? 0) {
+            publishedChannelGeneration[spaceId] = entry.gen
             voice.formUnion(entry.voice)
             allCategories[spaceId] = entry.categories
             loaded.insert(spaceId)

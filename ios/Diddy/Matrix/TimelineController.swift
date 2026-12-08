@@ -210,12 +210,12 @@ final class TimelineController: ObservableObject {
         guard let timeline, !loading, !reachedStart else { return }
         loading = true
         defer { loading = false }
-        let genBefore = diffGeneration
+        let genBefore = prependGeneration
         let end = try? await timeline.paginateBackwards(numEvents: 40)
         // The SDK delivers diffs asynchronously on the listener thread; yield briefly if its
-        // MainActor hop has not landed yet so `loadOlderMessages()` sees the new rows.
-        if end == false, diffGeneration == genBefore {
-            for _ in 0..<5 where diffGeneration == genBefore && !Task.isCancelled {
+        // MainActor hop has not landed yet so `loadOlderMessages()` and the scroll anchor see the new rows.
+        if end != nil, prependGeneration == genBefore {
+            for _ in 0..<5 where prependGeneration == genBefore && !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 15_000_000)
             }
         }
@@ -482,17 +482,31 @@ final class TimelineController: ObservableObject {
 
     /// A rebuild waiting for more diffs to arrive (see `apply`).
     private var rebuildTask: Task<Void, Never>?
-    /// Counts delivered timeline diff batches so `paginate()` can tell whether a page landed.
-    private var diffGeneration: UInt64 = 0
+    /// Counts diff batches that prepend or seed timeline items so `paginate()` ignores unrelated sync/decrypt diffs.
+    private var prependGeneration: UInt64 = 0
     /// When the rows were last rebuilt (`systemUptime`).
     private var lastRebuild: TimeInterval = 0
     private static let rebuildDelay: UInt64 = 40_000_000
 
+    private static func mayPrepend(_ diff: ListDiff<TimelineItem>, countBefore: Int) -> Bool {
+        switch diff {
+        case .pushFront, .reset: return true
+        case .insert(let index, _): return index <= 1
+        case .append, .pushBack: return countBefore == 0
+        case .clear, .popFront, .popBack, .set, .remove, .truncate: return false
+        }
+    }
+
     /// Pagination and decryption send bursts of diffs; the first is shown at once, the ones right
     /// after it are gathered for 40 ms and rebuilt together instead of once each.
     private func apply(_ diffs: [TimelineDiff]) {
-        diffGeneration &+= 1
-        for diff in diffs { ListDiff<TimelineItem>(diff).apply(to: &items) }
+        var sawPrepend = false
+        for diff in diffs {
+            let step = ListDiff<TimelineItem>(diff)
+            if Self.mayPrepend(step, countBefore: items.count) { sawPrepend = true }
+            step.apply(to: &items)
+        }
+        if sawPrepend { prependGeneration &+= 1 }
         let now = ProcessInfo.processInfo.systemUptime
         if rows.isEmpty || (rebuildTask == nil && now - lastRebuild >= 0.04) {
             rebuild()

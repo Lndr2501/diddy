@@ -31,7 +31,11 @@ extension MatrixAccount {
     func roomRetention(_ roomId: String) async -> Int64?? {
         let gen = bumpRetentionGeneration(roomId)
         let result = await readRetention(roomId)
-        if let lifetime = result, retentionGenerations[roomId] == gen {
+        guard retentionGenerations[roomId] == gen else {
+            if let known = retentionLifetimes[roomId] { return .some(known) }
+            return nil
+        }
+        if let lifetime = result {
             rememberRetention(lifetime, roomId)
         }
         return result
