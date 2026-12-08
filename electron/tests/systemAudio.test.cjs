@@ -79,13 +79,26 @@ test('two 10 ms helper blocks go out as one 20 ms message', async () => {
   assert.equal(port.sent[0].buffer.byteLength, MESSAGE_BYTES);
   env.capture.close();
 });
-test('PCM before READY is not sent', async () => {
+test('PCM before READY is not sent, and a split first block stays aligned after READY', async () => {
   const env = setup();
   const pending = env.capture.start();
-  env.children[0].stdout.emit('data', Buffer.alloc(MESSAGE_BYTES));
-  assert.equal(env.channels[0].port1.sent.length, 0);
+  const child = env.children[0];
+  const port = env.channels[0].port1;
+  // full block before READY is dropped without shifting alignment
+  child.stdout.emit('data', Buffer.alloc(MESSAGE_BYTES, 9));
+  assert.equal(port.sent.length, 0);
+  // partial block split across READY stays aligned with the remainder
+  child.stdout.emit('data', Buffer.alloc(7, 1));
+  child.stderr.emit('data', Buffer.from('READY\n'));
+  await pending;
+  assert.equal(port.sent.length, 0);
+  child.stdout.emit('data', Buffer.concat([Buffer.alloc(MESSAGE_BYTES - 7, 2), Buffer.alloc(MESSAGE_BYTES, 3)]));
+  assert.equal(port.sent.length, 2);
+  assert.equal(port.sent[0][0], 1);
+  assert.equal(port.sent[0][6], 1);
+  assert.equal(port.sent[0][7], 2);
+  assert.equal(port.sent[1][0], 3);
   env.capture.close();
-  await assert.rejects(pending);
 });
 test('old stops, exits and PCM cannot interfere with a newer share', async () => {
   const env = setup(); const first = await env.start(); const second = await env.start();
@@ -180,7 +193,7 @@ test('an exit without the pipes ever closing still fails, after a bounded wait',
 });
 test('system audio support: Linux always, Windows from build 19041 with the helper, never elsewhere', () => {
   assert.deepEqual(systemAudioSupport({ platform: 'linux' }), { available: true });
-  assert.deepEqual(systemAudioSupport({ platform: 'darwin' }), { available: false });
+  assert.deepEqual(systemAudioSupport({ platform: 'freebsd' }), { available: false });
   for (const release of ['10.0.19041', '10.0.19045', '10.0.22631', '10.0.26100']) {
     assert.deepEqual(systemAudioSupport({ platform: 'win32', release }), { available: true });
   }

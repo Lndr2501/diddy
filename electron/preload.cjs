@@ -12,6 +12,10 @@ contextBridge.exposeInMainWorld('__TAURI_INTERNALS__', {
   },
 });
 
+// Tells the page which shell it runs in: on macOS it may be Electron (this) or the Tauri/WKWebView
+// build, and some behaviour (Chromium microphone, shell commands) depends on that, not on the OS.
+contextBridge.exposeInMainWorld('__DIDDY_SHELL__', 'electron');
+
 const connection = ipcRenderer.sendSync('diddy:connection');
 if (connection) {
   contextBridge.exposeInMainWorld('__DIDDY_CONNECTION__', Object.freeze(connection));

@@ -104,7 +104,9 @@ private struct ChatContent: View {
     @State private var sending = false
     @State private var draftLoaded = false
     @AppStorage(ChatSettings.editorToolbarKey) private var showFormatToolbar = false
-    @StateObject private var recorder = VoiceRecorder()
+    /// Held, not observed: only the microphone button and the recording bar watch it, so starting
+    /// and stopping a recording does not redraw every message (VoiceRecordingOverlay).
+    @State private var recorder = VoiceRecorder()
     @State private var showMembers = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(MemberPanel.key) private var memberPanelOpen = true
@@ -215,7 +217,9 @@ private struct ChatContent: View {
                     onMoreReactions: { closeActions(); reactingTo = row },
                     onClose: closeActions
                 ) {
-                    actions(for: row)
+                    TimelineNavObserver(nav: controller.nav) { _ in
+                        actions(for: row)
+                    }
                 }
                 .transition(.opacity)
             }
@@ -337,12 +341,12 @@ private struct ChatContent: View {
             if Sounds.shared.openRoomId == roomId { Sounds.shared.openRoomId = nil }
         }
         .task { packs = await ComposerServices.packs(account: account, roomId: roomId) }
-        .task {
-            await account.loadDiddyProfiles()
-            await memberStore.load(account: account, roomId: roomId)
-            if let levels = try? await controller.room.getPowerLevels() {
-                canSend = levels.canOwnUserSendMessage(message: .roomMessage)
-            }
+        // Side by side, not one after the other: the members do not wait for the Diddy profiles.
+        .task { await account.loadDiddyProfiles() }
+        .task { await memberStore.load(account: account, roomId: roomId) }
+        // Read with the timeline's other power levels (TimelineNavModel.start), not asked again here.
+        .onReceive(controller.nav.$canSendMessages) { value in
+            if canSend != value { canSend = value }
         }
     }
 
@@ -363,7 +367,9 @@ private struct ChatContent: View {
                             .task(id: controller.rows.count) { await loadOlder() }
                     }
                     ForEach(controller.rows) { row in
-                        if dividerRowId == row.id { NewMessagesDivider() }
+                        // These watch the read marker, threads and pins themselves; a read receipt
+                        // then redraws them, not the whole list (TimelineNavModel).
+                        NewMessagesDividerSlot(nav: controller.nav, rowId: row.id)
                         MessageRowView(
                             row: row,
                             account: account,
@@ -391,12 +397,13 @@ private struct ChatContent: View {
                         .simultaneousGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in openActions(for: row) })
                         .simultaneousGesture(TapGesture(count: 2).onEnded { quickLove(row) },
                                              including: Self.doubleTapReacts(row) ? .all : .subviews)
-                        if let info = controller.nav.snapshot.threads[row.id], let eventId = row.remoteEventId {
-                            ThreadSummaryButton(info: info) { navSheet = .thread(root: eventId) }
+                        RowNavMarkers(nav: controller.nav, rowId: row.id, eventId: row.remoteEventId) { root in
+                            navSheet = .thread(root: root)
                         }
-                        if controller.nav.isPinned(row.remoteEventId) { PinnedMarker() }
                     }
-                    followingLine
+                    FollowingLineSlot(nav: controller.nav, account: account, roomId: roomId) { latest in
+                        navSheet = .readers(eventId: latest)
+                    }
                     // Room for the floating "is typing" pill, so it never covers the last message.
                     Color.clear.frame(height: 14).id("bottom")
                         .onAppear {
@@ -521,8 +528,6 @@ private struct ChatContent: View {
 
     // MARK: Moving around the chat
 
-    private var dividerRowId: String? { controller.nav.dividerRowId(me: account.userId) }
-
     /// One page of older messages at a time; the anchor keeps what is on screen where it is, also
     /// during a fling, instead of jumping back to the old top row afterwards.
     private func loadOlder() async {
@@ -557,22 +562,6 @@ private struct ChatContent: View {
 
     private func showReactors(of row: MessageRow, key: String) {
         navSheet = .reactions(key: key, senders: controller.nav.snapshot.reactionSenders[row.id]?[key] ?? [])
-    }
-
-    /// Who has read the newest message: small pictures at the right under the last message. The
-    /// row keeps its height when nobody has read it yet, so the chat does not jump.
-    private var followingLine: some View {
-        let readers = controller.nav.latestReaders
-        return ZStack(alignment: .trailing) {
-            Color.clear
-            if !readers.isEmpty {
-                TimelineFollowingLine(userIds: readers, account: account) {
-                    if let latest = controller.nav.latestShownEventId { navSheet = .readers(eventId: latest) }
-                }
-                .onAppear { account.resolveProfiles(readers, in: roomId) }
-            }
-        }
-        .frame(height: 20)
     }
 
     private func reply(to row: MessageRow) {
@@ -894,7 +883,7 @@ private struct ChatContent: View {
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
         .background(RoundedRectangle(cornerRadius: ComposerEditor.minHeight / 2 + 3, style: .continuous).fill(Theme.input))
-        .overlay { if recorder.isActive { VoiceRecordingBar(recorder: recorder, onSend: sendVoice) } }
+        .overlay { VoiceRecordingOverlay(recorder: recorder, onSend: sendVoice) }
         .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 8)
@@ -1516,10 +1505,6 @@ struct MessageRowView: View, Equatable {
                     if !row.previewURLs.isEmpty {
                         LinkPreviewStrip(urls: row.previewURLs, account: account, encrypted: row.previewsLocal,
                                          onImage: onImage)
-                            // Says the strip really reached the screen. A card loads only once it is
-                            // visible, so without this an empty log cannot tell "never on screen"
-                            // from "loaded, but nothing to show".
-                            .onAppear { DiagLog.shared.write("link preview: \(row.id) card on screen") }
                     }
                     if !row.reactions.isEmpty { reactions }
                 }
@@ -1528,10 +1513,10 @@ struct MessageRowView: View, Equatable {
             .padding(.horizontal, ChatStyle.edgePadding)
         }
         .padding(.top, row.showsHeader ? ChatStyle.groupTopPadding : ChatStyle.continuationTopPadding)
-        .padding(.bottom, mentionsMe ? 4 : 0)
-        .background(mentionsMe ? Theme.accent.opacity(0.1) : .clear)
+        .padding(.bottom, row.mentionsMe ? 4 : 0)
+        .background(row.mentionsMe ? Theme.accent.opacity(0.1) : .clear)
         .overlay(alignment: .leading) {
-            if mentionsMe { Rectangle().fill(Theme.accent).frame(width: 3) }
+            if row.mentionsMe { Rectangle().fill(Theme.accent).frame(width: 3) }
         }
         .opacity(row.isPending ? 0.6 : 1)
     }
@@ -1548,7 +1533,7 @@ struct MessageRowView: View, Equatable {
         case .text where row.location != nil:
             if let location = row.location { LocationMessageView(location: location) }
         case .text(let text):
-            textBody(text, rich: row.rich, italic: row.richItalic)
+            textBody(text, rich: row.rich, italic: row.richItalic, mentioned: row.mentionedUserIds)
         case .image(let source, let name, let width, let height) where row.isSticker:
             StickerView(source: source, name: name, width: width, height: height, account: account)
         case .image(let source, _, let width, let height):
@@ -1580,7 +1565,8 @@ struct MessageRowView: View, Equatable {
     }
 
     /// A message's text, formatted when it has formatting, with "(edited)" after it.
-    private func textBody(_ text: String, rich: RichSource?, italic: Bool) -> some View {
+    /// `mentioned`: the people in `text` when the row already knows them (the message body).
+    private func textBody(_ text: String, rich: RichSource?, italic: Bool, mentioned: [String]? = nil) -> some View {
         Group {
             if let rich {
                 RichMessageBody(source: rich, italic: italic, edited: row.isEdited, account: account, onLink: handleLink)
@@ -1592,7 +1578,7 @@ struct MessageRowView: View, Equatable {
             }
         }
         .onAppear {
-            let unknown = MentionText.userIds(in: text).filter { account.profiles[$0] == nil }
+            let unknown = (mentioned ?? MentionText.userIds(in: text)).filter { account.profiles[$0] == nil }
             if !unknown.isEmpty { account.resolveProfiles(unknown, in: roomId) }
         }
     }
@@ -1646,12 +1632,6 @@ struct MessageRowView: View, Equatable {
         .padding(.top, 2)
     }
 
-    /// True when the message names you or the whole room, which Discord marks with a coloured bar.
-    private var mentionsMe: Bool {
-        guard !row.isOwn, case .text(let text) = row.body else { return false }
-        return text.contains("@room") || MentionText.userIds(in: text).contains(account.userId)
-    }
-
     /// The message with mentions as highlighted names. Bare ids (how Diddy desktop writes them into
     /// the plain body) are first turned into links named after the person.
     private func rendered(_ text: String) -> AttributedString {
@@ -1679,12 +1659,30 @@ struct MessageRowView: View, Equatable {
 
     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
-    /// Markdown plus tappable bare links, which Markdown alone leaves as plain text.
+    /// Markdown plus tappable bare links, which Markdown alone leaves as plain text. Depends on the
+    /// text only, so it is kept: a row drawn again (scrolling back, a reaction) does not parse again.
     private static func markdown(_ text: String) -> AttributedString {
-        guard let parsed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-        else { return withBareLinks(AttributedString(text)) }
-        return withBareLinks(withSafeLinks(parsed))
+        if let hit = markdownCache.object(forKey: text as NSString) { return hit.value }
+        let result: AttributedString
+        if let parsed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            result = withBareLinks(withSafeLinks(parsed))
+        } else {
+            result = withBareLinks(AttributedString(text))
+        }
+        markdownCache.setObject(MarkdownResultBox(result), forKey: text as NSString)
+        return result
     }
+
+    private final class MarkdownResultBox {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private static let markdownCache: NSCache<NSString, MarkdownResultBox> = {
+        let cache = NSCache<NSString, MarkdownResultBox>()
+        cache.countLimit = 1000
+        return cache
+    }()
 
     /// Link schemes a tap may open. Anything else in someone's message (tel:, sms:, file:, other
     /// apps' URL schemes, ...) stays as plain text with the rest of the formatting intact.
@@ -1706,6 +1704,9 @@ struct MessageRowView: View, Equatable {
     private static func withBareLinks(_ parsed: AttributedString) -> AttributedString {
         var result = parsed
         let plain = String(result.characters)
+        // A web link has a ":" (like RichTextBuilder) or starts with "www.": most chat lines skip
+        // the detector.
+        guard plain.contains(":") || plain.range(of: "www.", options: .caseInsensitive) != nil else { return parsed }
         let matches = linkDetector?.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) ?? []
         for match in matches {
             guard let url = match.url, tappableSchemes.contains(url.scheme?.lowercased() ?? ""),
@@ -1948,4 +1949,15 @@ private struct ComposerObserver<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View { content() }
+}
+
+/// The recording bar over the composer while a voice message is recorded. Observes the recorder
+/// here, so its start and stop redraw this overlay and not the chat with every message.
+private struct VoiceRecordingOverlay: View {
+    @ObservedObject var recorder: VoiceRecorder
+    let onSend: () async -> Void
+
+    var body: some View {
+        if recorder.isActive { VoiceRecordingBar(recorder: recorder, onSend: onSend) }
+    }
 }

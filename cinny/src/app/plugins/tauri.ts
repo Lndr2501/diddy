@@ -13,12 +13,27 @@ const getTauri = (): TauriInternals | undefined =>
 export const canInvoke = (): boolean => getTauri() !== undefined;
 
 /**
- * Whether the shell offers the Tauri dialog and file plugins (macOS). The Linux shell (Electron)
- * has the same `invoke` but not these plugins; there the browser download with its own save
- * window is used instead (#175).
+ * Whether the desktop shell is Electron (Linux, Windows and macOS), which sets `__DIDDY_SHELL__` in
+ * its preload. On macOS the shell may also be the Tauri build (WKWebView), so the operating system
+ * alone does not say which commands exist.
  */
-export const canSaveWithDialog = (): boolean =>
-  canInvoke() && typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
+export const isElectronShell = (): boolean =>
+  typeof window !== 'undefined' &&
+  (window as unknown as { __DIDDY_SHELL__?: unknown }).__DIDDY_SHELL__ === 'electron';
+
+/** The Tauri shell on macOS (WKWebView, native microphone, overlay title bar, Tauri plugins). */
+export const isTauriMacShell = (): boolean =>
+  canInvoke() &&
+  !isElectronShell() &&
+  typeof navigator !== 'undefined' &&
+  /mac/i.test(navigator.platform);
+
+/**
+ * Whether the shell offers the Tauri dialog and file plugins (macOS Tauri). The Electron shell
+ * (also on macOS) has the same `invoke` but not these plugins; there the browser download with its
+ * own save window is used instead (#175).
+ */
+export const canSaveWithDialog = (): boolean => isTauriMacShell();
 
 export const invoke = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
   const tauri = getTauri();

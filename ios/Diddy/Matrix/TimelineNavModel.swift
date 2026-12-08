@@ -32,6 +32,12 @@ final class TimelineNavModel: ObservableObject {
     @Published private(set) var canPin = false
     @Published private(set) var canRedactOther = false
     @Published private(set) var canRedactOwn = true
+    /// Whether you may write here; read with the other power levels, so the chat asks only once.
+    @Published private(set) var canSendMessages = true
+    /// The row "New Messages" goes above, worked out once per update instead of per row drawn.
+    @Published private(set) var newDividerRowId: String?
+    /// Your user id, from the last `update`.
+    private var me: String?
 
     private var infoHandle: TaskHandle?
     private var started = false
@@ -47,11 +53,14 @@ final class TimelineNavModel: ObservableObject {
         if let info = try? await room.roomInfo() {
             readUpTo = info.fullyReadEventId
             pinned = info.pinnedEventIds
+            refreshDivider()
         }
         if let levels = try? await room.getPowerLevels() {
             canPin = levels.canOwnUserPinUnpin()
             canRedactOther = levels.canOwnUserRedactOther()
             canRedactOwn = levels.canOwnUserRedactOwn()
+            let canSend = levels.canOwnUserSendMessage(message: .roomMessage)
+            if canSend != canSendMessages { canSendMessages = canSend }
         }
         infoHandle = room.subscribeToRoomInfoUpdates(listener: RoomInfoUpdates { [weak self] info in
             let ids = info.pinnedEventIds
@@ -153,7 +162,15 @@ final class TimelineNavModel: ObservableObject {
             if !nav.reactions.isEmpty { next.reactionSenders[id] = nav.reactions }
         }
         itemCache = cache
+        self.me = me
         if next != snapshot { snapshot = next }
+        refreshDivider()
+    }
+
+    private func refreshDivider() {
+        guard let me else { return }
+        let id = TimelineNav.newDividerRowId(snapshot.entries, readUpTo: readUpTo, me: me)
+        if id != newDividerRowId { newDividerRowId = id }
     }
 
     private static func info(of summary: ThreadSummary) -> ThreadInfo {

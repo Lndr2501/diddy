@@ -15,6 +15,8 @@ const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
 
 const CHROMIUM_WINDOWS =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36';
+const CHROMIUM_MAC =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Diddy/1.0 Chrome/142.0.0.0 Electron/45.0.0 Safari/537.36';
 const WEBKIT_MAC =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)';
 
@@ -81,6 +83,13 @@ test('Chromium: the microphone gets its own 48 kHz context without an output dev
 test('WebKit on the Mac keeps the shared context (no second CoreAudio client)', () => {
   assert.equal(setup({ userAgent: WEBKIT_MAC }).getMicAudioContext().shared, true);
   assert.equal(setup({ userAgent: WEBKIT_MAC }).created.length, 0);
+});
+
+test('Chromium on the Mac (Electron shell) gets an output-less context like Windows and Linux', () => {
+  const env = setup({ userAgent: CHROMIUM_MAC });
+  const ctx = env.getMicAudioContext();
+  assert.equal(ctx.shared, undefined);
+  assert.deepEqual({ ...ctx.options.sinkId }, { type: 'none' });
 });
 
 test('an engine without output selection keeps the shared context', () => {

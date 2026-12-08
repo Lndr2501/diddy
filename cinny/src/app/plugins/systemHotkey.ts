@@ -9,9 +9,8 @@
  * An older app without these commands: nothing happens, the key works while the window is focused.
  */
 import { AgentHotkey, canReadNatively, GlobalHotkeyInfo, parseGlobalHotkeyInfo } from './agentVoice/hotkey';
-import { canInvoke, invoke } from './tauri';
+import { canInvoke, invoke, isTauriMacShell } from './tauri';
 import { diag } from './diagnostics';
-import { isMacOS } from '../utils/user-agent';
 
 export type SystemHotkeySlot = 'push-to-talk';
 
@@ -30,8 +29,8 @@ type WatchOptions = {
 /** Starts watching; the returned function stops it (and unbinds). */
 export const watchSystemHotkey = ({ slot, hotkey, bind, onKey, onInfo }: WatchOptions): (() => void) => {
   if (!canInvoke() || !hotkey) return () => undefined;
-  const mac = isMacOS();
-  // macOS reads only some keys; Linux / Windows only what was bound
+  const mac = isTauriMacShell();
+  // macOS (Tauri) reads only some keys natively; Electron (incl. macOS) binds them via hotkey_bind
   if (mac ? !canReadNatively(hotkey) : !bind) return () => undefined;
 
   let stopped = false;

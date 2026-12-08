@@ -17,6 +17,8 @@ struct DiddyNameplateBackdrop: View {
     /// The colour the row sits on; the veil uses it.
     var surface: Color = Theme.sidebar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The list lies under the open chat (iPhone portrait): nothing moves there meanwhile.
+    @Environment(\.isCoveredByChat) private var covered
     @State private var picture: UIImage?
     @State private var videoURL: URL?
     @State private var flowing = false
@@ -24,6 +26,9 @@ struct DiddyNameplateBackdrop: View {
     @AppStorage(AvatarPrefs.nameplatesKey) private var nameplatesMove = true
 
     private var animate: Bool { nameplatesMove && !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled }
+    /// Whether it moves right now. Only drawing pauses while covered; what is loaded stays, so
+    /// the nameplate goes on at once when the chat is closed.
+    private var moving: Bool { animate && !covered }
 
     var body: some View {
         ZStack {
@@ -53,7 +58,7 @@ struct DiddyNameplateBackdrop: View {
         ZStack {
             if let colors = plate.backgroundColors?.compactMap({ Color(diddyHex: $0) }), colors.count > 1 {
                 let wash = plate.preset == nil ? colors.map { $0.opacity(0.45) } : colors
-                if plate.flow && animate {
+                if plate.flow && moving {
                     // A slowly sliding gradient, 220 % wide like the desktop animation.
                     GeometryReader { proxy in
                         LinearGradient(colors: wash, startPoint: .leading, endPoint: .trailing)
@@ -62,24 +67,26 @@ struct DiddyNameplateBackdrop: View {
                             .animation(.easeInOut(duration: 9).repeatForever(autoreverses: true), value: flowing)
                     }
                     .onAppear { flowing = true }
+                    // So it starts sliding again when it comes back.
+                    .onDisappear { flowing = false }
                 } else {
                     LinearGradient(colors: wash, startPoint: .leading, endPoint: .trailing)
                 }
             }
             if let videoURL, animate {
-                NameplateVideo(url: videoURL)
+                NameplateVideo(url: videoURL, playing: !covered)
             } else if let picture {
                 if let pos = plate.imagePos {
                     // the part of the picture the owner chose (focal point and zoom)
                     GeometryReader { proxy in
                         let place = pos.placement(imageWidth: picture.size.width, imageHeight: picture.size.height,
                                                   boxWidth: proxy.size.width, boxHeight: proxy.size.height)
-                        NameplatePicture(image: picture)
+                        NameplatePicture(image: picture, animating: moving)
                             .frame(width: place.width, height: place.height)
                             .position(x: place.x + place.width / 2, y: place.y + place.height / 2)
                     }
                 } else {
-                    NameplatePicture(image: picture)
+                    NameplatePicture(image: picture, animating: moving)
                 }
             }
         }
@@ -99,6 +106,19 @@ struct DiddyNameplateBackdrop: View {
         } else if let mxc = plate.imageMxc {
             picture = await media.picture(mxc: mxc, animated: animate, accountId: account.id, client: account.client)
         }
+    }
+}
+
+private struct CoveredByChatKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// True for the iPhone's lists while a chat lies over them (MainView's phone layout): looping
+    /// nameplate videos and gradients pause there instead of drawing unseen.
+    var isCoveredByChat: Bool {
+        get { self[CoveredByChatKey.self] }
+        set { self[CoveredByChatKey.self] = newValue }
     }
 }
 
@@ -124,6 +144,8 @@ extension View {
 /// A still or animated picture filling its box (`object-fit: cover`).
 private struct NameplatePicture: UIViewRepresentable {
     let image: UIImage
+    /// False holds an animated picture on its current frame.
+    var animating = true
 
     func makeUIView(context: Context) -> UIImageView {
         let view = UIImageView()
@@ -137,14 +159,18 @@ private struct NameplatePicture: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UIImageView, context: Context) {
-        view.image = image
-        if image.images != nil { view.startAnimating() }
+        // Held: only its first frame, a still picture, so nothing animates behind the chat.
+        let shown = animating ? image : (image.images?.first ?? image)
+        if view.image !== shown { view.image = shown }
+        if animating, image.images != nil { view.startAnimating() }
     }
 }
 
 /// A muted, looping, inline video.
 private struct NameplateVideo: UIViewRepresentable {
     let url: URL
+    /// False pauses the loop (the list is covered by a chat); it goes on where it stopped.
+    var playing = true
 
     final class PlayerView: UIView {
         override static var layerClass: AnyClass { AVPlayerLayer.self }
@@ -161,11 +187,18 @@ private struct NameplateVideo: UIViewRepresentable {
         view.looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
         view.playerLayer.player = player
         view.playerLayer.videoGravity = .resizeAspectFill
-        player.play()
+        if playing { player.play() }
         return view
     }
 
-    func updateUIView(_ view: PlayerView, context: Context) {}
+    func updateUIView(_ view: PlayerView, context: Context) {
+        guard let player = view.playerLayer.player else { return }
+        if playing, player.timeControlStatus == .paused {
+            player.play()
+        } else if !playing, player.timeControlStatus != .paused {
+            player.pause()
+        }
+    }
 
     static func dismantleUIView(_ view: PlayerView, coordinator: ()) {
         view.playerLayer.player?.pause()
@@ -187,44 +220,71 @@ actor DiddyNameplateMedia {
     private let cache = NSCache<NSString, UIImage>()
     private var files: [String: URL] = [:]
     private var failed: Set<String> = []
+    /// Downloads and decodes running now, shared by every row asking for the same nameplate.
+    private var pictureTasks: [String: Task<UIImage?, Never>] = [:]
+    private var fileTasks: [String: Task<URL?, Never>] = [:]
 
-    init() { cache.countLimit = 60 }
+    init() {
+        cache.countLimit = 60
+        // Animated nameplates keep up to 60 frames each; the cost is their decoded size in bytes.
+        cache.totalCostLimit = 32 * 1024 * 1024
+    }
 
     func picture(mxc: String, animated: Bool, accountId: String, client: Client) async -> UIImage? {
         let key = "\(accountId)|\(mxc)|\(animated)"
         if let cached = cache.object(forKey: key as NSString) { return cached }
-        guard !failed.contains(key), let data = await download(mxc: mxc, client: client) else {
-            failed.insert(key)
-            return nil
+        guard !failed.contains(key) else { return nil }
+        if let running = pictureTasks[key] { return await running.value }
+        let task = Task<UIImage?, Never> {
+            guard let data = await DiddyNameplateMedia.download(mxc: mxc, client: client) else { return nil }
+            // Decoded away from this actor, so other rows' cache hits do not wait for it.
+            return await Task.detached(priority: .utility) { DiddyNameplateMedia.decode(data, animated: animated) }.value
         }
-        guard let image = Self.decode(data, animated: animated) else {
+        pictureTasks[key] = task
+        let image = await task.value
+        pictureTasks[key] = nil
+        if let image {
+            cache.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
+        } else {
             failed.insert(key)
-            return nil
         }
-        cache.setObject(image, forKey: key as NSString)
         return image
     }
 
     func videoFile(mxc: String, accountId: String, client: Client) async -> URL? {
         let key = "\(accountId)|\(mxc)"
         if let url = files[key], FileManager.default.fileExists(atPath: url.path) { return url }
-        guard !failed.contains(key), let data = await download(mxc: mxc, client: client) else {
-            failed.insert(key)
-            return nil
+        guard !failed.contains(key) else { return nil }
+        if let running = fileTasks[key] { return await running.value }
+        let task = Task<URL?, Never> {
+            guard let data = await DiddyNameplateMedia.download(mxc: mxc, client: client) else { return nil }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DiddyNameplates", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let name = String(mxc.unicodeScalars.map { $0.properties.isAlphabetic || ("0"..."9").contains($0) ? Character($0) : "_" })
+            let url = folder.appendingPathComponent("\(accountId.prefix(8))-\(name).mp4")
+            guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+            return url
         }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DiddyNameplates", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let name = String(mxc.unicodeScalars.map { $0.properties.isAlphabetic || ("0"..."9").contains($0) ? Character($0) : "_" })
-        let url = folder.appendingPathComponent("\(accountId.prefix(8))-\(name).mp4")
-        guard (try? data.write(to: url, options: .atomic)) != nil else {
+        fileTasks[key] = task
+        let url = await task.value
+        fileTasks[key] = nil
+        if let url {
+            files[key] = url
+        } else {
             failed.insert(key)
-            return nil
         }
-        files[key] = url
         return url
     }
 
-    private func download(mxc: String, client: Client) async -> Data? {
+    /// Decoded bytes of a picture, all frames of an animated one.
+    private static func cost(of image: UIImage) -> Int {
+        (image.images ?? [image]).reduce(0) { total, frame in
+            if let cg = frame.cgImage { return total + cg.bytesPerRow * cg.height }
+            return total + Int(frame.size.width * frame.scale * frame.size.height * frame.scale * 4)
+        }
+    }
+
+    private static func download(mxc: String, client: Client) async -> Data? {
         guard let source = try? MediaSource.fromUrl(url: mxc),
               let data = try? await client.getMediaContent(mediaSource: source), data.count <= Self.maxBytes else { return nil }
         return data
@@ -236,6 +296,8 @@ actor DiddyNameplateMedia {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
+            // Decoded here, off the main thread, not when the row is first drawn.
+            kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixels,
         ]
         func frame(_ index: Int) -> UIImage? {

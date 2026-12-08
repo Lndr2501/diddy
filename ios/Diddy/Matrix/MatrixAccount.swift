@@ -93,17 +93,20 @@ final class MatrixAccount: ObservableObject, Identifiable {
         didSet {
             let previous = roomsById
             roomsById = Dictionary(rooms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            roomSlices = RoomSlices()
             onRoomsChanged?(previous, rooms)
         }
     }
     @Published private(set) var profiles: [String: UserSummary] = [:] {
         didSet { details.changed() }
     }
-    /// Says when names, pictures, Diddy profiles, badges or notification levels change, for views
-    /// that show those beside a room or message they get as a value (message rows, chat list rows,
-    /// status dots): they observe this instead of the whole account, which also changes for every
-    /// update in any room.
+    /// Says when names, pictures, Diddy profiles or badges change, for views that show those beside
+    /// a room or message they get as a value (message rows, chat list rows, status dots): they
+    /// observe this instead of the whole account, which also changes for every update in any room.
     let details = AccountDetails()
+    /// Says when a room's notification level changes (`roomNotifyLevels`), for the list rows that
+    /// show the muted bell. Separate from `details`, which every message row and status dot watch.
+    let roomSettings = AccountDetails()
     /// Servers whose channel list finished loading, so an empty server is not an endless spinner.
     @Published private(set) var loadedServers: Set<String> = []
     /// One `loadAllChannels` run at a time (see there).
@@ -121,6 +124,7 @@ final class MatrixAccount: ObservableObject, Identifiable {
         didSet {
             channelIdsCache = [:]
             serverRoomIdsCache = nil
+            roomSlices.outside = nil
         }
     }
     /// Channel ids per server and of all servers, worked out once per change of `categories`:
@@ -130,10 +134,16 @@ final class MatrixAccount: ObservableObject, Identifiable {
     /// Message lifetimes of rooms with automatic deletion (#245), read from the server; rooms
     /// without one are left out. Used to hide expired previews in the chat list.
     var retentionLifetimes: [String: Int64] = [:]
+    /// Per-room write generation for `retentionLifetimes`, so a slower batch never overwrites a newer read.
+    var retentionGenerations: [String: UInt64] = [:]
+    var nextRetentionGeneration: UInt64 = 0
     /// Rooms with their own notification setting (RoomPrefs.swift); the others follow the default.
     @Published var roomNotifyLevels: [String: RoomNotifyLevel] = [:] {
-        didSet { details.changed() }
+        didSet { roomSettings.changed() }
     }
+    /// `refreshNotifyLevels` is running, and was asked again meanwhile (RoomPrefs.swift).
+    var notifyLevelsRunning = false
+    var notifyLevelsAgain = false
     /// The server rail in the order of the account data `in.cinny.spaces` (ServerManagement.swift).
     @Published var railEntries: [RailEntry] = []
     /// That account data as stored, so writing keeps what only desktop knows.
@@ -154,7 +164,9 @@ final class MatrixAccount: ObservableObject, Identifiable {
     @Published var diddyOwnBadges: [DiddyBadge] = []
     /// Every badge definition that is known: the built-in ones and the custom ones (badge library).
     @Published var diddyBadgeLibrary: [DiddyBadge] = []
-    var diddyOptionsRooms: Set<String> = []
+    var diddyOptionsRooms: Set<String> = [] {
+        didSet { if diddyOptionsRooms != oldValue { roomSlices.outside = nil } }
+    }
     var diddyCheckedRooms: Set<String> = []
     /// Whether the stored marker answers (DiddyMarkerChecks) were read this session.
     var diddyMarkerChecksLoaded = false
@@ -194,6 +206,31 @@ final class MatrixAccount: ObservableObject, Identifiable {
     private var dirtySummaryIds: Set<String> = []
     private var lastFullSummary: Date?
     private var roomsById: [String: RoomSummary] = [:]
+    /// `invites`, `directMessages` and `roomsOutsideServers`, worked out once per change instead of
+    /// filtering every room on each read (the tab bar, lists, rail and call push all ask).
+    private struct RoomSlices {
+        var invites: [RoomSummary]?
+        var directMessages: [RoomSummary]?
+        var outside: [RoomSummary]?
+        /// The message-mode rooms (in the defaults) `outside` was worked out with.
+        var outsideLightRooms: Set<String> = []
+    }
+    private var roomSlices = RoomSlices()
+    /// `Room.id()` crosses the FFI; read once per room object (the object is held, so its address
+    /// is not reused by another room).
+    private var roomIdCache: [ObjectIdentifier: (room: Room, id: String)] = [:]
+    /// Room info updates waiting to be applied together (see `apply(_ info:)`).
+    private var pendingRoomInfos: [String: RoomInfo] = [:]
+    private var roomInfoFlush: Task<Void, Never>?
+    /// Monotonic counter per room updated on every live `RoomInfo`, so an in-flight summary rebuild
+    /// never rolls back a newer call/unread update that landed during `readRooms`.
+    private var roomInfoGeneration: [String: UInt64] = [:]
+    private var nextRoomInfoGeneration: UInt64 = 0
+    /// Servers' channels read by `loadEveryServersChannels`, applied in one go when all are in.
+    private var stagedChannels: [String: (gen: UInt64, voice: Set<String>, categories: [ChannelCategory])] = [:]
+    private var publishedChannelGeneration: [String: UInt64] = [:]
+    private var channelStopFloor: UInt64 = 0
+    private var nextChannelGeneration: UInt64 = 0
     /// RoomInfo subscriptions per room. The room list only fires for "notable" changes, and people
     /// joining or leaving a call are not among them, so these keep the voice rosters live.
     private var roomInfoHandles: [String: TaskHandle] = [:]
@@ -267,6 +304,14 @@ final class MatrixAccount: ObservableObject, Identifiable {
 
     func stop() async {
         restartTask?.cancel()
+        roomInfoFlush?.cancel()
+        roomInfoFlush = nil
+        pendingRoomInfos = [:]
+        roomInfoGeneration = [:]
+        channelStopFloor = nextChannelGeneration
+        publishedChannelGeneration = [:]
+        stagedChannels = [:]
+        retentionGenerations = [:]
         await syncService?.stop()
         handles.forEach { $0.cancel() }
         handles.removeAll()
@@ -281,13 +326,19 @@ final class MatrixAccount: ObservableObject, Identifiable {
     func resume() async {
         guard started else { return }
         restartTask?.cancel()
-        if syncState != .running { await syncService?.start() }
+        // Independent of each other: sync, the rail's account data and the servers go side by side.
+        async let syncRestarted: Void = restartSyncIfNeeded()
+        async let railRefreshed: Void = refreshRail()
         await reloadSpaces()
         // Coming back often happens many times an hour; the channel lists only need a fresh look
         // now and then (joins and server changes reload them on their own).
         if channelsLoadedAt.map({ Date().timeIntervalSince($0) > 120 }) ?? true { await loadAllChannels() }
-        await refreshRail()
+        _ = await (syncRestarted, railRefreshed)
         ScheduledMessageStore.of(self).wake()
+    }
+
+    private func restartSyncIfNeeded() async {
+        if syncState != .running { await syncService?.start() }
     }
 
     private func syncStateChanged(_ state: SyncServiceState) {
@@ -346,31 +397,96 @@ final class MatrixAccount: ObservableObject, Identifiable {
     }
 
     private func subscribeToRoomInfo() {
-        let current = Set(roomObjects.map { $0.id() })
+        // Only the current room objects stay in the id cache.
+        var ids: [ObjectIdentifier: (room: Room, id: String)] = [:]
+        ids.reserveCapacity(roomObjects.count)
+        for room in roomObjects { ids[ObjectIdentifier(room)] = (room, roomId(of: room)) }
+        roomIdCache = ids
+        let current = Set(ids.values.map(\.id))
         for (id, handle) in roomInfoHandles where !current.contains(id) {
             handle.cancel()
             roomInfoHandles[id] = nil
         }
-        for room in roomObjects where roomInfoHandles[room.id()] == nil {
-            roomInfoHandles[room.id()] = room.subscribeToRoomInfoUpdates(listener: RoomInfoUpdates { [weak self] info in
+        for room in roomObjects {
+            let id = roomId(of: room)
+            guard roomInfoHandles[id] == nil else { continue }
+            roomInfoHandles[id] = room.subscribeToRoomInfoUpdates(listener: RoomInfoUpdates { [weak self] info in
                 Task { @MainActor in self?.apply(info) }
             })
         }
     }
 
+    /// A room's id, read over the FFI only the first time this room object is seen.
+    private func roomId(of room: Room) -> String {
+        let key = ObjectIdentifier(room)
+        if let known = roomIdCache[key], known.room === room { return known.id }
+        let id = room.id()
+        roomIdCache[key] = (room, id)
+        return id
+    }
+
+    /// Sync brings room info updates in bursts (unread counts of many rooms at once). They are
+    /// gathered for 120 ms and applied as one change of `rooms`, instead of one change (and one
+    /// redraw of every list, one `onRoomsChanged`) each. A call starting or people joining or
+    /// leaving one is applied at once, so ringing does not wait.
     private func apply(_ info: RoomInfo) {
+        nextRoomInfoGeneration &+= 1
+        roomInfoGeneration[info.id] = nextRoomInfoGeneration
         dirtySummaryIds.insert(info.id)
-        guard let index = rooms.firstIndex(where: { $0.id == info.id }) else { return }
-        let summary = makeSummary(info, lastMessage: rooms[index].lastMessage, lastActivity: rooms[index].lastActivity)
-        if rooms[index] != summary { rooms[index] = summary }
-        resolveProfiles(summary.callParticipants, in: info.id)
+        pendingRoomInfos[info.id] = info
+        if let existing = roomsById[info.id],
+           existing.hasCall != info.hasRoomCall
+            || existing.callParticipants != Self.uniqueParticipants(info.activeRoomCallParticipants) {
+            flushRoomInfos()
+            return
+        }
+        guard roomInfoFlush == nil else { return }
+        roomInfoFlush = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            self?.flushRoomInfos()
+        }
+    }
+
+    private func flushRoomInfos() {
+        roomInfoFlush?.cancel()
+        roomInfoFlush = nil
+        guard !pendingRoomInfos.isEmpty else { return }
+        let infos = pendingRoomInfos
+        pendingRoomInfos = [:]
+        let knownIds = Set(roomObjects.map { roomId(of: $0) })
+        var positions: [String: Int] = [:]
+        positions.reserveCapacity(rooms.count)
+        for (index, room) in rooms.enumerated() where positions[room.id] == nil { positions[room.id] = index }
+        var next = rooms
+        var changed = false
+        var calls: [RoomSummary] = []
+        for (id, info) in infos {
+            guard let index = positions[id] else {
+                // Keep updates for rooms still waiting on their first summary rebuild.
+                if knownIds.contains(id) { pendingRoomInfos[id] = info }
+                continue
+            }
+            let summary = makeSummary(info, lastMessage: next[index].lastMessage, lastActivity: next[index].lastActivity)
+            if next[index] != summary {
+                next[index] = summary
+                changed = true
+            }
+            if !summary.callParticipants.isEmpty { calls.append(summary) }
+        }
+        if changed { rooms = next }
+        for summary in calls { resolveProfiles(summary.callParticipants, in: summary.id) }
+    }
+
+    /// One entry per user, however many devices are in the call.
+    private static func uniqueParticipants(_ userIds: [String]) -> [String] {
+        var participants: [String] = []
+        for userId in userIds where !participants.contains(userId) { participants.append(userId) }
+        return participants
     }
 
     private func makeSummary(_ info: RoomInfo, lastMessage: String?, lastActivity: Date?) -> RoomSummary {
-        var participants: [String] = []
-        for userId in info.activeRoomCallParticipants where !participants.contains(userId) {
-            participants.append(userId) // one entry per user, however many devices are in the call
-        }
+        let participants = Self.uniqueParticipants(info.activeRoomCallParticipants)
         // A direct message has no room avatar as a rule: it shows the other person's picture, from
         // the room's heroes (an invite has none yet, then the inviter is that person).
         var people: [String?] = info.heroes.map { AvatarChoice.usable($0.avatarUrl) ?? profiles[$0.userId]?.avatarUrl }
@@ -400,44 +516,101 @@ final class MatrixAccount: ObservableObject, Identifiable {
         )
     }
 
+    /// Keeps the newer preview date when combining an in-flight room read with a live summary.
+    private static func mergePreview(
+        liveMessage: String?, liveDate: Date?,
+        readMessage: String?, readDate: Date?
+    ) -> (message: String?, date: Date?) {
+        if let readDate {
+            if liveDate.map({ readDate >= $0 }) ?? true {
+                return (readMessage, readDate)
+            }
+            return (liveMessage, liveDate)
+        }
+        if liveMessage == nil && liveDate == nil {
+            return (readMessage, nil)
+        }
+        return (liveMessage, liveDate)
+    }
+
     private func scheduleSummaryRebuild() {
         summaryTask?.cancel()
         let snapshot = roomObjects
         summaryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled, let owner = self else { return }
-            // Once a minute everything is read again (names and pictures of people in DMs).
-            let full = owner.lastFullSummary.map { Date().timeIntervalSince($0) > 60 } ?? true
+            // Every 10 minutes everything is read again (names and pictures of people in DMs);
+            // rooms that changed in between are marked by their info updates (`dirtySummaryIds`).
+            let full = owner.lastFullSummary.map { Date().timeIntervalSince($0) > 600 } ?? true
             let known = full ? [:] : owner.summarizedRooms
             let dirty = owner.dirtySummaryIds
-            var result: [RoomSummary] = []
-            result.reserveCapacity(snapshot.count)
-            for room in snapshot {
-                let roomId = room.id()
+            let infoGenBefore = owner.roomInfoGeneration
+            let ids = snapshot.map { owner.roomId(of: $0) }
+            var result: [RoomSummary?] = Array(repeating: nil, count: snapshot.count)
+            var toRead: [(index: Int, room: Room)] = []
+            for (index, room) in snapshot.enumerated() {
+                let roomId = ids[index]
                 if let previous = known[roomId], previous === room, !dirty.contains(roomId),
                    let existing = owner.roomsById[roomId] {
-                    result.append(existing)
-                    continue
+                    result[index] = existing
+                } else {
+                    toRead.append((index, room))
                 }
-                guard let self, let info = try? await room.roomInfo() else { continue }
-                // Spaces have no messages; every other room shows its newest one in the chat list.
-                let latest: LatestEventValue? = info.isSpace ? nil : await room.latestEvent()
-                let last = latest.flatMap { Self.preview(of: $0, isDirect: info.isDirect) }
-                let date = latest.flatMap { Self.date(of: $0) }
-                result.append(self.makeSummary(info, lastMessage: last, lastActivity: date))
             }
+            // Up to six rooms at a time, away from the main actor; a room that cannot be read is left out.
+            let reads = await MatrixAccount.readRooms(toRead)
             guard !Task.isCancelled, let self else { return }
-            self.summarizedRooms = Dictionary(snapshot.map { ($0.id(), $0) }, uniquingKeysWith: { first, _ in first })
+            var stillDirty: Set<String> = []
+            for (index, roomId) in ids.enumerated() {
+                let infoAdvanced = self.roomInfoGeneration[roomId] != infoGenBefore[roomId]
+                if let read = reads[index] {
+                    // Spaces have no messages; every other room shows its newest one in the chat list.
+                    let last = read.latest.flatMap { Self.preview(of: $0, isDirect: read.info.isDirect) }
+                    let date = read.latest.flatMap { Self.date(of: $0) }
+                    if infoAdvanced {
+                        // A newer RoomInfo (for instance an incoming call) arrived during `readRooms`:
+                        // keep its live fields and never regress `lastActivity` to an older/missing read.
+                        stillDirty.insert(roomId)
+                        let existing = self.roomsById[roomId]
+                        let merged = Self.mergePreview(
+                            liveMessage: existing?.lastMessage, liveDate: existing?.lastActivity,
+                            readMessage: last, readDate: date)
+                        if let pending = self.pendingRoomInfos.removeValue(forKey: roomId) {
+                            result[index] = self.makeSummary(pending, lastMessage: merged.message, lastActivity: merged.date)
+                        } else if var live = existing {
+                            live.lastMessage = merged.message
+                            live.lastActivity = merged.date
+                            result[index] = live
+                        } else {
+                            result[index] = self.makeSummary(read.info, lastMessage: last, lastActivity: date)
+                        }
+                    } else {
+                        // Drop any older RoomInfo queued before `infoGenBefore` so a later flush
+                        // cannot overwrite this fresher first rebuild.
+                        self.pendingRoomInfos.removeValue(forKey: roomId)
+                        result[index] = self.makeSummary(read.info, lastMessage: last, lastActivity: date)
+                    }
+                } else if infoAdvanced, let prior = result[index] {
+                    stillDirty.insert(roomId)
+                    if let pending = self.pendingRoomInfos.removeValue(forKey: roomId) {
+                        result[index] = self.makeSummary(pending, lastMessage: prior.lastMessage, lastActivity: prior.lastActivity)
+                    } else if let live = self.roomsById[roomId] {
+                        result[index] = live
+                    }
+                }
+            }
+            let rebuilt = result.compactMap { $0 }
+            self.summarizedRooms = Dictionary(zip(ids, snapshot).map { ($0, $1) }, uniquingKeysWith: { first, _ in first })
             if full { self.lastFullSummary = Date() }
-            // only what this run read again; changes that came in meanwhile stay marked
-            self.dirtySummaryIds.subtract(dirty)
+            // only what this run read cleanly; changes that came in during `readRooms` stay marked
+            self.dirtySummaryIds.subtract(dirty.subtracting(stillDirty))
             // Setting publishes even an identical list, and every view of the account (chat list,
             // open chat, tabs) is re-evaluated; most rebuilds change nothing.
-            if result != self.rooms { self.rooms = result }
-            for summary in result where !summary.callParticipants.isEmpty {
+            if rebuilt != self.rooms { self.rooms = rebuilt }
+            for summary in rebuilt where !summary.callParticipants.isEmpty {
                 self.resolveProfiles(summary.callParticipants, in: summary.id)
             }
-            let joined = Set(result.filter(\.isJoined).map(\.id))
+            let joined = Set(rebuilt.filter(\.isJoined).map(\.id))
             if joined != self.knownJoinedRooms {
                 let first = self.knownJoinedRooms.isEmpty
                 let added = joined.subtracting(self.knownJoinedRooms)
@@ -446,6 +619,32 @@ final class MatrixAccount: ObservableObject, Identifiable {
                 if !first { await self.loadAllChannels() }
             }
         }
+    }
+
+    /// Info and newest message of rooms, six at a time and off the main actor, by their index.
+    private nonisolated static func readRooms(_ rooms: [(index: Int, room: Room)]) async -> [Int: RoomRead] {
+        guard !rooms.isEmpty else { return [:] }
+        let reads = RoomReads()
+        await withTaskGroup(of: Void.self) { group in
+            var next = 0
+            while next < min(6, rooms.count) {
+                let entry = rooms[next]
+                next += 1
+                group.addTask { await MatrixAccount.readRoom(entry.room, index: entry.index, into: reads) }
+            }
+            while await group.next() != nil, next < rooms.count {
+                let entry = rooms[next]
+                next += 1
+                group.addTask { await MatrixAccount.readRoom(entry.room, index: entry.index, into: reads) }
+            }
+        }
+        return reads.all
+    }
+
+    private nonisolated static func readRoom(_ room: Room, index: Int, into reads: RoomReads) async {
+        guard !Task.isCancelled, let info = try? await room.roomInfo() else { return }
+        let latest: LatestEventValue? = info.isSpace ? nil : await room.latestEvent()
+        reads.set(index, RoomRead(info: info, latest: latest))
     }
 
     /// The newest message for the chat list: "You: …" for your own, "Mia: …" in a group, the bare
@@ -486,17 +685,34 @@ final class MatrixAccount: ObservableObject, Identifiable {
 
     func room(_ roomId: String) -> Room? { try? client.getRoom(roomId: roomId) }
 
-    var invites: [RoomSummary] { rooms.filter(\.isInvite) }
+    var invites: [RoomSummary] {
+        if let known = roomSlices.invites { return known }
+        let found = rooms.filter(\.isInvite)
+        roomSlices.invites = found
+        return found
+    }
 
-    var directMessages: [RoomSummary] { rooms.filter { $0.isDirect && !$0.isSpace && $0.isJoined } }
+    var directMessages: [RoomSummary] {
+        if let known = roomSlices.directMessages { return known }
+        let found = rooms.filter { $0.isDirect && !$0.isSpace && $0.isJoined }
+        roomSlices.directMessages = found
+        return found
+    }
 
     /// Group rooms that are not part of any loaded server, shown under Home like Discord's DMs.
     var roomsOutsideServers: [RoomSummary] {
+        // Message-mode rooms live in the defaults: read once per call, not once per room.
+        let light = diddyLightRoomIds
+        if let known = roomSlices.outside, roomSlices.outsideLightRooms == light { return known }
         let inServers = serverRoomIdsCache ?? Set(categories.values.flatMap { $0.flatMap { $0.channels.map(\.roomId) } })
         serverRoomIdsCache = inServers
-        return rooms.filter {
-            !$0.isDirect && !$0.isSpace && $0.isJoined && !inServers.contains($0.id) && !isDiddyOptionsRoom($0.id, topic: $0.topic)
+        let found = rooms.filter {
+            !$0.isDirect && !$0.isSpace && $0.isJoined && !inServers.contains($0.id)
+                && !isDiddyOptionsRoom($0.id, topic: $0.topic, lightRooms: light)
         }
+        roomSlices.outside = found
+        roomSlices.outsideLightRooms = light
+        return found
     }
 
     private func channelIds(inSpace spaceId: String) -> Set<String> {
@@ -638,10 +854,42 @@ final class MatrixAccount: ObservableObject, Identifiable {
         spaces = await spaceService.topLevelJoinedSpaces()
     }
 
+    private func takeChannelGeneration() -> UInt64 {
+        nextChannelGeneration += 1
+        return nextChannelGeneration
+    }
+
+    private func publishChannels(spaceId: String, gen: UInt64, voice: Set<String>, categories loadedCategories: [ChannelCategory]) {
+        publishedChannelGeneration[spaceId] = gen
+        // Only real changes are published: each one redraws every view of the account.
+        if !voice.isSubset(of: voiceRoomIds) { voiceRoomIds.formUnion(voice) }
+        if categories[spaceId] != loadedCategories { categories[spaceId] = loadedCategories }
+        if !loadedServers.contains(spaceId) { loadedServers.insert(spaceId) }
+    }
+
+    private func publishedChannelFloor(_ spaceId: String) -> UInt64 {
+        max(channelStopFloor, publishedChannelGeneration[spaceId] ?? 0)
+    }
+
     /// Loads the channels of a server: its rooms, and the rooms of each sub-space as a category.
     func loadChannels(spaceId: String) async {
-        guard let spaceService else { return }
-        voiceRoomIds.formUnion(await fetchVoiceRooms(inSpace: spaceId))
+        let gen = takeChannelGeneration()
+        guard let loaded = await fetchChannels(spaceId: spaceId) else { return }
+        let published = publishedChannelFloor(spaceId)
+        // If a concurrent batch already fetched an even newer snapshot for this server, publish it
+        // now so manual refreshes never return before the UI reflects the server's channels.
+        if let staged = stagedChannels.removeValue(forKey: spaceId), staged.gen > max(gen, published) {
+            publishChannels(spaceId: spaceId, gen: staged.gen, voice: staged.voice, categories: staged.categories)
+            return
+        }
+        guard gen > published else { return }
+        publishChannels(spaceId: spaceId, gen: gen, voice: loaded.voice, categories: loaded.categories)
+    }
+
+    /// A server's voice rooms and channel categories, read without changing anything yet.
+    private func fetchChannels(spaceId: String) async -> (voice: Set<String>, categories: [ChannelCategory])? {
+        guard let spaceService else { return nil }
+        let voice = await fetchVoiceRooms(inSpace: spaceId)
         let top = await children(of: spaceId, service: spaceService)
         var result: [ChannelCategory] = []
         let direct = top.filter { !$0.isSubspace }
@@ -652,8 +900,16 @@ final class MatrixAccount: ObservableObject, Identifiable {
             let channels = await channelsInCategory(subspace.roomId, service: spaceService, depth: 0)
             result.append(ChannelCategory(id: subspace.roomId, name: subspace.displayName, channels: channels))
         }
-        categories[spaceId] = result
-        loadedServers.insert(spaceId)
+        return (voice, result)
+    }
+
+    /// For `loadEveryServersChannels`: reads one server and keeps the answer for the batch.
+    private func stageChannels(spaceId: String) async {
+        let gen = takeChannelGeneration()
+        guard let loaded = await fetchChannels(spaceId: spaceId),
+              gen > publishedChannelFloor(spaceId),
+              gen > (stagedChannels[spaceId]?.gen ?? 0) else { return }
+        stagedChannels[spaceId] = (gen: gen, voice: loaded.voice, categories: loaded.categories)
     }
 
     private func fetchVoiceRooms(inSpace spaceId: String) async -> Set<String> {
@@ -709,21 +965,38 @@ final class MatrixAccount: ObservableObject, Identifiable {
         }
     }
 
+    /// Reads every server (four at a time) and publishes voice rooms, categories and loaded
+    /// servers once at the end, instead of three changes per server.
     private func loadEveryServersChannels() async {
         let ids = spaces.map(\.roomId)
+        stagedChannels = [:]
         await withTaskGroup(of: Void.self) { group in
             var next = 0
             while next < min(4, ids.count) {
                 let id = ids[next]
                 next += 1
-                group.addTask { await self.loadChannels(spaceId: id) }
+                group.addTask { await self.stageChannels(spaceId: id) }
             }
             while await group.next() != nil, next < ids.count {
                 let id = ids[next]
                 next += 1
-                group.addTask { await self.loadChannels(spaceId: id) }
+                group.addTask { await self.stageChannels(spaceId: id) }
             }
         }
+        let staged = stagedChannels
+        stagedChannels = [:]
+        var voice = voiceRoomIds
+        var allCategories = categories
+        var loaded = loadedServers
+        for (spaceId, entry) in staged where entry.gen > publishedChannelFloor(spaceId) {
+            publishedChannelGeneration[spaceId] = entry.gen
+            voice.formUnion(entry.voice)
+            allCategories[spaceId] = entry.categories
+            loaded.insert(spaceId)
+        }
+        if voice != voiceRoomIds { voiceRoomIds = voice }
+        if allCategories != categories { categories = allCategories }
+        if loaded != loadedServers { loadedServers = loaded }
     }
 
     private func children(of spaceId: String, service: SpaceService) async -> [SpaceRoom] {
@@ -852,13 +1125,20 @@ final class MatrixAccount: ObservableObject, Identifiable {
     /// another method is given.
     func clientRequest(_ path: String, body: [String: Any]? = nil, method: String? = nil) async throws -> [String: Any] {
         let data = try await clientRequestData(path, body: body, method: method)
-        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        return await Self.parsedJSON(data) as? [String: Any] ?? [:]
     }
 
     /// The same for the calls that answer with a JSON array, such as a room's whole state.
     func clientRequestArray(_ path: String) async throws -> [[String: Any]] {
         let data = try await clientRequestData(path, body: nil, method: nil)
-        return (try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+        return await Self.parsedJSON(data) as? [[String: Any]] ?? []
+    }
+
+    /// Parses away from the main thread: a room's whole state or 300 messages can be megabytes.
+    private nonisolated static func parsedJSON(_ data: Data) async -> Any? {
+        await Task.detached(priority: .utility) {
+            ParsedJSON(value: try? JSONSerialization.jsonObject(with: data))
+        }.value.value
     }
 
     private func clientRequestData(_ path: String, body: [String: Any]?, method: String?) async throws -> Data {
@@ -931,6 +1211,35 @@ final class MatrixAccount: ObservableObject, Identifiable {
     func recover(with key: String) async throws {
         try await client.encryption().recover(recoveryKey: key.trimmingCharacters(in: .whitespacesAndNewlines))
     }
+}
+
+/// What `MatrixAccount.readRooms` read of one room.
+private struct RoomRead {
+    let info: RoomInfo
+    let latest: LatestEventValue?
+}
+
+/// Filled by several tasks at once (`MatrixAccount.readRooms`).
+private final class RoomReads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [Int: RoomRead] = [:]
+
+    func set(_ index: Int, _ read: RoomRead) {
+        lock.lock()
+        entries[index] = read
+        lock.unlock()
+    }
+
+    var all: [Int: RoomRead] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries
+    }
+}
+
+/// Parsed JSON, handed across tasks (`Any` is not `Sendable`; nothing else holds it).
+private struct ParsedJSON: @unchecked Sendable {
+    let value: Any?
 }
 
 /// See `MatrixAccount.people`.

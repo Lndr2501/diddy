@@ -107,16 +107,12 @@ private struct SwipeReplyPan: UIGestureRecognizerRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        let haptic: UIImpactFeedbackGenerator
+        /// Made on the first swipe, not for every row of the chat.
+        lazy var haptic = UIImpactFeedbackGenerator(style: .light)
         var armed = false
         var allowRight = false
         /// Side of the running swipe, fixed when the pan begins.
         var side: Double = -1
-
-        override init() {
-            haptic = UIImpactFeedbackGenerator(style: .light)
-            super.init()
-        }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
