@@ -142,23 +142,84 @@ enum ChatSettings {
         UserDefaults.standard.object(forKey: key) as? Bool ?? fallback
     }
 
-    private static let twelveHour: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("hmma")
-        return formatter
-    }()
-
-    private static let twentyFourHour: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("HHmm")
-        return formatter
-    }()
-
+    /// The time of a message in the chosen format. Runs for every row drawn: the format is read
+    /// from the defaults only after they change, and the formatters are made once per locale.
     static func time(_ date: Date) -> String {
-        switch timeFormat {
-        case .system: return date.formatted(date: .omitted, time: .shortened)
-        case .twelve: return twelveHour.string(from: date)
-        case .twentyFour: return twentyFourHour.string(from: date)
+        TimeFormatting.shared.string(from: date)
+    }
+}
+
+/// `ChatSettings.time`'s formatters and the time format, kept until the defaults or the locale
+/// change. Thread-safe: formatting may happen off the main thread.
+private final class TimeFormatting: @unchecked Sendable {
+    static let shared = TimeFormatting()
+
+    private struct Formatters {
+        let system: DateFormatter
+        let twelveHour: DateFormatter
+        let twentyFourHour: DateFormatter
+    }
+
+    private let lock = NSLock()
+    private var format: ChatSettings.TimeFormat?
+    private var formatters: Formatters?
+    /// Goes up with every reset, so a value read before it is not stored after it.
+    private var generation = 0
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        let center = NotificationCenter.default
+        // Any default may change; only the time format matters here, read again on next use.
+        observers.append(center.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.reset(formatters: false)
+        })
+        observers.append(center.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.reset(formatters: true)
+        })
+    }
+
+    private func reset(formatters resetFormatters: Bool) {
+        lock.lock()
+        generation += 1
+        format = nil
+        if resetFormatters { formatters = nil }
+        lock.unlock()
+    }
+
+    func string(from date: Date) -> String {
+        lock.lock()
+        let cachedFormat = self.format
+        let cachedFormatters = self.formatters
+        let seen = generation
+        lock.unlock()
+        // Read outside the lock; at worst two threads both read the defaults once.
+        let format = cachedFormat ?? ChatSettings.timeFormat
+        let formatters = cachedFormatters ?? Self.makeFormatters()
+        if cachedFormat == nil || cachedFormatters == nil {
+            lock.lock()
+            if generation == seen {
+                self.format = format
+                self.formatters = formatters
+            }
+            lock.unlock()
         }
+        // DateFormatter is safe to use from several threads at once.
+        switch format {
+        case .system: return formatters.system.string(from: date)
+        case .twelve: return formatters.twelveHour.string(from: date)
+        case .twentyFour: return formatters.twentyFourHour.string(from: date)
+        }
+    }
+
+    private static func makeFormatters() -> Formatters {
+        // Like `date.formatted(date: .omitted, time: .shortened)`: the device's short time.
+        let system = DateFormatter()
+        system.dateStyle = .none
+        system.timeStyle = .short
+        let twelveHour = DateFormatter()
+        twelveHour.setLocalizedDateFormatFromTemplate("hmma")
+        let twentyFourHour = DateFormatter()
+        twentyFourHour.setLocalizedDateFormatFromTemplate("HHmm")
+        return Formatters(system: system, twelveHour: twelveHour, twentyFourHour: twentyFourHour)
     }
 }

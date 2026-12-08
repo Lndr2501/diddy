@@ -297,6 +297,12 @@ enum DiddyProfilePick {
 }
 
 /// What one options room holds, already reduced to trusted candidates.
+/// Options rooms read side by side in `loadDiddyProfiles`, by their place in the desktop's order.
+@MainActor
+private final class LoadedOptionsRooms {
+    var byIndex: [Int: (data: OptionsRoomData, encrypted: Bool, members: Set<String>)] = [:]
+}
+
 private struct OptionsRoomData {
     var byKey: [String: [String: [DiddyCandidate]]] = [:] // type → key → candidates
 
@@ -380,9 +386,26 @@ extension MatrixAccount {
         // Desktop's order (`localeCompare`), so the same room wins here and gets your writes.
         let optionsRooms = DiddyOptionsRoomLogic.sortedLikeDesktop(diddyOptionsRooms.union(diddyLightRoomIds).filter { joined.contains($0) })
 
+        // Up to four rooms are read at the same time; the order stays the desktop's.
+        let read = LoadedOptionsRooms()
+        await withTaskGroup(of: Void.self) { group in
+            var nextIndex = 0
+            func next() {
+                guard nextIndex < optionsRooms.count else { return }
+                let index = nextIndex
+                nextIndex += 1
+                let roomId = optionsRooms[index]
+                group.addTask { @MainActor [weak self] in
+                    guard let self, let room = await self.loadOptionsRoom(roomId) else { return }
+                    read.byIndex[index] = room
+                }
+            }
+            for _ in 0..<4 { next() }
+            while await group.next() != nil { next() }
+        }
         var loaded: [(id: String, data: OptionsRoomData, encrypted: Bool, members: Set<String>)] = []
-        for roomId in optionsRooms {
-            if let room = await loadOptionsRoom(roomId) { loaded.append((roomId, room.data, room.encrypted, room.members)) }
+        for (index, roomId) in optionsRooms.enumerated() {
+            if let room = read.byIndex[index] { loaded.append((roomId, room.data, room.encrypted, room.members)) }
         }
         diddyPrimaryRoom = loaded.first.map { (id: $0.id, encrypted: $0.encrypted) }
         diddyWriteRooms = loaded.map { DiddyWriteRoom(id: $0.id, encrypted: $0.encrypted, members: $0.members) }
@@ -612,7 +635,12 @@ extension MatrixAccount {
 
     /// Hidden from channel lists like on desktop, where it only shows with developer tools on.
     func isDiddyOptionsRoom(_ roomId: String, topic: String? = nil) -> Bool {
-        diddyOptionsRooms.contains(roomId) || diddyLightRoomIds.contains(roomId) || topic?.contains(DiddyEvents.topicTag) == true
+        isDiddyOptionsRoom(roomId, topic: topic, lightRooms: diddyLightRoomIds)
+    }
+
+    /// The same with the message-mode rooms read once by the caller (they live in the defaults).
+    func isDiddyOptionsRoom(_ roomId: String, topic: String?, lightRooms: Set<String>) -> Bool {
+        diddyOptionsRooms.contains(roomId) || lightRooms.contains(roomId) || topic?.contains(DiddyEvents.topicTag) == true
     }
 
     // MARK: Reading one room

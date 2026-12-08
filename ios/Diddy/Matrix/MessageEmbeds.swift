@@ -29,12 +29,15 @@ struct XPost {
         // The ID comes from the regex capture group, like the other platforms: splitting the path on
         // "/status/" would pick the wrong segment when the user name itself is "status".
         let path = url.percentEncodedPath
-        guard let regex = try? NSRegularExpression(
-                pattern: #"^/(?:[A-Za-z0-9_]+|i/web)/status/([0-9]{1,20})(?:/(?:photo|video)/[0-9]+)?/?$"#),
+        guard let regex = statusPath,
               let match = regex.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)),
               match.numberOfRanges > 1, let idRange = Range(match.range(at: 1), in: path) else { return nil }
         return String(path[idRange])
     }
+
+    /// Compiled once: `id(in:)` runs for every link in every message.
+    private static let statusPath = try? NSRegularExpression(
+        pattern: #"^/(?:[A-Za-z0-9_]+|i/web)/status/([0-9]{1,20})(?:/(?:photo|video)/[0-9]+)?/?$"#)
 
     static func parse(_ data: Data, requestedID: String) -> XPost? {
         guard let response = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -98,7 +101,7 @@ enum LinkPreviewURLs {
         var found: [String] = []
         var i = 0
         while i < chars.count, found.count < limit {
-            guard chars[i] == "h", let scheme = schemeLength(chars, at: i) else {
+            guard chars[i] == "h" || chars[i] == "H", let scheme = schemeLength(chars, at: i) else {
                 i += 1
                 continue
             }
@@ -242,12 +245,12 @@ enum LinkPageMeta {
             head = String(head[..<end.lowerBound])
         }
         var meta: [String: String] = [:]
-        for tag in matches(#"<meta\b[^>]*>"#, in: head) {
+        for tag in matches(metaTag, in: head) {
             let attrs = attributes(tag)
             let key = (attrs["property"] ?? attrs["name"] ?? attrs["itemprop"] ?? "").lowercased()
             if !key.isEmpty, let content = attrs["content"], meta[key] == nil { meta[key] = content }
         }
-        let titleTag = firstGroup(#"<title[^>]*>([\s\S]*?)</title>"#, in: head)
+        let titleTag = firstGroup(titleElement, in: head)
         var data = LinkPreviewData(
             title: clean(meta["og:title"] ?? meta["twitter:title"] ?? titleTag, limit: 300),
             description: clean(meta["og:description"] ?? meta["twitter:description"] ?? meta["description"], limit: 600),
@@ -307,14 +310,20 @@ enum LinkPageMeta {
         return url.absoluteString
     }
 
-    private static func matches(_ pattern: String, in text: String) -> [String] {
-        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+    // Compiled once instead of for every page and every `<meta>` tag.
+    private static let metaTag = try? NSRegularExpression(pattern: #"<meta\b[^>]*>"#, options: [.caseInsensitive])
+    private static let titleElement = try? NSRegularExpression(pattern: #"<title[^>]*>([\s\S]*?)</title>"#, options: [.caseInsensitive])
+    private static let attribute = try? NSRegularExpression(
+        pattern: #"([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+))"#)
+
+    private static func matches(_ re: NSRegularExpression?, in text: String) -> [String] {
+        guard let re else { return [] }
         let ns = text as NSString
         return re.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
     }
 
-    private static func firstGroup(_ pattern: String, in text: String) -> String? {
-        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+    private static func firstGroup(_ re: NSRegularExpression?, in text: String) -> String? {
+        guard let re else { return nil }
         let ns = text as NSString
         guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > 1,
               m.range(at: 1).location != NSNotFound else { return nil }
@@ -322,7 +331,7 @@ enum LinkPageMeta {
     }
 
     private static func attributes(_ tag: String) -> [String: String] {
-        guard let re = try? NSRegularExpression(pattern: #"([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+))"#) else { return [:] }
+        guard let re = attribute else { return [:] }
         let ns = tag as NSString
         var found: [String: String] = [:]
         for m in re.matches(in: tag, range: NSRange(location: 0, length: ns.length)) {

@@ -18,7 +18,8 @@ enum MentionText {
 
     /// Replaces every bare user id, from the end so earlier ranges stay valid.
     private static func replacingBareIds(in text: String, with replacement: (String) -> String) -> String {
-        guard let regex = bareUserId else { return text }
+        // Most chat lines have no user id at all: skip the regex (it runs for every row drawn).
+        guard text.contains("@"), text.contains(":"), let regex = bareUserId else { return text }
         var result = text
         let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
         for match in matches.reversed() {
@@ -57,10 +58,13 @@ enum MentionText {
     /// Every user mentioned in a message, as a link or a bare id.
     static func userIds(in text: String) -> [String] {
         var found: [String] = []
-        for match in text.matches(of: #/https://matrix\.to/\#/(@[^)\s?/]+|%40[^)\s?/]+)/#) {
-            let id = String(match.1).removingPercentEncoding ?? String(match.1)
-            if !found.contains(id) { found.append(id) }
+        if text.contains("matrix.to") {
+            for match in text.matches(of: #/https://matrix\.to/\#/(@[^)\s?/]+|%40[^)\s?/]+)/#) {
+                let id = String(match.1).removingPercentEncoding ?? String(match.1)
+                if !found.contains(id) { found.append(id) }
+            }
         }
+        // Skips the regex by itself when there is no "@" and ":".
         _ = replacingBareIds(in: text) { id in
             if !found.contains(id) { found.append(id) }
             return id
@@ -122,6 +126,8 @@ enum MentionText {
 
     /// For one-line previews: `@lndr:matrix.tllx.eu` and Markdown mention links read as `@Lndr`.
     static func readable(_ text: String, name: (String) -> String) -> String {
+        // Both forms of a mention have an "@".
+        guard text.contains("@") else { return text }
         let links = text.replacing(#/\[([^\]]+)\]\(https://matrix\.to/\#/@[^)\s]+\)/#) { match in
             let label = String(match.1).replacingOccurrences(of: "\\", with: "")
             return label.hasPrefix("@") ? label : "@" + label

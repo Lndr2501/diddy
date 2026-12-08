@@ -168,6 +168,8 @@ struct ChatListRow: View {
     /// for every room. Names, badges and the mute state come through `details`.
     let account: MatrixAccount
     @ObservedObject private var details: AccountDetails
+    /// The mute state (`roomNotifyLevels`).
+    @ObservedObject private var roomSettings: AccountDetails
     let room: RoomSummary
     /// The Activity tab says which server a channel belongs to.
     var context: String?
@@ -175,6 +177,7 @@ struct ChatListRow: View {
     init(account: MatrixAccount, room: RoomSummary, context: String? = nil) {
         self.account = account
         _details = ObservedObject(wrappedValue: account.details)
+        _roomSettings = ObservedObject(wrappedValue: account.roomSettings)
         self.room = room
         self.context = context
     }

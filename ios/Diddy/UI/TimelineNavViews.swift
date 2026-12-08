@@ -49,7 +49,9 @@ struct TimelineNavSheetView: View {
     var body: some View {
         switch sheet {
         case .readers(let eventId):
-            PeopleSheet(title: "Seen by", userIds: controller.nav.readers(of: eventId), account: account, roomId: controller.roomId)
+            TimelineNavObserver(nav: controller.nav) { nav in
+                PeopleSheet(title: "Seen by", userIds: nav.readers(of: eventId), account: account, roomId: controller.roomId)
+            }
         case .reactions(let key, let senders):
             PeopleSheet(title: "Reacted with \(key)", userIds: senders, account: account, roomId: controller.roomId)
         case .report(let eventId):
@@ -125,6 +127,65 @@ struct PinnedMarker: View {
             .foregroundStyle(Theme.faint)
             .padding(.leading, ChatStyle.textLeading)
             .padding(.top, 2)
+    }
+}
+
+/// Re-evaluates its content when the read marker, receipts, threads or pins change. The chat does
+/// not observe `TimelineNavModel` itself, so a receipt redraws only what shows those parts.
+struct TimelineNavObserver<Content: View>: View {
+    @ObservedObject var nav: TimelineNavModel
+    @ViewBuilder let content: (TimelineNavModel) -> Content
+
+    var body: some View { content(nav) }
+}
+
+/// "New" above the first unread message, when this row is it.
+struct NewMessagesDividerSlot: View {
+    @ObservedObject var nav: TimelineNavModel
+    let rowId: String
+
+    var body: some View {
+        if nav.newDividerRowId == rowId { NewMessagesDivider() }
+    }
+}
+
+/// Under a message: its thread summary and the pin note, when it has them.
+struct RowNavMarkers: View {
+    @ObservedObject var nav: TimelineNavModel
+    let rowId: String
+    let eventId: String?
+    /// Opens the thread with this root event.
+    let onThread: (String) -> Void
+
+    var body: some View {
+        if let info = nav.snapshot.threads[rowId], let eventId {
+            ThreadSummaryButton(info: info) { onThread(eventId) }
+        }
+        if nav.isPinned(eventId) { PinnedMarker() }
+    }
+}
+
+/// Who has read the newest message: small pictures at the right under the last message. The
+/// row keeps its height when nobody has read it yet, so the chat does not jump.
+struct FollowingLineSlot: View {
+    @ObservedObject var nav: TimelineNavModel
+    let account: MatrixAccount
+    let roomId: String
+    /// Shows who read this event.
+    let onTap: (String) -> Void
+
+    var body: some View {
+        let readers = nav.latestReaders
+        ZStack(alignment: .trailing) {
+            Color.clear
+            if !readers.isEmpty {
+                TimelineFollowingLine(userIds: readers, account: account) {
+                    if let latest = nav.latestShownEventId { onTap(latest) }
+                }
+                .onAppear { account.resolveProfiles(readers, in: roomId) }
+            }
+        }
+        .frame(height: 20)
     }
 }
 
@@ -365,7 +426,7 @@ struct PinnedMessagesSheet: View {
         NavigationStack {
             Group {
                 if let controller = holder.controller {
-                    PinnedList(account: account, parent: parent, controller: controller, onOpen: onOpen)
+                    PinnedList(account: account, parent: parent, nav: parent.nav, controller: controller, onOpen: onOpen)
                 } else {
                     ProgressView()
                 }
@@ -389,11 +450,13 @@ struct PinnedMessagesSheet: View {
 private struct PinnedList: View {
     @ObservedObject var account: MatrixAccount
     @ObservedObject var parent: TimelineController
+    /// The chat's pins: `parent` no longer passes on their changes.
+    @ObservedObject var nav: TimelineNavModel
     @ObservedObject var controller: TimelineController
     let onOpen: (String) -> Void
 
     var body: some View {
-        let ids = parent.nav.pinned
+        let ids = nav.pinned
         if ids.isEmpty {
             Text(L("ios.chatMore.noPinnedMessages")).foregroundStyle(Theme.muted)
         } else if controller.rows.isEmpty {
@@ -411,7 +474,7 @@ private struct PinnedList: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
-                            if parent.nav.canPin, let eventId = row.remoteEventId {
+                            if nav.canPin, let eventId = row.remoteEventId {
                                 Button(role: .destructive) {
                                     Task { await parent.setPinned(eventId: eventId, pinned: false) }
                                 } label: { Label(L("message.main.unpinMessage"), systemImage: "pin.slash") }

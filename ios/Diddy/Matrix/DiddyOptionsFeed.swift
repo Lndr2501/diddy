@@ -156,27 +156,59 @@ final class DiddyOptionsFeed {
 
     private var signature: Int { parsed.count &+ undecryptableSenders.count &* 1000 }
 
+    /// What one timeline item is to the feed.
+    private enum ItemKind {
+        case skip
+        case undecryptable(sender: String)
+        /// A Diddy event; nil when its JSON could not be read (tried again on the next update).
+        case diddy(id: String, event: DiddyMessageEvent?)
+    }
+
+    /// Items seen before, by object: the SDK hands over a new object when an item changes, so one
+    /// seen before needs no second trip through the FFI (`asEvent`) on every diff while 400 events
+    /// page in. The item is held, so its address cannot be reused by a new object.
+    private var seen: [ObjectIdentifier: (item: TimelineItem, kind: ItemKind)] = [:]
+
     private func rebuild() {
         var next: [String: DiddyMessageEvent] = [:]
         var utd: Set<String> = []
+        var cache: [ObjectIdentifier: (item: TimelineItem, kind: ItemKind)] = [:]
+        cache.reserveCapacity(items.count)
         for item in items {
-            guard let event = item.asEvent() else { continue }
-            let id = item.uniqueId().id
-            if case .msgLike(let content) = event.content, case .unableToDecrypt = content.kind {
-                utd.insert(event.sender)
-                continue
-            }
-            guard let type = event.eventTypeRaw, Self.types.contains(type) else { continue }
-            if let known = parsed[id] {
-                next[id] = known
-            } else if let event = Self.parse(event, type: type) {
-                next[id] = event
+            let key = ObjectIdentifier(item)
+            let kind: ItemKind
+            if let known = seen[key], known.item === item {
+                kind = known.kind
             } else {
+                kind = classify(item)
+            }
+            switch kind {
+            case .skip:
+                cache[key] = (item, kind)
+            case .undecryptable(let sender):
+                utd.insert(sender)
+                cache[key] = (item, kind)
+            case .diddy(let id, let event?):
+                next[id] = event
+                cache[key] = (item, kind)
+            case .diddy(let id, nil):
                 failedParse.insert(id)
             }
         }
+        seen = cache
         parsed = next
         undecryptableSenders = utd
+    }
+
+    private func classify(_ item: TimelineItem) -> ItemKind {
+        guard let event = item.asEvent() else { return .skip }
+        if case .msgLike(let content) = event.content, case .unableToDecrypt = content.kind {
+            return .undecryptable(sender: event.sender)
+        }
+        guard let type = event.eventTypeRaw, Self.types.contains(type) else { return .skip }
+        let id = item.uniqueId().id
+        if let known = parsed[id] { return .diddy(id: id, event: known) }
+        return .diddy(id: id, event: Self.parse(event, type: type))
     }
 
     /// The decrypted JSON the SDK keeps for the event gives type, content and server time.

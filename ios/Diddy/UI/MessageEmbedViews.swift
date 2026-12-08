@@ -18,16 +18,26 @@ struct LinkPreviewStrip: View {
     var onImage: ((UIImage) -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(urls, id: \.self) { url in
+        // No spacing of its own: a card that has not loaded (or has nothing) takes no room, the
+        // gap comes with each card that shows.
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(urls.enumerated()), id: \.element) { index, url in
+                let gap: CGFloat = index == 0 ? 4 : 6
                 if LinkEmbedRules.isImageLink(url) {
-                    LinkImageEmbed(url: url, onImage: onImage)
+                    LinkImageEmbed(url: url, onImage: onImage, topGap: gap)
                 } else {
-                    LinkPreviewCard(url: url, account: account, encrypted: encrypted, onImage: onImage)
+                    LinkPreviewCard(url: url, account: account, encrypted: encrypted, onImage: onImage, topGap: gap)
                 }
             }
         }
-        .padding(.top, 4)
+    }
+}
+
+/// Stands in while a preview loads or when it has nothing: a real view, so the `.task` on its
+/// container runs (on an empty `Group` it never did, #197), and no size.
+private struct EmbedPlaceholder: View {
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
     }
 }
 
@@ -36,10 +46,14 @@ private struct LinkImageEmbed: View {
     let url: String
     var onImage: ((UIImage) -> Void)?
     var alt: String? = nil
+    /// Space above the picture once it shows.
+    var topGap: CGFloat = 0
     @State private var image: UIImage?
 
     var body: some View {
-        Group {
+        // A container that is always there: the task starts when the row shows and is not
+        // restarted when the picture arrives.
+        ZStack(alignment: .leading) {
             if let image {
                 Image(uiImage: image)
                     .resizable()
@@ -49,9 +63,15 @@ private struct LinkImageEmbed: View {
                     .contentShape(Rectangle())
                     .onTapGesture { onImage?(image) }
                     .accessibilityLabel(alt.flatMap { $0.isEmpty ? nil : $0 } ?? L("ios.dynamicUI.pictureFrom", ["name": URL(string: url)?.host ?? url]))
+                    .padding(.top, topGap)
+            } else {
+                EmbedPlaceholder()
             }
         }
-        .task(id: url) { image = await LinkPageFetcher.image(for: url) }
+        .task(id: url) {
+            let loaded = await LinkPageFetcher.image(for: url)
+            if !Task.isCancelled { image = loaded }
+        }
     }
 }
 
@@ -60,18 +80,21 @@ private struct LinkPreviewCard: View {
     let account: MatrixAccount
     var encrypted = false
     var onImage: ((UIImage) -> Void)?
+    /// Space above the card once it shows.
+    var topGap: CGFloat = 0
     @State private var data: MessageLinkPreview?
     @State private var image: UIImage?
 
     var body: some View {
-        Group {
+        // Always a view, unlike an empty `Group`: otherwise the task below never ran (#197).
+        ZStack(alignment: .leading) {
             switch data {
             case .page(let page):
-                card(page)
+                card(page).padding(.top, topGap)
             case .post(let post):
-                XPostCard(post: post, onImage: onImage)
+                XPostCard(post: post, onImage: onImage).padding(.top, topGap)
             case nil:
-                EmptyView()
+                EmbedPlaceholder()
             }
         }
         .task(id: "\(account.id)|\(encrypted)|\(url)") {
@@ -211,7 +234,18 @@ private struct XPostVideo: View {
         ZStack {
             Color.black
             if failed {
-                Text(L("ios.chatMore.canTPlayThisVideo")).font(.caption).foregroundStyle(.white)
+                Button {
+                    startPlayback()
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise").font(.title3).foregroundStyle(.white)
+                        Text(L("ios.chatMore.canTPlayThisVideo")).font(.caption).foregroundStyle(.white)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("common.xPost.playVideo"))
             } else if let player, let item = player.currentItem {
                 VideoPlayer(player: player)
                     .onReceive(item.publisher(for: \.status)) { status in
@@ -219,9 +253,7 @@ private struct XPostVideo: View {
                     }
             } else {
                 Button {
-                    let newPlayer = AVPlayer(url: media.url)
-                    player = newPlayer
-                    newPlayer.play()
+                    startPlayback()
                 } label: {
                     ZStack {
                         if let poster { Image(uiImage: poster).resizable().scaledToFit() }
@@ -248,6 +280,21 @@ private struct XPostVideo: View {
             player?.pause()
             player = nil
         }
+    }
+
+    private func startPlayback() {
+        player?.pause()
+        failed = false
+        let session = AVAudioSession.sharedInstance()
+        // As in `VideoMessageView`: not during a call, which owns the audio session;
+        // the silent switch should not mute a video someone started.
+        if !Sounds.shared.inCall && session.category != .playAndRecord {
+            try? session.setCategory(.playback, mode: .moviePlayback)
+            try? session.setActive(true)
+        }
+        let newPlayer = AVPlayer(url: media.url)
+        player = newPlayer
+        newPlayer.play()
     }
 }
 

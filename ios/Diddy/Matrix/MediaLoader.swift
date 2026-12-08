@@ -182,8 +182,8 @@ actor MediaLoader {
     /// Decodes a picture away from the main thread. `UIImage(data:)` only decodes when the picture
     /// is first drawn, which happened on the main thread while scrolling and at full size. With a
     /// limit the picture is scaled down while decoding (ImageIO), so a phone photo shown 400 pt
-    /// wide no longer takes ~48 MB.
-    private static func decoded(_ data: Data, maxPixel: Int?) async -> UIImage? {
+    /// wide no longer takes ~48 MB. Also used for pictures from the web (`WebImageCache`).
+    static func decoded(_ data: Data, maxPixel: Int?) async -> UIImage? {
         await Task.detached(priority: .userInitiated) { () -> UIImage? in
             guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
                 return nil
@@ -204,7 +204,7 @@ actor MediaLoader {
         }.value
     }
 
-    private static func cost(of image: UIImage) -> Int {
+    static func cost(of image: UIImage) -> Int {
         if let cg = image.cgImage { return cg.bytesPerRow * cg.height }
         return Int(image.size.width * image.scale * image.size.height * image.scale * 4)
     }

@@ -105,10 +105,14 @@ struct MainView: View {
         .onChange(of: app.openRequest) { _ in openRequestedRoom() }
         .onChange(of: scenePhase) { phase in
             guard phase == .active else { return }
+            let account = account
+            let saved = savedMessages
             Task {
-                await account.resume()
-                await savedMessages.refresh(account: account)
+                // Independent of each other, so side by side.
+                async let resumed: Void = account.resume()
+                async let savedRefreshed: Void = saved.refresh(account: account)
                 SoundboardSync.shared.start(account: account)
+                _ = await (resumed, savedRefreshed)
                 // Back in the app: pick up profile changes made on another device meanwhile (#207).
                 await account.loadDiddyProfiles(staleAfter: 15)
             }
@@ -156,6 +160,8 @@ extension MainView {
                         .allowsHitTesting(false)
                 }
                 .accessibilityHidden(open)
+                // Hidden under the chat: looping nameplates pause (DiddyNameplateBackdrop).
+                .environment(\.isCoveredByChat, open && chatEdgeOffset == 0)
             if let destination = navigator.destination {
                 // The edge swipe moves the whole stack: its background is opaque, so moving only
                 // the chat inside it showed black where the list should come back.
@@ -437,7 +443,12 @@ struct ChannelSidebar: View {
             }
         }
         .task { await account.watchNotificationSettings() }
-        .task(id: account.rooms.count) { await account.refreshNotifyLevels() }
+        .task(id: account.rooms.count) {
+            // The count climbs in steps while the room list fills: read once it settles.
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            await account.refreshNotifyLevels()
+        }
     }
 
     /// Long press on a room, like desktop's room menu.
@@ -862,16 +873,33 @@ struct InviteRow: View {
 }
 
 struct ChannelRow: View {
-    @ObservedObject var account: MatrixAccount
+    /// Not observed: the sidebar hands over what changes (summary, voice, joined, muted); the
+    /// names and pictures of people in a call come through `details`.
+    let account: MatrixAccount
+    @ObservedObject private var details: AccountDetails
     let channel: SpaceRoom
+    let summary: RoomSummary?
+    let isVoice: Bool
+    let isJoined: Bool
+    let muted: Bool
     var isJoining = false
     @EnvironmentObject private var calls: CallManager
 
+    init(account: MatrixAccount, channel: SpaceRoom, isJoining: Bool = false) {
+        self.account = account
+        _details = ObservedObject(wrappedValue: account.details)
+        self.channel = channel
+        summary = account.summary(for: channel.roomId)
+        isVoice = account.isVoiceChannel(channel.roomId)
+        isJoined = account.isJoined(channel)
+        muted = account.notifyLevel(for: channel.roomId) == .mute
+        self.isJoining = isJoining
+    }
+
     var body: some View {
-        let summary = account.summary(for: channel.roomId)
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Image(systemName: account.isVoiceChannel(channel.roomId) ? "speaker.wave.2.fill" : "number")
+                Image(systemName: isVoice ? "speaker.wave.2.fill" : "number")
                     .foregroundStyle(summary?.hasCall == true ? Theme.online : Theme.faint)
                     .frame(width: 20)
                 Text(channel.displayName)
@@ -879,13 +907,13 @@ struct ChannelRow: View {
                     .fontWeight((summary?.unread ?? 0) > 0 ? .semibold : .regular)
                     .lineLimit(1)
                 Spacer()
-                if account.notifyLevel(for: channel.roomId) == .mute {
+                if muted {
                     Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(Theme.faint)
                         .accessibilityLabel(L("call.userMenu.muted"))
                 }
                 if isJoining {
                     ProgressView()
-                } else if !account.isJoined(channel) {
+                } else if !isJoined {
                     Text(L("call.prescreenControls.join")).font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
                 } else if let mentions = summary?.mentions, mentions > 0 {
                     UnreadBadge(count: mentions)
@@ -957,12 +985,15 @@ struct RoomRow: View {
     /// Not observed, like ChatListRow: `room` comes new from the list, the rest through `details`.
     let account: MatrixAccount
     @ObservedObject private var details: AccountDetails
+    /// The mute state (`roomNotifyLevels`).
+    @ObservedObject private var roomSettings: AccountDetails
     let room: RoomSummary
     let icon: String?
 
     init(account: MatrixAccount, room: RoomSummary, icon: String?) {
         self.account = account
         _details = ObservedObject(wrappedValue: account.details)
+        _roomSettings = ObservedObject(wrappedValue: account.roomSettings)
         self.room = room
         self.icon = icon
     }

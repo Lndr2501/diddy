@@ -82,6 +82,11 @@ struct MessageRow: Identifiable {
     var callCount = 0
     /// When the last call of a folded run started.
     var lastCallDate: Date?
+    /// People the text mentions (links and bare ids), found once when the row is built instead of
+    /// every time the row is drawn.
+    var mentionedUserIds: [String] = []
+    /// Someone else's message that names you or the whole room (the coloured bar).
+    var mentionsMe = false
 
     var layoutKind: TimelineLayout.Kind {
         if case .notice = body { return .notice }
@@ -108,8 +113,9 @@ final class TimelineController: ObservableObject {
     /// Not the live chat but one thread or the pinned messages, when set.
     let focus: TimelineFocus?
     /// Read receipts, threads, pins and the other things the chat shows beside its rows.
+    /// Not forwarded to this controller: read receipts change it often, and only the small views
+    /// that show its parts (divider, thread and pin markers, readers) observe it themselves.
     let nav = TimelineNavModel()
-    private var navObserver: AnyCancellable?
     private(set) var timeline: Timeline?
     private(set) var items: [TimelineItem] = []
     /// The item each row was last built from, and its revision. The SDK replaces an item object
@@ -151,12 +157,12 @@ final class TimelineController: ObservableObject {
         self.ownUserId = ownUserId
         self.isDirect = isDirect
         self.focus = focus
-        navObserver = nav.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     deinit {
         listener?.cancel()
         typingListener?.cancel()
+        rebuildTask?.cancel()
     }
 
     func start() async {
@@ -179,7 +185,8 @@ final class TimelineController: ObservableObject {
                 Task { @MainActor in self?.apply(diffs) }
             })
             let me = ownUserId
-            if focus == nil { await nav.start(room: room) }
+            // Read marker, pins and power levels load while the first page does, not before it.
+            let navStart: Task<Void, Never>? = focus == nil ? Task { await self.nav.start(room: self.room) } : nil
             typingListener = room.subscribeToTypingNotifications(listener: TypingUpdates { [weak self] ids in
                 Task { @MainActor in
                     let shown = ChatSettings.shareActivity ? ids.filter { $0 != me } : []
@@ -191,6 +198,8 @@ final class TimelineController: ObservableObject {
             // the timeline then updates those items itself. Element X does the same on open.
             Task { await timeline.fetchMembers() }
             await paginate()
+            // The read marker is read before this receipt moves anything.
+            await navStart?.value
             if focus == nil { try? await timeline.markAsRead(receiptType: Self.receiptType) }
         } catch {
             sendError = error.friendlyMessage
@@ -201,9 +210,21 @@ final class TimelineController: ObservableObject {
         guard let timeline, !loading, !reachedStart else { return }
         loading = true
         defer { loading = false }
-        if let end = try? await timeline.paginateBackwards(numEvents: 40), end != reachedStart {
+        let genBefore = diffGeneration
+        let end = try? await timeline.paginateBackwards(numEvents: 40)
+        // The SDK delivers diffs asynchronously on the listener thread; yield briefly if its
+        // MainActor hop has not landed yet so `loadOlderMessages()` sees the new rows.
+        if end == false, diffGeneration == genBefore {
+            for _ in 0..<5 where diffGeneration == genBefore && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000)
+            }
+        }
+        if let end, end != reachedStart {
             reachedStart = end
             // Knowing where the room starts can hide the setup lines of a direct message.
+            rebuild()
+        } else if rebuildTask != nil {
+            // The page's items are in: show them now, so "did the page add rows?" sees them.
             rebuild()
         }
     }
@@ -459,12 +480,37 @@ final class TimelineController: ObservableObject {
 
     // MARK: Diffs → rows
 
+    /// A rebuild waiting for more diffs to arrive (see `apply`).
+    private var rebuildTask: Task<Void, Never>?
+    /// Counts delivered timeline diff batches so `paginate()` can tell whether a page landed.
+    private var diffGeneration: UInt64 = 0
+    /// When the rows were last rebuilt (`systemUptime`).
+    private var lastRebuild: TimeInterval = 0
+    private static let rebuildDelay: UInt64 = 40_000_000
+
+    /// Pagination and decryption send bursts of diffs; the first is shown at once, the ones right
+    /// after it are gathered for 40 ms and rebuilt together instead of once each.
     private func apply(_ diffs: [TimelineDiff]) {
+        diffGeneration &+= 1
         for diff in diffs { ListDiff<TimelineItem>(diff).apply(to: &items) }
-        rebuild()
+        let now = ProcessInfo.processInfo.systemUptime
+        if rows.isEmpty || (rebuildTask == nil && now - lastRebuild >= 0.04) {
+            rebuild()
+            return
+        }
+        guard rebuildTask == nil else { return }
+        rebuildTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: TimelineController.rebuildDelay)
+            guard !Task.isCancelled, let self else { return }
+            self.rebuildTask = nil
+            self.rebuild()
+        }
     }
 
     private func rebuild() {
+        rebuildTask?.cancel()
+        rebuildTask = nil
+        lastRebuild = ProcessInfo.processInfo.systemUptime
         var built: [MessageRow] = []
         var pendingDay: Date?
         var createdAt: Date?
@@ -548,8 +594,21 @@ final class TimelineController: ObservableObject {
             result.append(row)
         }
         rowRevisions = revisions
-        rows = result
+        // A receipt or an item the chat does not show changes nothing visible: no redraw then.
+        if !Self.sameRows(rows, result) { rows = result }
         nav.update(items: items, rowIds: Set(result.map { $0.id }), me: ownUserId)
+    }
+
+    /// Whether two row lists draw the same, by the fields `MessageRowView`'s `==` compares.
+    private static func sameRows(_ a: [MessageRow], _ b: [MessageRow]) -> Bool {
+        guard a.count == b.count else { return false }
+        for (x, y) in zip(a, b) {
+            guard x.id == y.id, x.revision == y.revision, x.showsHeader == y.showsHeader,
+                  x.dayDivider == y.dayDivider, x.callCount == y.callCount, x.lastCallDate == y.lastCallDate,
+                  x.isPending == y.isPending, x.previewURLs == y.previewURLs,
+                  x.previewsLocal == y.previewsLocal else { return false }
+        }
+        return true
     }
 
     /// One item through the FFI: a day divider, nothing to show, or an event and its row.
@@ -668,21 +727,14 @@ final class TimelineController: ObservableObject {
             row.video = extras.video
             row.location = extras.location
             if !isSticker { row.caption = extras.caption; row.captionRich = extras.captionRich }
-            if let text = extras.previewText {
-                row.previewURLs = previews ? LinkPreviewURLs.find(in: text) : []
-                // Which links a message offers. The cards load only once they become visible, so this
-                // is the trace that a message with a link was built at all.
-                if row.previewURLs.isEmpty {
-                    if text.lowercased().contains("http") {
-                        DiagLog.shared.write("link preview: no link in \(id) (previews=\(previews))")
-                    }
-                } else {
-                    DiagLog.shared.write("link preview: \(id) offers \(row.previewURLs.count): \(row.previewURLs.joined(separator: " "))")
-                }
+            if previews, let text = extras.previewText {
+                row.previewURLs = LinkPreviewURLs.find(in: text)
             }
-        } else if let text = extras.previewText, text.lowercased().contains("http") {
-            // A bot card or a song keeps its own look and gets no link search at all.
-            DiagLog.shared.write("link preview: \(id) keeps its own card, no link search")
+        }
+        if case .text(let text) = body {
+            let mentioned = MentionText.userIds(in: text)
+            row.mentionedUserIds = mentioned
+            row.mentionsMe = !event.isOwn && (text.contains("@room") || mentioned.contains(me))
         }
         row.isSticker = isSticker
         return row
