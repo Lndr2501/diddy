@@ -50,6 +50,9 @@ const BACKEND_COMMANDS = Object.freeze([
   'backend_leave',
   'backend_logout',
   'backend_wait_sync',
+  'backend_devices',
+  'backend_rename_device',
+  'backend_delete_devices',
 ]);
 const COMMAND_SET = new Set(BACKEND_COMMANDS);
 

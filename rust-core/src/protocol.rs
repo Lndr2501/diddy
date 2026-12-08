@@ -46,7 +46,7 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 31] = [
+pub const COMMANDS: [&str; 34] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -78,6 +78,9 @@ pub const COMMANDS: [&str; 31] = [
     "backend_leave",
     "backend_logout",
     "backend_wait_sync",
+    "backend_devices",
+    "backend_rename_device",
+    "backend_delete_devices",
 ];
 
 /// Size and concurrency bounds of one [`serve_with`] loop.
@@ -135,6 +138,21 @@ struct LoginTokenArgs {
 #[serde(rename_all = "camelCase")]
 struct LoginFlowsArgs {
     homeserver: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameDeviceArgs {
+    device_id: String,
+    display_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteDevicesArgs {
+    device_ids: Vec<String>,
+    #[serde(default)]
+    auth: Option<crate::devices::DeviceAuth>,
 }
 
 #[derive(Deserialize)]
@@ -390,7 +408,7 @@ impl Backend {
                 Ok(json!({
                     "kind": "rust",
                     "protocol": PROTOCOL_VERSION,
-                    "commands": COMMANDS,
+                    "commands": COMMANDS.as_slice(),
                     "session": session,
                     "active": active,
                 }))
@@ -499,6 +517,16 @@ impl Backend {
                 to_value(backend::backend_bootstrap_cross_signing(state, a.password.as_deref()).await?)
             }
             "backend_wait_sync" => backend::backend_wait_sync(state).await,
+            "backend_devices" => to_value(crate::devices::backend_devices(state).await?),
+            "backend_rename_device" => {
+                let a: RenameDeviceArgs = parse_args(cmd, args, false)?;
+                to_value(crate::devices::backend_rename_device(state, &a.device_id, &a.display_name).await?)
+            }
+            "backend_delete_devices" => {
+                // The password is in `auth`: no serde detail that could quote it.
+                let a: DeleteDevicesArgs = parse_args(cmd, args, true)?;
+                crate::devices::backend_delete_devices(state, &a.device_ids, a.auth).await
+            }
             _ => Err(format!("unknown command: {cmd}")),
         }
     }
