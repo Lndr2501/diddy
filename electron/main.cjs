@@ -443,7 +443,14 @@ const rustBackend = createRustBackend({
   appVersion: VERSION,
   log: (line) => diag.writeLine(line),
 });
-const backendCommand = (name) => (args) => rustBackend.invoke(name, args);
+const backendCommand = (name) => (args, sender) => {
+  // Stage 1 runs a single sidecar session: block secondary connection windows so separate accounts
+  // cannot switch or read each other's active session.
+  if (profilesByContents.has(sender?.id) || windows.get('main')?.webContents !== sender) {
+    throw new Error('Rust backend is only available in the main window');
+  }
+  return rustBackend.invoke(name, args);
+};
 
 // ---- commands of the page (same names and arguments as the Tauri commands) ----------------
 
@@ -553,12 +560,19 @@ ipcMain.handle('diddy:audio-stop', (event, id) => {
   if (trusted(event)) audioCaptures.get(event.sender.id)?.stop(id);
 });
 app.on('before-quit', () => audioCaptures.forEach((audio) => audio.close()));
-app.on('will-quit', () => {
+let backendClosing = false;
+app.on('will-quit', (event) => {
   agentVoiceHotkey.close();
   soundboardHotkeys.close();
   hotkeySlots.close();
-  // Closing stdin lets the sidecar stop its sync and close the store by itself; it also exits on
-  // its own when this process is gone (stdin EOF). The kill timers are unref'd.
+  // Closing stdin lets the sidecar stop its sync and flush/close its store cleanly before Electron
+  // terminates the process tree. Bounded by rustBackend's SIGTERM/SIGKILL grace timers.
+  if (!backendClosing && rustBackend.running()) {
+    backendClosing = true;
+    event.preventDefault();
+    rustBackend.close().catch(() => undefined).finally(() => app.quit());
+    return;
+  }
   rustBackend.close().catch(() => undefined);
 });
 

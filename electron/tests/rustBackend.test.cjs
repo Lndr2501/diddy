@@ -413,6 +413,83 @@ test('main.cjs wires exactly the backend commands to the sidecar', () => {
   wired.forEach((m) => assert.equal(m[1], m[2], `${m[1]} forwards as ${m[2]}`));
 });
 
+test('multibyte UTF-8 request limit rejects by byte length instead of UTF-16 code units', async () => {
+  const { backend, children } = setup({ maxRequestBytes: 120 });
+  // 40 emoji = 80 UTF-16 code units (< 120), but 160 UTF-8 bytes (> 120)
+  await assert.rejects(
+    backend.invoke('backend_send_message', { roomId: '!r:x', body: '😀'.repeat(40) }),
+    /too large/
+  );
+  assert.equal(children[0].requests.length, 0);
+  await backend.close();
+});
+
+test('backpressure queues writes, drops timed-out requests before writing, and caps queued bytes', async () => {
+  let holdCallback = null;
+  let child;
+  const backend = createRustBackend({
+    binary: '/opt/diddy/diddy-backend',
+    dataDir: () => '/data/app.diddy.desktop',
+    exists: () => true,
+    requestTimeoutMs: 40,
+    maxQueuedBytes: 180,
+    spawnProcess: () => {
+      child = fakeChild();
+      const origWrite = child.stdin.write.bind(child.stdin);
+      let first = true;
+      child.stdin.write = (chunk, cb) => {
+        if (first) {
+          first = false;
+          origWrite(chunk, () => undefined);
+          holdCallback = cb;
+          return false; // simulate backpressure
+        }
+        return origWrite(chunk, cb);
+      };
+      setImmediate(() => child.ready());
+      return child;
+    },
+  });
+
+  const p1 = backend.invoke('backend_whoami');
+  const p1Rejected = assert.rejects(p1, /did not answer/);
+  await tick();
+  await tick();
+  assert.equal(child.requests.length, 1);
+
+  // p2 is queued while stdin is applying backpressure, then times out before drain
+  const p2 = backend.invoke('backend_rooms');
+  const p2Rejected = assert.rejects(p2, /did not answer/);
+  await tick();
+  // p3 exceeds maxQueuedBytes immediately while backpressured
+  await assert.rejects(
+    backend.invoke('backend_send_message', { roomId: '!r:x', body: 'x'.repeat(200) }),
+    /write queue is full/
+  );
+  await p2Rejected;
+  await p1Rejected;
+
+  // p4 queued fresh right before drain: only p4 should actually reach stdin
+  const p4 = backend.invoke('backend_whoami');
+  await tick();
+  holdCallback?.();
+  child.stdin.emit('drain');
+  await tick();
+  assert.equal(child.requests.length, 2);
+  assert.equal(child.requests[1].cmd, 'backend_whoami');
+  child.reply({ id: child.requests[1].id, ok: true, value: { ok: true } });
+  assert.deepEqual(await p4, { ok: true });
+  await backend.close();
+});
+
+test('main.cjs restricts backend_* commands to the main window and waits for close on will-quit', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  assert.match(main, /profilesByContents\.has\(sender\?\.id\)/);
+  assert.match(main, /windows\.get\('main'\)\?\.webContents !== sender/);
+  assert.match(main, /will-quit', \(event\) =>/);
+  assert.match(main, /event\.preventDefault\(\)/);
+});
+
 const protocolRs = readIfThere('rust-core/src/protocol.rs');
 test('the sidecar serves the same commands', { skip: !protocolRs && 'rust-core/ not in this source tree' }, () => {
   const block = /pub const COMMANDS: \[&str; \d+\] = \[([\s\S]*?)\];/.exec(protocolRs);

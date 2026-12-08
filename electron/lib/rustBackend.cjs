@@ -29,8 +29,10 @@ const BACKEND_COMMANDS = Object.freeze([
 ]);
 const COMMAND_SET = new Set(BACKEND_COMMANDS);
 
-/** The sidecar's limit for one request line (rust-core/src/protocol.rs, `Limits`). */
-const MAX_REQUEST_CHARS = 16 * 1024 * 1024;
+/** The sidecar's UTF-8 byte limit for one request line (rust-core/src/protocol.rs, `Limits`). */
+const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
+/** Maximum queued bytes waiting for stdin drain while the sidecar applies backpressure. */
+const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
 const MAX_LOG_LINE = 600;
 
 const backendBinaryName = (platform = process.platform) => (platform === 'win32' ? 'diddy-backend.exe' : 'diddy-backend');
@@ -99,6 +101,8 @@ const createRustBackend = ({
   // The sidecar answers `backend_wait_sync` after at most 60 s (`{ idle: true }`).
   waitTimeoutMs = 90000,
   killGraceMs = 3000,
+  maxRequestBytes = MAX_REQUEST_BYTES,
+  maxQueuedBytes = MAX_QUEUED_BYTES,
   maxResponseChars = 32 * 1024 * 1024,
 } = {}) => {
   const resolveOption = (value) => (typeof value === 'function' ? value() : value);
@@ -149,8 +153,47 @@ const createRustBackend = ({
     if (match) settle(Number(match[1]), new Error('Rust backend answer too large'));
   };
 
+  const clearWriteQueue = (entry) => {
+    if (!entry) return;
+    entry.writeQueue.length = 0;
+    entry.queuedBytes = 0;
+    entry.draining = false;
+  };
+
+  const writePayload = (entry, item) => {
+    let ok;
+    try {
+      ok = entry.child.stdin.write(item.payload, (error) => {
+        if (error) settle(item.id, new Error('Rust backend is not reachable'));
+      });
+    } catch {
+      settle(item.id, new Error('Rust backend is not reachable'));
+      return true;
+    }
+    if (ok === false) {
+      entry.draining = true;
+      entry.child.stdin.once('drain', () => {
+        if (current !== entry) return;
+        entry.draining = false;
+        flushWrites(entry);
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const flushWrites = (entry) => {
+    while (current === entry && !entry.draining && entry.writeQueue.length > 0) {
+      const item = entry.writeQueue.shift();
+      entry.queuedBytes -= item.bytes;
+      // Drop requests that already timed out or were cancelled while waiting for backpressure.
+      if (!pending.has(item.id)) continue;
+      if (!writePayload(entry, item)) return;
+    }
+  };
+
   const spawnSidecar = () => {
-    const entry = { child: null, ready: null, isReady: false };
+    const entry = { child: null, ready: null, isReady: false, writeQueue: [], queuedBytes: 0, draining: false };
     entry.ready = new Promise((resolve, reject) => {
       const path = resolveOption(binary);
       if (!path || !exists(path)) {
@@ -205,6 +248,7 @@ const createRustBackend = ({
         clearTimeout(readyTimer);
         log(`rust backend: ${reason}`);
         if (!entry.isReady) reject(new Error(`Rust backend could not start (${reason})`));
+        clearWriteQueue(entry);
         if (current === entry) {
           current = null;
           rejectAll(`Rust backend stopped (${reason})`);
@@ -238,7 +282,14 @@ const createRustBackend = ({
     } catch {
       throw new Error(`invalid args for command ${cmd}`);
     }
-    if (line.length > MAX_REQUEST_CHARS) throw new Error(`arguments of ${cmd} too large`);
+    const lineBytes = Buffer.byteLength(line, 'utf8');
+    if (lineBytes > maxRequestBytes) throw new Error(`arguments of ${cmd} too large`);
+    const payload = `${line}\n`;
+    const payloadBytes = lineBytes + 1;
+    const mustQueue = entry.draining || entry.writeQueue.length > 0;
+    if (mustQueue && entry.queuedBytes + payloadBytes > maxQueuedBytes) {
+      throw new Error('Rust backend write queue is full');
+    }
     return new Promise((resolve, reject) => {
       const timeoutMs = cmd === 'backend_wait_sync' ? waitTimeoutMs : requestTimeoutMs;
       const timer = setTimeout(() => {
@@ -247,12 +298,12 @@ const createRustBackend = ({
       }, timeoutMs);
       timer.unref?.();
       pending.set(id, { resolve, reject, timer, cmd });
-      try {
-        entry.child.stdin.write(`${line}\n`, (error) => {
-          if (error) settle(id, new Error('Rust backend is not reachable'));
-        });
-      } catch {
-        settle(id, new Error('Rust backend is not reachable'));
+      const item = { id, payload, bytes: payloadBytes };
+      if (mustQueue) {
+        entry.writeQueue.push(item);
+        entry.queuedBytes += payloadBytes;
+      } else {
+        writePayload(entry, item);
       }
     });
   };
@@ -266,6 +317,7 @@ const createRustBackend = ({
     closed = true;
     const entry = current;
     current = null;
+    clearWriteQueue(entry);
     rejectAll('Rust backend is shut down');
     const child = entry?.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();

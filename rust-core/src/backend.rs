@@ -206,7 +206,14 @@ impl SecretStore {
         Self { dir }
     }
 
+    #[cfg(test)]
     fn save(&self, secrets: &SessionSecrets) -> Result<(), String> {
+        self.save_with_file_dir(&self.dir, secrets)
+    }
+
+    /// Saves secrets using `self.dir`'s final name for macOS Keychain, writing any fallback
+    /// `secrets.json` inside `file_dir` (which may be a staging directory before rename).
+    fn save_with_file_dir(&self, file_dir: &Path, secrets: &SessionSecrets) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         {
             let name = self.dir_name();
@@ -218,7 +225,7 @@ impl SecretStore {
                 }
             }
         }
-        self.save_to_file(secrets)
+        Self::save_to_file_in(file_dir, secrets)
     }
 
     fn load(&self) -> Option<SessionSecrets> {
@@ -255,20 +262,38 @@ impl SecretStore {
             .unwrap_or_default()
     }
 
-    fn save_to_file(&self, secrets: &SessionSecrets) -> Result<(), String> {
+    fn save_to_file_in(dir: &Path, secrets: &SessionSecrets) -> Result<(), String> {
         use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
         let json = serde_json::to_string_pretty(secrets).map_err(|e| e.to_string())?;
-        let path = self.dir.join(SECRETS_FILE);
-        let mut file = std::fs::File::create(&path).map_err(|e| format!("write secrets: {e}"))?;
-        file.write_all(json.as_bytes())
-            .and_then(|()| file.flush())
-            .map_err(|e| format!("write secrets: {e}"))?;
-        // The file holds the access token and the store passphrase: owner only.
+        let path = dir.join(SECRETS_FILE);
+        let tmp_name = format!(
+            ".{SECRETS_FILE}.tmp-{}-{}",
+            std::process::id(),
+            NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+        );
+        let tmp_path = dir.join(tmp_name);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        // Create directly with mode 0600 so secrets are never transiently readable via umask.
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| format!("secrets permissions: {e}"))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = opts.open(&tmp_path)?;
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp_path, &path)?;
+            Ok(())
+        })();
+        if let Err(e) = write_result {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("write secrets: {e}"));
         }
         Ok(())
     }
@@ -539,6 +564,47 @@ async fn stop_running(state: &BackendState) -> Result<(Option<Client>, Option<Pa
     Ok((client, dir))
 }
 
+fn error_kind_label(kind: &ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::UnknownToken { .. } => "M_UNKNOWN_TOKEN",
+        ErrorKind::MissingToken => "M_MISSING_TOKEN",
+        ErrorKind::Forbidden { .. } => "M_FORBIDDEN",
+        ErrorKind::NotFound => "M_NOT_FOUND",
+        ErrorKind::LimitExceeded { .. } => "M_LIMIT_EXCEEDED",
+        ErrorKind::Unauthorized => "M_UNAUTHORIZED",
+        ErrorKind::BadJson => "M_BAD_JSON",
+        ErrorKind::NotJson => "M_NOT_JSON",
+        ErrorKind::Unrecognized => "M_UNRECOGNIZED",
+        ErrorKind::UserDeactivated => "M_USER_DEACTIVATED",
+        ErrorKind::GuestAccessForbidden => "M_GUEST_ACCESS_FORBIDDEN",
+        ErrorKind::ResourceLimitExceeded { .. } => "M_RESOURCE_LIMIT_EXCEEDED",
+        ErrorKind::Unknown => "M_UNKNOWN",
+        _ => "M_OTHER",
+    }
+}
+
+/// Summarises a sync error by class, HTTP status, and known Matrix errcode without logging raw
+/// server response bodies or free-form server text to the persistent diagnostic log.
+fn summarize_sync_error(error: &matrix_sdk::Error) -> String {
+    match error {
+        matrix_sdk::Error::AuthenticationRequired => "authentication_required".to_string(),
+        matrix_sdk::Error::Http(http) => {
+            let status = http.as_client_api_error().map(|api| api.status_code.as_u16());
+            let code = http.client_api_error_kind().map(error_kind_label);
+            match (status, code) {
+                (Some(s), Some(c)) => format!("http {s} ({c})"),
+                (Some(s), None) => format!("http {s}"),
+                (None, Some(c)) => format!("http ({c})"),
+                (None, None) => "http".to_string(),
+            }
+        }
+        matrix_sdk::Error::CryptoStoreError(_) => "crypto_store".to_string(),
+        matrix_sdk::Error::StateStore(_) => "state_store".to_string(),
+        matrix_sdk::Error::EventCache(_) => "event_cache".to_string(),
+        _ => "sdk_error".to_string(),
+    }
+}
+
 /// True when a sync error means the session is dead server-side and retrying
 /// cannot help: the token is gone (`M_UNKNOWN_TOKEN` / `M_MISSING_TOKEN`,
 /// HTTP 401) or the client holds no session tokens any more.
@@ -595,7 +661,7 @@ fn start_sync(client: Client, feed: Arc<SyncFeed>) -> tokio::task::JoinHandle<()
                     }));
                 }
                 Err(error) => {
-                    diag::diag_log(format!("backend: sync error: {error}"));
+                    diag::diag_log(format!("backend: sync error: {}", summarize_sync_error(&error)));
                     if is_auth_error(&error) {
                         // The token is dead: a terminal delta, then stop.
                         feed.push(serde_json::json!({
@@ -891,8 +957,56 @@ async fn create_session_store(
     stored: &StoredSession,
     tokens: SessionTokens,
 ) -> Result<Client, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("backend store dir: {e}"))?;
-    match build_persistent_session(homeserver, dir, stored, tokens).await {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+
+    if dir.exists() {
+        return Err(format!("backend store dir already exists: {}", dir.display()));
+    }
+    let parent = dir
+        .parent()
+        .ok_or_else(|| format!("backend store dir has no parent: {}", dir.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("backend store parent: {e}"))?;
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "store".to_string());
+    let staging = parent.join(format!(
+        ".{name}.staging-{}-{}",
+        std::process::id(),
+        NEXT_STAGE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&staging).map_err(|e| format!("backend store staging dir: {e}"))?;
+
+    let passphrase = new_store_passphrase();
+    let stage_result = build_persistent_session(homeserver, dir, &staging, stored, &tokens, &passphrase).await;
+    if let Err(error) = stage_result {
+        let _ = std::fs::remove_dir_all(&staging);
+        SecretStore::new(dir.to_path_buf()).delete();
+        return Err(error);
+    }
+    // Publish the completed store only after SQLite initialization, session.json and secrets are
+    // all on disk, so an abrupt shutdown during login never leaves a half-populated store at `dir`.
+    if let Err(e) = std::fs::rename(&staging, dir) {
+        let _ = std::fs::remove_dir_all(&staging);
+        SecretStore::new(dir.to_path_buf()).delete();
+        return Err(format!("publish backend store: {e}"));
+    }
+    let reopen = async {
+        let client = build_client(homeserver, dir, &passphrase)
+            .await
+            .map_err(|e| format!("backend client reopen: {e}"))?;
+        client
+            .restore_session(MatrixSession {
+                meta: session_meta_of(stored)?,
+                tokens,
+            })
+            .await
+            .map_err(|e| format!("reopen restore: {e}"))?;
+        Ok::<Client, String>(client)
+    }
+    .await;
+    match reopen {
         Ok(client) => Ok(client),
         Err(error) => {
             let cleanup = remove_session_store(dir);
@@ -904,36 +1018,41 @@ async fn create_session_store(
     }
 }
 
-/// Builds the encrypted client on the store in `dir`, restores `tokens` on it
-/// and writes the session metadata and the secrets. The caller removes `dir`
-/// again when this fails.
+/// Builds the encrypted client inside `staging`, restores `tokens`, drops the client so SQLite
+/// closes its files cleanly before rename, and writes `session.json` plus the secrets.
 async fn build_persistent_session(
     homeserver: &str,
-    dir: &Path,
+    final_dir: &Path,
+    staging: &Path,
     stored: &StoredSession,
-    tokens: SessionTokens,
-) -> Result<Client, String> {
-    let passphrase = new_store_passphrase();
-    let client = build_client(homeserver, dir, &passphrase)
-        .await
-        .map_err(|e| format!("backend client build: {e}"))?;
-    client
-        .restore_session(MatrixSession {
-            meta: session_meta_of(stored)?,
-            tokens: SessionTokens {
-                access_token: tokens.access_token.clone(),
-                refresh_token: tokens.refresh_token.clone(),
-            },
-        })
-        .await
-        .map_err(|e| format!("restore: {e}"))?;
-    write_session(dir, stored)?;
-    SecretStore::new(dir.to_path_buf()).save(&SessionSecrets {
-        access_token: tokens.access_token,
-        refresh_token: tokens.refresh_token,
-        store_passphrase: passphrase,
-    })?;
-    Ok(client)
+    tokens: &SessionTokens,
+    passphrase: &str,
+) -> Result<(), String> {
+    {
+        let client = build_client(homeserver, staging, passphrase)
+            .await
+            .map_err(|e| format!("backend client build: {e}"))?;
+        client
+            .restore_session(MatrixSession {
+                meta: session_meta_of(stored)?,
+                tokens: SessionTokens {
+                    access_token: tokens.access_token.clone(),
+                    refresh_token: tokens.refresh_token.clone(),
+                },
+            })
+            .await
+            .map_err(|e| format!("restore: {e}"))?;
+    }
+    write_session(staging, stored)?;
+    SecretStore::new(final_dir.to_path_buf()).save_with_file_dir(
+        staging,
+        &SessionSecrets {
+            access_token: tokens.access_token.clone(),
+            refresh_token: tokens.refresh_token.clone(),
+            store_passphrase: passphrase.to_string(),
+        },
+    )?;
+    Ok(())
 }
 
 /// The `via` servers for a join. An alias must be resolved through a server
