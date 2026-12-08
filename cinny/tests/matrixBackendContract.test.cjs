@@ -65,9 +65,14 @@ test('classifyBackendError: authentication failures exclude room-level M_FORBIDD
     assert.equal(classified.code, 'auth_failed', message);
     assert.equal(classified.retryable, false, message);
   }
-  const roomDenied = classifyBackendError('send: M_FORBIDDEN: you are not allowed to post');
-  assert.equal(roomDenied.code, 'unknown');
-  assert.equal(roomDenied.retryable, false);
+  for (const message of [
+    'send: M_FORBIDDEN: you are not allowed to post',
+    'invite: [403 / M_FORBIDDEN] request timed out',
+  ]) {
+    const roomDenied = classifyBackendError(message);
+    assert.equal(roomDenied.code, 'forbidden');
+    assert.equal(roomDenied.retryable, false);
+  }
 });
 
 test('classifyBackendError: stored session unusable', () => {

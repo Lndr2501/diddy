@@ -46,7 +46,8 @@ export type BackendCapabilities = {
  * helper/sidecar is missing; `not_started`: installed but no session yet;
  * `main_window_only`: the command ran outside the main window; `stale_session`: the
  * call was made for a session that another login, restore or logout replaced; `auth_failed`:
- * the token died or the login was rejected; `store_unusable`: the persisted
+ * the token died or the login was rejected; `forbidden`: the homeserver denied
+ * a data operation; `store_unusable`: the persisted
  * session cannot be read or written; `network`: the homeserver or the
  * sidecar could not be reached; `timeout`: a call did not answer in time;
  * `unknown`: anything else.
@@ -57,6 +58,7 @@ export type BackendErrorCode =
   | 'main_window_only'
   | 'stale_session'
   | 'auth_failed'
+  | 'forbidden'
   | 'network'
   | 'store_unusable'
   | 'timeout'
@@ -121,6 +123,11 @@ const ERROR_PATTERNS: ErrorPattern[] = [
   { pattern: /^backend not started$/i, code: 'not_started', retryable: false },
   { pattern: /^stale session\b/i, code: 'stale_session', retryable: false },
   { pattern: /^stored session unusable/i, code: 'store_unusable', retryable: false },
+  {
+    pattern: /^(?!login:)(?:[a-z ]+: )?(?:\[\d{3} \/ M_FORBIDDEN\]|M_FORBIDDEN\b)/i,
+    code: 'forbidden',
+    retryable: false,
+  },
   {
     pattern: /^Rust backend did not (?:start|answer .+) in time$|\btimed out\b/i,
     code: 'timeout',

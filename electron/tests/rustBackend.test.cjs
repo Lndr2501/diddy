@@ -112,6 +112,40 @@ test('the command list holds the ten stage-1 commands of the Tauri shell', () =>
   assert.equal(new Set(BACKEND_COMMANDS).size, BACKEND_COMMANDS.length);
 });
 
+test('account and room administration commands are routed and keep Matrix errors', async () => {
+  const { backend, children } = setup();
+  const commands = [
+    ['backend_get_account_data', { eventType: 'app.diddy.settings', roomId: '!r:hs' }],
+    ['backend_set_account_data', { eventType: 'app.diddy.settings', content: { theme: 'dark' } }],
+    ['backend_push_rules', {}],
+    ['backend_set_room_notification_mode', { roomId: '!r:hs', mode: 'mentions' }],
+    ['backend_create_room', { options: { creation_content: { type: 'm.space' } } }],
+    ['backend_invite', { roomId: '!r:hs', userId: '@u:hs' }],
+  ];
+  try {
+    for (const [cmd, args] of commands) {
+      const result = backend.invoke(cmd, { ...args, session: 11 });
+      const denied = cmd === 'backend_invite';
+      const reply = denied
+        ? assert.rejects(result, { message: 'invite: [403 / M_FORBIDDEN] Permission denied' })
+        : result;
+      await tick();
+      const child = children[0];
+      await tick();
+      const request = child.requests.at(-1);
+      assert.equal(request.cmd, cmd);
+      assert.deepEqual(request.args, { ...args, session: 11 });
+      child.reply(denied
+        ? { id: request.id, ok: false, error: 'invite: [403 / M_FORBIDDEN] Permission denied' }
+        : { id: request.id, ok: true, value: null });
+      await reply;
+    }
+  } finally {
+    children[0]?.exit(0);
+    await backend.close();
+  }
+});
+
 test('the sidecar starts lazily, once, with the data dir and app version', async () => {
   const { backend, children, spawns } = setup();
   await tick();

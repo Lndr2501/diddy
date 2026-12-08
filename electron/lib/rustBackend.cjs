@@ -50,6 +50,12 @@ const BACKEND_COMMANDS = Object.freeze([
   'backend_leave',
   'backend_logout',
   'backend_wait_sync',
+  'backend_get_account_data',
+  'backend_set_account_data',
+  'backend_push_rules',
+  'backend_set_room_notification_mode',
+  'backend_create_room',
+  'backend_invite',
 ]);
 const COMMAND_SET = new Set(BACKEND_COMMANDS);
 

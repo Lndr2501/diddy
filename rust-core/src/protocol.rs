@@ -46,7 +46,7 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 31] = [
+pub const COMMANDS: [&str; 37] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -78,6 +78,12 @@ pub const COMMANDS: [&str; 31] = [
     "backend_leave",
     "backend_logout",
     "backend_wait_sync",
+    "backend_get_account_data",
+    "backend_set_account_data",
+    "backend_push_rules",
+    "backend_set_room_notification_mode",
+    "backend_create_room",
+    "backend_invite",
 ];
 
 /// Size and concurrency bounds of one [`serve_with`] loop.
@@ -301,6 +307,40 @@ struct RoomIdArgs {
     room_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GetAccountDataArgs {
+    event_type: String,
+    room_id: Option<matrix_sdk::ruma::OwnedRoomId>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAccountDataArgs {
+    #[serde(flatten)]
+    target: GetAccountDataArgs,
+    content: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoomNotificationArgs {
+    room_id: matrix_sdk::ruma::OwnedRoomId,
+    mode: crate::account::RoomNotificationMode,
+}
+
+#[derive(Deserialize)]
+struct CreateRoomArgs {
+    options: crate::account::CreateRoomOptions,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InviteArgs {
+    room_id: matrix_sdk::ruma::OwnedRoomId,
+    user_id: matrix_sdk::ruma::OwnedUserId,
+}
+
 /// Parses the arguments of `cmd`. `null` (no arguments) counts as `{}`.
 /// With `redact`, a type error does not repeat serde's message: it quotes the
 /// offending value (`invalid type: integer 1234`), and for `backend_login`
@@ -390,7 +430,7 @@ impl Backend {
                 Ok(json!({
                     "kind": "rust",
                     "protocol": PROTOCOL_VERSION,
-                    "commands": COMMANDS,
+                    "commands": &COMMANDS[..],
                     "session": session,
                     "active": active,
                 }))
@@ -499,6 +539,27 @@ impl Backend {
                 to_value(backend::backend_bootstrap_cross_signing(state, a.password.as_deref()).await?)
             }
             "backend_wait_sync" => backend::backend_wait_sync(state).await,
+            "backend_get_account_data" => {
+                let a: GetAccountDataArgs = parse_args(cmd, args, false)?;
+                to_value(crate::account::get_account_data(state, &a.event_type, a.room_id).await?)
+            }
+            "backend_set_account_data" => {
+                let a: SetAccountDataArgs = parse_args(cmd, args, true)?;
+                to_value(crate::account::set_account_data(state, &a.target.event_type, a.content, a.target.room_id).await?)
+            }
+            "backend_push_rules" => crate::account::push_rules(state).await,
+            "backend_set_room_notification_mode" => {
+                let a: RoomNotificationArgs = parse_args(cmd, args, false)?;
+                to_value(crate::account::set_room_notification_mode(state, a.room_id, a.mode).await?)
+            }
+            "backend_create_room" => {
+                let a: CreateRoomArgs = parse_args(cmd, args, true)?;
+                to_value(crate::account::create_room(state, a.options).await?)
+            }
+            "backend_invite" => {
+                let a: InviteArgs = parse_args(cmd, args, false)?;
+                to_value(crate::account::invite(state, a.room_id, a.user_id).await?)
+            }
             _ => Err(format!("unknown command: {cmd}")),
         }
     }

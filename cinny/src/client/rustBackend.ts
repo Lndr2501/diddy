@@ -11,9 +11,11 @@
  * ships with the Tauri app (macOS) for now; on Electron the backend_*
  * commands are not implemented yet and reject (docs/rust-backend.md).
  */
+import type { ICreateRoomOpts, IPushRules } from 'matrix-js-sdk';
 import { canInvoke, invoke } from '../app/plugins/tauri';
 import type { BackendSyncDelta } from './backendSyncLoop';
 import { runBackendSyncLoop } from './backendSyncLoop';
+import { asNativeError } from './nativeBackendError';
 
 export type { BackendSyncDelta } from './backendSyncLoop';
 
@@ -302,3 +304,44 @@ export const onBackendSync = (handler: (delta: BackendSyncDelta) => void): (() =
  * commands are not implemented there yet — see docs/rust-backend.md.
  */
 export const hasBackend = (): boolean => canInvoke();
+
+const withNativeError = <T>(result: Promise<T>): Promise<T> =>
+  result.catch((error: unknown) => {
+    throw asNativeError(error);
+  });
+
+/** Global or per-room account data from the homeserver. Missing content returns null. */
+export const backendGetAccountData = <T extends Record<string, unknown> = Record<string, unknown>>(
+  eventType: string,
+  roomId?: string
+): Promise<T | null> => withNativeError(invoke('backend_get_account_data', { eventType, roomId }));
+
+export const backendSetAccountData = (
+  eventType: string,
+  content: Record<string, unknown>,
+  roomId?: string
+): Promise<void> =>
+  withNativeError(invoke('backend_set_account_data', { eventType, content, roomId }));
+
+export const backendPushRules = (): Promise<IPushRules> =>
+  withNativeError(invoke('backend_push_rules'));
+
+export type BackendRoomNotificationMode = 'all' | 'mentions' | 'mute' | 'default';
+
+export const backendSetRoomNotificationMode = (
+  roomId: string,
+  mode: BackendRoomNotificationMode
+): Promise<void> => withNativeError(invoke('backend_set_room_notification_mode', { roomId, mode }));
+
+/** Matrix createRoom options, including is_direct for DMs and creation_content.type for spaces. */
+export type BackendCreateRoomOptions = Omit<ICreateRoomOpts, 'invite_3pid'> & {
+  /** Include the standard Megolm encryption event at creation. */
+  encrypted?: boolean;
+};
+
+/** Resolves to the new room ID. */
+export const backendCreateRoom = (options: BackendCreateRoomOptions): Promise<string> =>
+  withNativeError(invoke('backend_create_room', { options }));
+
+export const backendInvite = (roomId: string, userId: string): Promise<void> =>
+  withNativeError(invoke('backend_invite', { roomId, userId }));
