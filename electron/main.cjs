@@ -50,7 +50,7 @@ const { sanitizeHotkey } = require('./lib/globalHotkey.cjs');
 const { startPortalShortcut, startShortcutProcess } = require('./lib/portalShortcut.cjs');
 const { installShellInput } = require('./lib/shellInput.cjs');
 const { setUiLanguage } = require('./lib/uiStrings.cjs');
-const { createRustBackend, backendBinaryName } = require('./lib/rustBackend.cjs');
+const { BACKEND_COMMANDS, createRustBackend, backendBinaryName } = require('./lib/rustBackend.cjs');
 const { buildMacMenuTemplate } = require('./lib/macMenu.cjs');
 
 const APP_PORT = 44548;
@@ -515,17 +515,9 @@ const commands = {
   // Windows: whether "Let desktop apps access your microphone" lets Diddy in (lib/microphone.cjs).
   microphone_access: () => microphoneAccess(),
   open_microphone_settings: () => openMicrophoneSettings(),
-  // Rust backend (matrix-rust-sdk, lib/rustBackend.cjs): forwarded to the sidecar with the page's args.
-  backend_login: backendCommand('backend_login'),
-  backend_restore: backendCommand('backend_restore'),
-  backend_whoami: backendCommand('backend_whoami'),
-  backend_rooms: backendCommand('backend_rooms'),
-  backend_room_messages: backendCommand('backend_room_messages'),
-  backend_send_message: backendCommand('backend_send_message'),
-  backend_join: backendCommand('backend_join'),
-  backend_leave: backendCommand('backend_leave'),
-  backend_logout: backendCommand('backend_logout'),
-  backend_wait_sync: backendCommand('backend_wait_sync'),
+  // Rust backend (matrix-rust-sdk, lib/rustBackend.cjs): every command of the sidecar's list is
+  // forwarded with the page's args. The list grows with the native session (docs/rust-backend.md).
+  ...Object.fromEntries(BACKEND_COMMANDS.map((name) => [name, backendCommand(name)])),
 };
 
 const audioCaptures = new Map();

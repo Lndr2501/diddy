@@ -31,6 +31,15 @@ test('classifyBackendError: missing sidecar helper / unknown command', () => {
   assert.equal(viaString.retryable, false);
 });
 
+test('classifyBackendError: a call for a replaced session and a Tauri-missing command', () => {
+  const stale = classifyBackendError(
+    new Error('stale session: request for session 1, running session 2'),
+  );
+  assert.equal(stale.code, 'stale_session');
+  assert.equal(stale.retryable, false);
+  assert.equal(classifyBackendError('Command backend_info not found').code, 'not_installed');
+});
+
 test('classifyBackendError: command outside the main window', () => {
   const classified = classifyBackendError(
     new Error('Rust backend is only available in the main window'),

@@ -38,9 +38,16 @@ use tokio::sync::{mpsc, Semaphore};
 
 use crate::backend::{self, BackendState};
 
-/// The commands the sidecar serves — the ten `backend_*` commands of the
-/// Tauri shell, with the same names.
-pub const COMMANDS: [&str; 10] = [
+/// Version of the command contract (`backend_info`). 1 is the ten stage-1
+/// commands the Tauri shell also has; 2 adds `backend_info` and the `session`
+/// argument. Bumped whenever a command changes in a way an older page cannot
+/// handle; new commands alone are announced through the command list.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
+/// the Tauri shell (same names) plus the sidecar-only ones after them.
+pub const COMMANDS: [&str; 11] = [
+    "backend_info",
     "backend_login",
     "backend_restore",
     "backend_whoami",
@@ -169,8 +176,28 @@ impl Backend {
     }
 
     /// Runs one command with the page's arguments and returns its JSON answer
-    /// (`null` for commands without one) or the error message.
+    /// (`null` for commands without one) or the error message. A `session`
+    /// argument (the generation from `SessionInfo`) binds the command to that
+    /// session: it fails with `stale session` once another one replaced it.
+    /// Login and restore start a new session and ignore it.
     pub async fn invoke(&self, cmd: &str, args: Value) -> Result<Value, String> {
+        let expected = match args.get("session") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .ok_or_else(|| format!("invalid args for command {cmd}: session must be a session number"))?,
+            ),
+        };
+        let expected = if matches!(cmd, "backend_login" | "backend_restore" | "backend_info") {
+            None
+        } else {
+            expected
+        };
+        backend::with_expected_session(expected, self.dispatch(cmd, args)).await
+    }
+
+    async fn dispatch(&self, cmd: &str, args: Value) -> Result<Value, String> {
         let state = &self.state;
         match cmd {
             "backend_login" => {
@@ -190,6 +217,16 @@ impl Backend {
             "backend_restore" => {
                 let a: RestoreArgs = parse_args(cmd, args, false)?;
                 to_value(backend::backend_restore(state, &self.data_dir, &a.homeserver, &a.user).await?)
+            }
+            "backend_info" => {
+                let (session, active) = backend::session_state(state)?;
+                Ok(json!({
+                    "kind": "rust",
+                    "protocol": PROTOCOL_VERSION,
+                    "commands": COMMANDS,
+                    "session": session,
+                    "active": active,
+                }))
             }
             "backend_whoami" => to_value(backend::backend_whoami(state).await?),
             "backend_rooms" => to_value(backend::backend_rooms(state).await?),
@@ -756,6 +793,39 @@ mod tests {
         assert!(!dir.join("backend").exists());
     }
 
+    #[tokio::test]
+    async fn info_announces_the_contract_without_a_session() {
+        let backend = Backend::new(temp_dir("info"));
+        let info = backend.invoke("backend_info", Value::Null).await.unwrap();
+        assert_eq!(info["kind"], "rust");
+        assert_eq!(info["protocol"], PROTOCOL_VERSION);
+        assert_eq!(info["active"], false);
+        assert_eq!(info["session"], 0);
+        let commands: Vec<&str> = info["commands"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
+        assert_eq!(commands, COMMANDS.to_vec());
+    }
+
+    #[tokio::test]
+    async fn a_request_for_a_replaced_session_is_refused() {
+        let backend = Backend::new(temp_dir("stale"));
+        // A logout (even without a client) ends session 0; 1 is now running.
+        backend.invoke("backend_logout", json!({"session": 0})).await.unwrap();
+        let info = backend.invoke("backend_info", json!({})).await.unwrap();
+        assert_eq!(info["session"], 1);
+        let feed = crate::backend::install_test_feed(backend.state());
+        feed.push(json!({"rooms": []}));
+        // Late calls made for session 0 never reach session 1.
+        for cmd in ["backend_wait_sync", "backend_whoami", "backend_rooms", "backend_logout"] {
+            let error = backend.invoke(cmd, json!({"session": 0, "roomId": "!r:x"})).await.unwrap_err();
+            assert!(error.starts_with("stale session"), "{cmd}: {error}");
+        }
+        // The current session still gets its delta, which the stale wait did not take.
+        let delta = backend.invoke("backend_wait_sync", json!({"session": 1})).await.unwrap();
+        assert_eq!(delta, json!({"rooms": []}));
+        let error = backend.invoke("backend_rooms", json!({"session": "1"})).await.unwrap_err();
+        assert!(error.contains("session must be a session number"), "{error}");
+    }
+
     #[test]
     fn the_command_list_matches_the_dispatch() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -764,7 +834,7 @@ mod tests {
             .unwrap();
         let backend = Backend::new(temp_dir("commands"));
         for cmd in COMMANDS {
-            if cmd == "backend_wait_sync" || cmd == "backend_logout" {
+            if cmd == "backend_wait_sync" || cmd == "backend_logout" || cmd == "backend_info" {
                 continue;
             }
             let error = runtime.block_on(backend.invoke(cmd, json!({}))).unwrap_err();

@@ -14,8 +14,12 @@ const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const { StringDecoder } = require('node:string_decoder');
 
-/** The commands the sidecar serves; same names and arguments as the Tauri commands. */
+/**
+ * The commands the sidecar serves (`COMMANDS` in rust-core/src/protocol.rs). The ten stage-1 ones
+ * have the same names and arguments as the Tauri commands; the others exist only in the sidecar.
+ */
 const BACKEND_COMMANDS = Object.freeze([
+  'backend_info',
   'backend_login',
   'backend_restore',
   'backend_whoami',

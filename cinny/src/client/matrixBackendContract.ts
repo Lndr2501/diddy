@@ -38,7 +38,8 @@ export type BackendCapabilities = {
 /**
  * Typed failure codes of the backend boundary. `not_installed`: the Tauri
  * helper/sidecar is missing; `not_started`: installed but no session yet;
- * `main_window_only`: the command ran outside the main window; `auth_failed`:
+ * `main_window_only`: the command ran outside the main window; `stale_session`: the
+ * call was made for a session that another login, restore or logout replaced; `auth_failed`:
  * the token died or the login was rejected; `store_unusable`: the persisted
  * session cannot be read or written; `network`: the homeserver or the
  * sidecar could not be reached; `timeout`: a call did not answer in time;
@@ -48,6 +49,7 @@ export type BackendErrorCode =
   | 'not_installed'
   | 'not_started'
   | 'main_window_only'
+  | 'stale_session'
   | 'auth_failed'
   | 'network'
   | 'store_unusable'
@@ -78,7 +80,8 @@ type ErrorPattern = { pattern: RegExp; code: BackendErrorCode; retryable: boolea
 // containing "network" is not misclassified as a network failure.
 const ERROR_PATTERNS: ErrorPattern[] = [
   {
-    pattern: /^(?:Rust backend helper is not installed|unknown command:)/i,
+    // `Command … not found` is the Tauri shell's answer for a sidecar-only command.
+    pattern: /^(?:Rust backend helper is not installed|unknown command:|Command \w+ not found)/i,
     code: 'not_installed',
     retryable: false,
   },
@@ -88,6 +91,7 @@ const ERROR_PATTERNS: ErrorPattern[] = [
     retryable: false,
   },
   { pattern: /^backend not started$/i, code: 'not_started', retryable: false },
+  { pattern: /^stale session\b/i, code: 'stale_session', retryable: false },
   { pattern: /^stored session unusable/i, code: 'store_unusable', retryable: false },
   {
     pattern: /^Rust backend did not (?:start|answer .+) in time$|\btimed out\b/i,

@@ -87,6 +87,11 @@ pub struct BackendState {
 
 #[derive(Default)]
 struct BackendInner {
+    /// Counts session changes: every [`stop_running`] (login, restore, logout,
+    /// shutdown) moves it on, so an answer or a request made for an earlier
+    /// session can be told apart from the running one (`session` argument,
+    /// [`with_expected_session`]).
+    generation: u64,
     client: Option<Client>,
     sync_task: Option<tokio::task::JoinHandle<()>>,
     sync_feed: Option<Arc<SyncFeed>>,
@@ -135,13 +140,50 @@ impl SyncFeed {
     }
 }
 
-/// What the frontend needs to know about the current session.
+/// What the frontend needs to know about the current session. `session` is
+/// the session generation: pass it back as the `session` argument of later
+/// commands so they cannot act on a session that replaced this one.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
     user_id: String,
     device_id: String,
     homeserver: String,
+    session: u64,
+}
+
+tokio::task_local! {
+    /// The session generation the running request was made for, when it named
+    /// one (see [`with_expected_session`]).
+    static EXPECTED_SESSION: u64;
+}
+
+/// Runs one request bound to the session generation `expected`: every read of
+/// the running client or feed inside it ([`client_of`], [`backend_wait_sync`],
+/// a logout) fails with `stale session` once another login, restore or logout
+/// has replaced that session. Without `expected` the request uses whichever
+/// session is running (the stage-1 behaviour).
+pub async fn with_expected_session<F: std::future::Future>(expected: Option<u64>, request: F) -> F::Output {
+    match expected {
+        Some(generation) => EXPECTED_SESSION.scope(generation, request).await,
+        None => request.await,
+    }
+}
+
+fn check_expected_session(inner: &BackendInner) -> Result<(), String> {
+    match EXPECTED_SESSION.try_with(|expected| *expected) {
+        Ok(expected) if expected != inner.generation => Err(format!(
+            "stale session: request for session {expected}, running session {}",
+            inner.generation
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The generation of the running session and whether a client is running.
+pub fn session_state(state: &BackendState) -> Result<(u64, bool), String> {
+    let inner = inner_of(state)?;
+    Ok((inner.generation, inner.client.is_some()))
 }
 
 /// Joined-room summary for the frontend room list.
@@ -513,13 +555,9 @@ fn store_is_unusable(error: &ClientBuildError) -> bool {
 }
 
 fn client_of(state: &BackendState) -> Result<Client, String> {
-    state
-        .inner
-        .lock()
-        .map_err(|_| "backend state poisoned".to_string())?
-        .client
-        .clone()
-        .ok_or_else(|| "backend not started".to_string())
+    let inner = inner_of(state)?;
+    check_expected_session(&inner)?;
+    inner.client.clone().ok_or_else(|| "backend not started".to_string())
 }
 
 fn inner_of(state: &BackendState) -> Result<std::sync::MutexGuard<'_, BackendInner>, String> {
@@ -546,6 +584,7 @@ fn inner_of(state: &BackendState) -> Result<std::sync::MutexGuard<'_, BackendInn
 async fn stop_running(state: &BackendState) -> Result<(Option<Client>, Option<PathBuf>), String> {
     let (task, feed, client, dir) = {
         let mut inner = inner_of(state)?;
+        inner.generation += 1;
         (
             inner.sync_task.take(),
             inner.sync_feed.take(),
@@ -730,6 +769,7 @@ async fn wait_sync(feed: &SyncFeed, timeout: Duration) -> Result<serde_json::Val
 pub async fn backend_wait_sync(state: &BackendState) -> Result<serde_json::Value, String> {
     let feed = {
         let inner = inner_of(state)?;
+        check_expected_session(&inner)?;
         inner
             .sync_feed
             .clone()
@@ -1306,6 +1346,7 @@ async fn run_login(
         user_id: stored.user_id.clone(),
         device_id: stored.device_id.clone(),
         homeserver,
+        session: inner.generation,
     })
 }
 
@@ -1397,11 +1438,6 @@ async fn run_restore(state: &BackendState, base: &Path, homeserver: &str, user: 
         .await
         .map_err(|e| format!("restore: {e}"))?;
 
-    let info = SessionInfo {
-        user_id: stored.user_id.clone(),
-        device_id: stored.device_id.clone(),
-        homeserver: stored.homeserver.clone(),
-    };
     let feed = Arc::new(SyncFeed::default());
     let task = start_sync(client.clone(), feed.clone());
     let mut inner = inner_of(state)?;
@@ -1409,7 +1445,12 @@ async fn run_restore(state: &BackendState, base: &Path, homeserver: &str, user: 
     inner.sync_feed = Some(feed);
     inner.client = Some(client);
     inner.store_dir = Some(dir);
-    Ok(info)
+    Ok(SessionInfo {
+        user_id: stored.user_id.clone(),
+        device_id: stored.device_id.clone(),
+        homeserver: stored.homeserver.clone(),
+        session: inner.generation,
+    })
 }
 
 /// `base` is the app data directory; the stores live under `base/backend/`.
@@ -1423,7 +1464,12 @@ pub async fn backend_restore(
 }
 
 pub async fn backend_whoami(state: &BackendState) -> Result<SessionInfo, String> {
-    let client = client_of(state)?;
+    let (client, session) = {
+        let inner = inner_of(state)?;
+        check_expected_session(&inner)?;
+        let client = inner.client.clone().ok_or_else(|| "backend not started".to_string())?;
+        (client, inner.generation)
+    };
     let user_id = client
         .user_id()
         .ok_or_else(|| "backend not logged in".to_string())?
@@ -1436,6 +1482,7 @@ pub async fn backend_whoami(state: &BackendState) -> Result<SessionInfo, String>
         user_id,
         device_id,
         homeserver: client.homeserver().to_string(),
+        session,
     })
 }
 
@@ -1532,6 +1579,8 @@ pub async fn backend_leave(state: &BackendState, room_id: &str) -> Result<(), St
 /// directory goes away.
 async fn run_logout(state: &BackendState, hooks: LifecycleHooks) -> Result<(), String> {
     let _lifecycle = state.lifecycle.lock().await;
+    // A logout meant for an earlier session must not end the one that replaced it.
+    check_expected_session(&*inner_of(state)?)?;
     // Stop the sync task before sending the server logout or removing the store.
     let (client, dir) = stop_running(state).await?;
     if let Some(pause) = hooks.logout_pause {

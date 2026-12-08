@@ -94,8 +94,8 @@ test('backendBinaryName names the helper per platform', () => {
   assert.equal(backendBinaryName('darwin'), 'diddy-backend');
 });
 
-test('the command list is the ten backend commands', () => {
-  assert.deepEqual([...BACKEND_COMMANDS].sort(), [
+test('the command list holds the ten stage-1 commands of the Tauri shell', () => {
+  const stage1 = [
     'backend_join',
     'backend_leave',
     'backend_login',
@@ -106,7 +106,10 @@ test('the command list is the ten backend commands', () => {
     'backend_send_message',
     'backend_wait_sync',
     'backend_whoami',
-  ]);
+  ];
+  stage1.forEach((name) => assert.ok(BACKEND_COMMANDS.includes(name), name));
+  assert.ok(BACKEND_COMMANDS.includes('backend_info'));
+  assert.equal(new Set(BACKEND_COMMANDS).size, BACKEND_COMMANDS.length);
 });
 
 test('the sidecar starts lazily, once, with the data dir and app version', async () => {
@@ -408,9 +411,8 @@ const readIfThere = (rel) => {
 
 test('main.cjs wires exactly the backend commands to the sidecar', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
-  const wired = [...main.matchAll(/^ {2}(backend_\w+): backendCommand\('(backend_\w+)'\),$/gm)];
-  assert.deepEqual(wired.map((m) => m[1]).sort(), [...BACKEND_COMMANDS].sort());
-  wired.forEach((m) => assert.equal(m[1], m[2], `${m[1]} forwards as ${m[2]}`));
+  assert.match(main, /^ {2}\.\.\.Object\.fromEntries\(BACKEND_COMMANDS\.map\(\(name\) => \[name, backendCommand\(name\)\]\)\),$/m);
+  assert.deepEqual([...main.matchAll(/^ {2}(backend_\w+):/gm)], [], 'no hand-wired backend command');
 });
 
 test('multibyte UTF-8 request limit rejects by byte length instead of UTF-16 code units', async () => {

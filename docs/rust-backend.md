@@ -304,6 +304,62 @@ und UI-Rendering bleiben unverändert.
 - Das Wait-Kommando-Design (statt Tauri-Events) hält den
   Frontend-Vertrag über alle Shells hinweg identisch.
 
+## Client-Vertrag und Sitzungsisolation (#295)
+
+Der Umstieg läuft schrittweise über eine gemeinsame Sitzungsschnittstelle.
+Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
+
+- **Schnittstelle:** `DesktopMatrixSession` in `cinny/src/client/matrixSession.ts`
+  (Zustand, Identität, typisierte Ereignisse, `stop`). Ereignisse und
+  Fehlercodes stehen in `matrixBackendContract.ts`: `state`, `sync`, `error`
+  und `stopped`, dazu `BackendErrorCode` mit `stale_session`.
+- **JS-Adapter:** `createJsSession` hängt an der bestehenden Startgrenze in
+  `ClientRoot.tsx` (`MatrixSessionProvider`, Hook `useMatrixSession`). Er liest
+  nur einen strukturellen Ausschnitt des `MatrixClient` (`jsClientLike` in
+  `initMatrix.ts`). Der Standardstart und bestehende Sitzungen verhalten sich
+  unverändert. Fachfunktionen bleiben bis #296–#300 bei `useMatrixClient`.
+- **Nativer Adapter:** `NativeSession` in `cinny/src/client/nativeSession.ts`.
+  Er ist noch nicht in die Oberfläche eingehängt. Die Standardaktivierung
+  regelt #302.
+- **Fähigkeiten:** Sie gelten nur, wenn das laufende Backend sie ankündigt.
+  `backend_info` (Vertragsversion 2, nur im Sidecar) liefert `protocol`,
+  `commands`, `session` und `active`. Eine Fähigkeit zählt erst, wenn alle ihre
+  Befehle da sind (`CAPABILITY_COMMANDS`). Kennt das Backend `backend_info`
+  nicht, also die Tauri-Shell, meldet der Adapter Vertragsversion 1 mit den
+  zehn Stufe-1-Befehlen.
+- **Versionen:** `PROTOCOL_VERSION` in `rust-core/src/protocol.rs` steigt nur
+  bei inkompatiblen Änderungen. Neue Befehle werden allein über die
+  Befehlsliste angekündigt, bestehende Befehle bleiben kompatibel.
+- **Sitzungsnummer:** Jeder Sitzungswechsel (Login, Restore, Logout, Shutdown)
+  erhöht im Sidecar die Nummer. Login, Restore und Whoami melden sie als
+  `session`. Ein Befehl mit `session`-Argument scheitert mit `stale session`,
+  sobald eine andere Sitzung läuft. Das gilt auch für Logout: Ein verspäteter
+  Logout beendet nie die Sitzung, die seine ersetzt hat. Zusätzlich verwirft
+  der Adapter Antworten aus einer älteren Epoche (`stale_session`).
+- **Lebenszyklus:** Login, Restore, Logout, Suspend, Resume und Stop laufen im
+  Adapter nacheinander, im Sidecar zusätzlich unter dem Lebenszyklus-Lock. Pro
+  Sitzung läuft genau eine `backend_wait_sync`-Schleife. Sie endet bei Suspend,
+  Logout und Sitzungswechsel. Stirbt der Sidecar unter einer laufenden Sitzung,
+  stellt der Adapter sie einmal automatisch wieder her (die Shell startet beim
+  nächsten Aufruf einen neuen Sidecar). Danach meldet er `error`. Ein totes
+  Token (`auth_failed`) meldet die Sitzung ab, ohne es erneut zu versuchen.
+- **Fenster:** Die native Laufzeit gehört dem Hauptfenster. Verbindungsfenster
+  bekommen `Rust backend is only available in the main window` (Electron,
+  `electron/main.cjs`). Sie können die Sitzung eines anderen Kontos also weder
+  lesen noch wechseln oder löschen. **Festlegung:** Nebenfenster bleiben beim
+  JS-Adapter, bis der Sidecar mehrere isolierte Sitzungen gleichzeitig hält.
+- **Shells:** Electron leitet jeden Befehl aus `BACKEND_COMMANDS`
+  (`electron/lib/rustBackend.cjs`) generisch weiter. Tauri behält die zehn
+  Stufe-1-Befehle. Neue Befehle gibt es nur im Sidecar, weil macOS auf Electron
+  umzieht (#301). `electron/tests/commandParity.test.cjs` lässt diese Befehle
+  als `SIDECAR_ONLY` zu, und `electron/tests/rustBackend.test.cjs` hält
+  Sidecar, Electron und Seitenbrücke auf derselben Liste.
+- **Tests:** `cinny/tests/nativeSession.test.cjs` (Fähigkeiten, fehlender oder
+  abgestürzter Sidecar, verspätete Antworten nach Sitzungswechsel, Reihenfolge,
+  Neuverbindung, totes Token), `cinny/tests/matrixSession.test.cjs`
+  (JS-Adapter), Rust: `info_announces_the_contract_without_a_session` und
+  `a_request_for_a_replaced_session_is_refused` in `rust-core/src/protocol.rs`.
+
 ## Element Call
 
 - `CallEmbed` (`cinny/src/app/plugins/call/`) nutzt den **Eltern**-MatrixClient

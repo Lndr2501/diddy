@@ -12,6 +12,7 @@ const libRsPath = path.join(root, 'src-tauri', 'src', 'lib.rs');
 const libRs = fs.existsSync(libRsPath) ? fs.readFileSync(libRsPath, 'utf8') : undefined;
 const skip = libRs === undefined && 'src-tauri/src/lib.rs not in this source tree';
 const mainCjs = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+const { BACKEND_COMMANDS } = require('../lib/rustBackend.cjs');
 
 // Only the macOS updater window (cinny/public/updater.html) calls these; Linux has no native updater.
 // The backend_* commands (Rust backend, docs/rust-backend.md) exist on both shells: Tauri runs the
@@ -51,8 +52,15 @@ const tauriCommands = () => {
 const electronCommands = () => {
   const block = /const commands = \{\n([\s\S]*?)\n\};/.exec(mainCjs);
   assert.ok(block, '`const commands = {...}` not found in electron/main.cjs');
-  return [...block[1].matchAll(/^ {2}(\w+):/gm)].map((match) => match[1]);
+  const named = [...block[1].matchAll(/^ {2}(\w+):/gm)].map((match) => match[1]);
+  // The backend commands are spread in from the sidecar's list (lib/rustBackend.cjs).
+  const backend = /^ {2}\.\.\.Object\.fromEntries\(BACKEND_COMMANDS\.map/m.test(block[1]) ? BACKEND_COMMANDS : [];
+  return [...named, ...backend];
 };
+
+// Commands of the native session that only the sidecar serves: Tauri keeps the ten stage-1 backend
+// commands, and macOS moves to the Electron shell (#301) instead of growing a second implementation.
+const SIDECAR_ONLY = new Set(BACKEND_COMMANDS.filter((name) => libRs && !tauriCommands().includes(name)));
 
 test('the parsers find the command lists', { skip }, () => {
   assert.ok(tauriCommands().length >= 10);
@@ -76,7 +84,9 @@ test('the macOS-only allow-list only names real Tauri commands, and Linux does n
 
 test('Electron does not offer commands that Tauri lacks, except the Linux-only hotkey ones', { skip }, () => {
   const tauri = new Set(tauriCommands());
-  const extra = electronCommands().filter((name) => !tauri.has(name) && !LINUX_ONLY.has(name));
+  const extra = electronCommands().filter(
+    (name) => !tauri.has(name) && !LINUX_ONLY.has(name) && !SIDECAR_ONLY.has(name)
+  );
   assert.deepEqual(extra, []);
 });
 

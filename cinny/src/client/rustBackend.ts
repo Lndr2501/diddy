@@ -21,6 +21,11 @@ export type BackendSession = {
   userId: string;
   deviceId: string;
   homeserver: string;
+  /**
+   * Session number (sidecar only): passed back as `session`, it binds later commands to this
+   * session (nativeSession.ts). Absent on the Tauri shell.
+   */
+  session?: number;
 };
 
 export type BackendRoom = {
@@ -62,6 +67,18 @@ export const backendRestore = (homeserver: string, user: string): Promise<Backen
   invoke('backend_restore', { homeserver, user });
 
 export const backendWhoami = (): Promise<BackendSession> => invoke('backend_whoami');
+
+/** What the running backend serves (contract version 2, sidecar only; Tauri rejects it). */
+export type BackendInfo = {
+  kind: 'rust';
+  protocol: number;
+  commands: string[];
+  /** The running session's number (see `session` in `BackendSession`). */
+  session: number;
+  active: boolean;
+};
+
+export const backendInfo = (): Promise<BackendInfo> => invoke('backend_info');
 
 export const backendRooms = (): Promise<BackendRoom[]> => invoke('backend_rooms');
 
