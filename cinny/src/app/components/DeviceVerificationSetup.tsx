@@ -1,12 +1,12 @@
 import React, { FormEventHandler, forwardRef, useCallback, useState } from 'react';
 import { Dialog, Box, Text, config, Button, Chip, color, Spinner } from 'folds';
+import FileSaver from 'file-saver';
 import to from 'await-to-js';
 import { AuthDict, IAuthData, MatrixError, UIAuthCallback } from 'matrix-js-sdk';
 import { PasswordInput } from './password-input';
 import { ContainerColor } from '../styles/ContainerColor.css';
 import { copyToClipboard } from '../utils/dom';
-import { saveAttachment } from '../utils/saveAttachment';
-import { AsyncStatus, useAsyncCallback, ignoreRejection } from '../hooks/useAsyncCallback';
+import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
 import { clearSecretStorageKeys } from '../../client/secretStorageKeys';
 import { ActionUIA, ActionUIAFlowsLoader } from './ActionUIA';
 import { useMatrixClient } from '../hooks/useMatrixClient';
@@ -232,17 +232,12 @@ function RecoveryKeyDisplay({ recoveryKey }: RecoveryKeyDisplayProps) {
     copyToClipboard(recoveryKey);
   };
 
-  // On macOS the system "Save as" window writes the file; a failure shows on the button.
-  const [downloadState, download] = useAsyncCallback(
-    useCallback(
-      () =>
-        saveAttachment(
-          new Blob([recoveryKey], { type: 'text/plain;charset=us-ascii' }),
-          'recovery-key.txt'
-        ),
-      [recoveryKey]
-    )
-  );
+  const handleDownload = () => {
+    const blob = new Blob([recoveryKey], {
+      type: 'text/plain;charset=us-ascii',
+    });
+    FileSaver.saveAs(blob, 'recovery-key.txt');
+  };
 
   const safeToDisplayKey = show ? recoveryKey : recoveryKey.replace(/[^\s]/g, '*');
 
@@ -277,12 +272,7 @@ function RecoveryKeyDisplay({ recoveryKey }: RecoveryKeyDisplayProps) {
         <Button className={sheetCss.Pill} onClick={handleCopy}>
           <Text size="B400">{t('common.deviceVerificationSetup.copy')}</Text>
         </Button>
-        <Button
-          className={sheetCss.Pill}
-          onClick={ignoreRejection(download)}
-          fill="Soft"
-          variant={downloadState.status === AsyncStatus.Error ? 'Critical' : undefined}
-        >
+        <Button className={sheetCss.Pill} onClick={handleDownload} fill="Soft">
           <Text size="B400">{t('common.deviceVerificationSetup.download')}</Text>
         </Button>
       </Box>
