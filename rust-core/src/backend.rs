@@ -874,6 +874,10 @@ async fn sync_loop(client: Client, feed: Arc<SyncFeed>) {
                     if !rtc.is_empty() {
                         delta["rtcEvents"] = serde_json::Value::Array(rtc);
                     }
+                    let ephemeral = crate::presence::ephemeral_deltas(&response.rooms.joined);
+                    if !ephemeral.is_empty() {
+                        delta["ephemeral"] = serde_json::json!(ephemeral);
+                    }
                     feed.push(delta);
                 }
                 Err(error) => {
@@ -2275,6 +2279,8 @@ mod backend_acceptance;
 
 #[cfg(test)]
 mod tests {
+    mod presence;
+
     use super::*;
     use serde_json::json;
     use std::sync::atomic::AtomicU32;
@@ -3052,7 +3058,7 @@ mod tests {
 
     /// A minimal HTTP/1.1 stand-in for a homeserver: every request is answered
     /// with 200; login requests consume the queued responses in order,
-    /// everything else (sync, logout) gets a generic body. Enough to drive
+    /// other endpoints get a generic body or a test-specific response. Enough to drive
     /// the real [`run_login`]/[`run_logout`]/[`run_restore`] code — including
     /// the sqlite store build — without a real homeserver.
     struct MockHomeserver {
@@ -3064,6 +3070,13 @@ mod tests {
 
     impl MockHomeserver {
         fn start(login_responses: Vec<serde_json::Value>) -> Self {
+            Self::with_responses(login_responses, |_| None)
+        }
+
+        fn with_responses(
+            login_responses: Vec<serde_json::Value>,
+            response_override: impl Fn(&str) -> Option<serde_json::Value> + Send + 'static,
+        ) -> Self {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
             let port = listener.local_addr().expect("the port").port();
             listener.set_nonblocking(true).expect("nonblocking listener");
@@ -3080,7 +3093,7 @@ mod tests {
                             // macOS/BSD hand out accepted sockets with the listener's O_NONBLOCK;
                             // a read racing the request would then see WouldBlock and answer `{}`.
                             stream.set_nonblocking(false).ok();
-                            mock_serve_one(&mut stream, &thread_responses, &thread_requests)
+                            mock_serve_one(&mut stream, &thread_responses, &thread_requests, &response_override)
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(5));
@@ -3111,6 +3124,7 @@ mod tests {
         stream: &mut std::net::TcpStream,
         responses: &Mutex<VecDeque<serde_json::Value>>,
         requests: &Mutex<Vec<String>>,
+        response_override: &impl Fn(&str) -> Option<serde_json::Value>,
     ) {
         use std::io::{Read, Write};
         stream.set_read_timeout(Some(Duration::from_millis(500))).ok();
@@ -3159,7 +3173,9 @@ mod tests {
                 .unwrap_or_else(|e| e.into_inner())
                 .push(format!("{method} {path} {}", String::from_utf8_lossy(&body)));
         }
-        let body = if path.contains("/login") {
+        let body = if let Some(response) = response_override(&path) {
+            response
+        } else if path.contains("/login") {
             responses
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

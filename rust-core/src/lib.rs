@@ -5,5 +5,6 @@
 pub mod backend;
 mod diag;
 pub mod media;
+mod presence;
 pub mod rtc;
 pub mod protocol;
