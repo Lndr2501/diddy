@@ -240,6 +240,24 @@ do {
     check(XPost.id(in: "https://x.com/status/status/\(id)") == id, "user name status does not shift the ID")
     check(XPost.id(in: "https://x.com/status/status/\(id)/photo/1") == id, "user name status with media")
     check(XPost.id(in: "https://x.com.example/studio/status/\(id)") == nil, "unrelated host")
+    check(XPost.id(in: "HTTPS://X.COM/studio/status/\(id)") == id, "scheme and host in capitals")
+    check(XPost.id(in: "https://www.x.com/studio/status/\(id)/") == id, "www and trailing slash")
+    check(XPost.id(in: "https://mobile.twitter.com/studio/status/\(id)?s=46&t=abc") == id, "mobile host with share parameters")
+    check(XPost.id(in: "https://fixupx.com/studio/status/\(id)#top") == id, "fragment ignored")
+    check(XPost.id(in: "https://x.com/studio/status/") == nil, "status without an ID")
+    check(XPost.id(in: "https://x.com/studio/status/12a") == nil, "ID with letters")
+    check(XPost.id(in: "https://x.com/studio/status/123456789012345678901") == nil, "ID longer than 20 digits")
+    check(XPost.id(in: "https://x.com/studio/likes/\(id)") == nil, "not a status path")
+    check(XPost.id(in: "https://x.com/studio/status/\(id)/analytics") == nil, "status sub page")
+    check(XPost.id(in: "https://user@x.com/studio/status/\(id)") == nil, "user info rejected")
+    check(XPost.id(in: "https://x.com:8443/studio/status/\(id)") == nil, "port rejected")
+    check(XPost.id(in: "ftp://x.com/studio/status/\(id)") == nil, "only http and https")
+    check(XPost.id(in: "not a link") == nil, "plain text")
+    // The cached expression answers the same on every call.
+    check(XPost.id(in: "https://x.com/a/status/1") == "1" && XPost.id(in: "https://x.com/b/status/2") == "2", "repeat calls")
+    let upper = LinkPreviewURLs.find(in: "look HTTPS://x.com/studio/status/\(id)?s=20 and Http://example.org/p.")
+    check(upper == ["HTTPS://x.com/studio/status/\(id)?s=20", "Http://example.org/p"], "links with a capital scheme: \(upper)")
+    check(upper.first.flatMap { XPost.id(in: $0) } == id, "capital X link finds the post")
     let json = """
     {"code":200,"tweet":{"id":"\(id)","text":"First line\\nSecond line","author":{"screen_name":"studio"},
     "media":{"photos":[{"type":"photo","url":"https://pbs.twimg.com/media/frame.jpg","altText":"A greenhouse"},
@@ -328,6 +346,27 @@ do {
     let lan = LinkPageMeta.parse(html: "<head><title>T</title><meta property=\"og:image\" content=\"http://192.168.0.2/x.png\"></head>", pageURL: "https://example.com")
     check(lan?.imageURL == nil, "LAN picture dropped")
     check(LinkPageMeta.decodeEntities("a &lt;b&gt; &#39;c&#x27; &unknown;") == "a <b> 'c' &unknown;", "entities")
+
+    let attrs = LinkPageMeta.parse(html: """
+    <HEAD><META PROPERTY='og:title' CONTENT='Single quotes'><meta content="Content first" name="description">
+    <meta property=og:site_name content=Bare><meta property="og:title" content="second title ignored">
+    <meta property="og:image" content="//cdn.example.com/p.png"></HEAD>
+    """, pageURL: "https://example.com/a/b")
+    check(attrs?.title == "Single quotes", "capital tags, single quotes, first title wins: \(String(describing: attrs?.title))")
+    check(attrs?.description == "Content first", "content before name")
+    check(attrs?.siteName == "Bare", "unquoted attribute values")
+    check(attrs?.imageURL == "https://cdn.example.com/p.png", "protocol-relative picture: \(String(describing: attrs?.imageURL))")
+    let twitter = LinkPageMeta.parse(html: "<head><meta name=\"twitter:title\" content=\"Tw &amp; more\"><meta name=\"twitter:image\" content=\"https://pbs.twimg.com/a.jpg\"><meta name=\"theme-color\" content=\"red\"></head>", pageURL: "https://example.com")
+    check(twitter?.title == "Tw & more", "twitter title with entity")
+    check(twitter?.imageURL == "https://pbs.twimg.com/a.jpg", "twitter picture")
+    check(twitter?.color == nil, "theme colour must be hex")
+    let bodyOnly = LinkPageMeta.parse(html: "<html><head><title>Head</title></head><body><title>Body</title></body>", pageURL: "https://example.com")
+    check(bodyOnly?.title == "Head", "title from the head only")
+    // Parsing many pages in a row reuses the compiled expressions and stays correct.
+    for n in 0..<50 {
+        let page = LinkPageMeta.parse(html: "<head><meta property=\"og:title\" content=\"Page \(n)\"></head>", pageURL: "https://example.com")
+        if page?.title != "Page \(n)" { check(false, "page \(n) title: \(String(describing: page?.title))"); break }
+    }
 }
 
 if failures == 0 { print("ALL OK") } else { print("\(failures) FAILED"); exit(1) }

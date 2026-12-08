@@ -56,11 +56,22 @@ struct ChatDayDivider: View {
 /// On top of a chat: the call you are in, or the one you could join here. A slim capsule in a
 /// soft tint of the call colour instead of a full-width bar; the whole row is one touch target.
 struct CallBanner: View {
-    @ObservedObject var account: MatrixAccount
+    /// Not observed: it changes for every update in any room. The participants come with `summary`,
+    /// their names and pictures through `details`.
+    let account: MatrixAccount
+    @ObservedObject private var details: AccountDetails
     let summary: RoomSummary?
     let roomId: String
     let title: String
     @EnvironmentObject private var calls: CallManager
+
+    init(account: MatrixAccount, summary: RoomSummary?, roomId: String, title: String) {
+        self.account = account
+        _details = ObservedObject(wrappedValue: account.details)
+        self.summary = summary
+        self.roomId = roomId
+        self.title = title
+    }
 
     var body: some View {
         if let session = calls.current {
@@ -165,7 +176,9 @@ private struct CallStrip<Leading: View, Trailing: View>: View {
 /// The flat bar above a chat, drawn by the chat itself instead of the system navigation bar (no
 /// glass capsules): back on iPhone, the person or room with its status, call, and the menu.
 struct ChatHeader<MenuContent: View>: View {
-    @ObservedObject var account: MatrixAccount
+    /// Not observed: the room comes as `summary` (RoomWatch); the picture, status dot and status
+    /// line watch what they show themselves.
+    let account: MatrixAccount
     let summary: RoomSummary?
     let title: String
     /// Nil where there is nothing to go back to (the iPad shows the list beside the chat).

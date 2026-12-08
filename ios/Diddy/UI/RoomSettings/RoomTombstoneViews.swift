@@ -3,7 +3,9 @@ import SwiftUI
 /// Desktop `RoomTombstone`: a replaced (upgraded) room has no message field any more. The bar
 /// says so and leads to the new room. Everything else shows `content`, the normal composer.
 struct RoomTombstoneGate<Content: View>: View {
-    @ObservedObject var account: MatrixAccount
+    /// Not observed: this wraps the composer and reads nothing of the account that changes; a
+    /// change in any room would otherwise redraw the composer. The bar observes it itself.
+    let account: MatrixAccount
     let roomId: String
     let onOpen: (String) -> Void
     let content: Content

@@ -17,6 +17,14 @@ final class DiagLog: NSObject, @unchecked Sendable {
     private static let keptCrashReports = 5
 
     private let queue = DispatchQueue(label: "app.diddy.ios.diag")
+    /// Guards the open file below: lines are written on `queue`, but the exception handler writes
+    /// from whatever thread is dying.
+    private let lock = NSLock()
+    /// The log file, kept open between lines instead of opened, sought and closed for each one.
+    private var handle: FileHandle?
+    /// Bytes in the open file, for the rotation at `maxBytes`.
+    private var currentSize: UInt64 = 0
+    private var directoryReady = false
     let directory: URL
     private var file: URL { directory.appendingPathComponent("app.log") }
     private var oldFile: URL { directory.appendingPathComponent("app.log.old") }
@@ -34,7 +42,7 @@ final class DiagLog: NSObject, @unchecked Sendable {
         write("---- Diddy \(Self.appVersion) started (\(Self.systemDescription)) ----")
         NSSetUncaughtExceptionHandler { exception in
             // The process is about to die: write synchronously, the queue would never run.
-            DiagLog.shared.appendNow("EXCEPTION \(exception.name.rawValue): \(exception.reason ?? "(no reason)")")
+            DiagLog.shared.appendNow("EXCEPTION \(exception.name.rawValue): \(exception.reason ?? "(no reason)")", waiting: false)
         }
         MXMetricManager.shared.add(self)
         // Reports iOS delivered while Diddy was not subscribed yet (MetricKit keeps them for us).
@@ -46,24 +54,62 @@ final class DiagLog: NSObject, @unchecked Sendable {
         queue.async { self.appendNow(line) }
     }
 
-    private func appendNow(_ line: String) {
-        let manager = FileManager.default
-        try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        // Start over instead of growing forever.
-        if let size = (try? manager.attributesOfItem(atPath: file.path))?[.size] as? UInt64, size > Self.maxBytes {
-            try? manager.removeItem(at: oldFile)
-            try? manager.moveItem(at: file, to: oldFile)
+    /// `waiting: false` (the exception handler) skips the line rather than wait for the lock: the
+    /// exception may have been raised while this very thread held it.
+    private func appendNow(_ line: String, waiting: Bool = true) {
+        if waiting {
+            lock.lock()
+        } else if !lock.try() {
+            return
         }
+        defer { lock.unlock() }
         let text = String(line.components(separatedBy: .newlines).joined(separator: " ").prefix(Self.maxLine))
         let stamped = String(format: "%.3f ", Date().timeIntervalSince1970) + text + "\n"
         guard let data = stamped.data(using: .utf8) else { return }
-        if let handle = try? FileHandle(forWritingTo: file) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-        } else {
-            try? data.write(to: file)
+        // Start over instead of growing forever.
+        if handle != nil, currentSize > Self.maxBytes {
+            closeFile()
+            let manager = FileManager.default
+            try? manager.removeItem(at: oldFile)
+            try? manager.moveItem(at: file, to: oldFile)
         }
+        if handle == nil { openFile() }
+        guard let handle else {
+            try? data.write(to: file)
+            return
+        }
+        do {
+            try handle.write(contentsOf: data)
+            currentSize += UInt64(data.count)
+        } catch {
+            // The file went away or broke: opened again with the next line.
+            closeFile()
+        }
+    }
+
+    /// Opens (or creates) the log file at its end. Called with the lock held.
+    private func openFile() {
+        let manager = FileManager.default
+        if !directoryReady {
+            try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            directoryReady = true
+        }
+        if !manager.fileExists(atPath: file.path) { manager.createFile(atPath: file.path, contents: nil) }
+        guard let opened = try? FileHandle(forWritingTo: file) else {
+            // The folder may be gone: made again next time.
+            directoryReady = false
+            return
+        }
+        currentSize = (try? opened.seekToEnd()) ?? 0
+        handle = opened
+    }
+
+    /// Called with the lock held.
+    private func closeFile() {
+        try? handle?.synchronize()
+        try? handle?.close()
+        handle = nil
+        currentSize = 0
     }
 
     // MARK: Export
@@ -77,6 +123,10 @@ final class DiagLog: NSObject, @unchecked Sendable {
     private func buildExport() -> URL {
         let systemLog = Self.recentSystemLog()
         return queue.sync {
+            // Everything written so far on disk; the next line opens the file again.
+            lock.lock()
+            closeFile()
+            lock.unlock()
             let manager = FileManager.default
             var parts: [String] = [
                 "Diddy diagnostics",

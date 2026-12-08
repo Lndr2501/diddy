@@ -22,15 +22,26 @@ extension MatrixAccount {
 
     /// Reads the rooms' own notification settings (their push rules). A room without one is absent
     /// from the map and counts as "Default".
+    /// One run at a time: a request while one runs makes it go once more at the end, instead of a
+    /// second walk over every room alongside (the room list grows in steps at startup).
     func refreshNotifyLevels() async {
-        let settings = await client.getNotificationSettings()
-        var levels: [String: RoomNotifyLevel] = [:]
-        for room in rooms where room.isJoined {
-            if let mode = try? await settings.getUserDefinedRoomNotificationMode(roomId: room.id) {
-                levels[room.id] = Self.notifyLevel(of: mode)
-            }
+        if notifyLevelsRunning {
+            notifyLevelsAgain = true
+            return
         }
-        if levels != roomNotifyLevels { roomNotifyLevels = levels }
+        notifyLevelsRunning = true
+        defer { notifyLevelsRunning = false }
+        repeat {
+            notifyLevelsAgain = false
+            let settings = await client.getNotificationSettings()
+            var levels: [String: RoomNotifyLevel] = [:]
+            for room in rooms where room.isJoined {
+                if let mode = try? await settings.getUserDefinedRoomNotificationMode(roomId: room.id) {
+                    levels[room.id] = Self.notifyLevel(of: mode)
+                }
+            }
+            if levels != roomNotifyLevels { roomNotifyLevels = levels }
+        } while notifyLevelsAgain
     }
 
     /// Reads one room's own notification setting. Opening a chat only needs its room; reading all

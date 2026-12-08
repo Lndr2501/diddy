@@ -30,6 +30,8 @@ actor AnimatedAvatarMedia {
     private var stills: [String] = []
     private var stillSet: Set<String> = []
     private var running: [String: Task<Data?, Never>] = [:]
+    /// Pictures being decoded, so several views asking at once share one decode.
+    private var decoding: [String: Task<UIImage?, Never>] = [:]
     private var loaded = false
 
     init() { cache.totalCostLimit = 64 * 1024 * 1024 }
@@ -40,8 +42,20 @@ actor AnimatedAvatarMedia {
         guard !stillSet.contains(mxc) else { return nil }
         let key = "\(mxc)|\(pixels)" as NSString
         if let cached = cache.object(forKey: key) { return cached }
+        if let running = decoding[key as String] { return await running.value }
         guard let data = await original(mxc: mxc, client: client) else { return nil }
-        guard data.count <= Self.maxBytes, let image = Self.decode(data, maxPixels: pixels) else {
+        if let cached = cache.object(forKey: key) { return cached }
+        if let running = decoding[key as String] { return await running.value }
+        // Decoded away from this actor: one GIF being decoded no longer holds up the cache hits
+        // of every other avatar.
+        let task = Task.detached(priority: .utility) { () -> UIImage? in
+            guard data.count <= AnimatedAvatarMedia.maxBytes else { return nil }
+            return AnimatedAvatarMedia.decode(data, maxPixels: pixels)
+        }
+        decoding[key as String] = task
+        let decoded = await task.value
+        decoding[key as String] = nil
+        guard let image = decoded else {
             rememberStill(mxc)
             return nil
         }
@@ -134,6 +148,8 @@ actor AnimatedAvatarMedia {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
+            // Decoded here, off the main thread, not when the frame is first drawn.
+            kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixels,
         ]
         func frame(_ index: Int) -> CGImage? { CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) }
