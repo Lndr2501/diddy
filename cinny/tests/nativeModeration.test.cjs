@@ -113,6 +113,12 @@ test('moderation options follow power levels and membership', () => {
     ban: false,
     unban: false,
   });
+  // Matrix treats an unban as a removal: it needs the kick level as well.
+  same(moderationOptions(facts({ membership: 'ban', canKick: false })), {
+    kick: false,
+    ban: false,
+    unban: false,
+  });
 });
 
 test('nobody moderates themselves, a creator or someone of equal rank', () => {

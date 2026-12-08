@@ -93,7 +93,7 @@ export type ModerationOptions = { kick: boolean; ban: boolean; unban: boolean };
  * with the room's `kick` / `ban` power level and strictly more power than the target; a
  * creator cannot be moderated and nobody moderates themselves (leave the room instead).
  * Kicking needs someone in the room (joined, invited or knocking); a ban also works on someone
- * who left; unban needs a ban.
+ * who left; unban needs a ban and, like any removal of someone else, the kick level too.
  */
 export const moderationOptions = (facts: ModerationFacts): ModerationOptions => {
   const none = { kick: false, ban: false, unban: false };
@@ -103,7 +103,7 @@ export const moderationOptions = (facts: ModerationFacts): ModerationOptions => 
   return {
     kick: facts.canKick && present,
     ban: facts.canBan && membership !== 'ban',
-    unban: facts.canBan && membership === 'ban',
+    unban: facts.canBan && facts.canKick && membership === 'ban',
   };
 };
 
