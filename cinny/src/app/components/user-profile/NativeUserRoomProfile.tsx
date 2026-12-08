@@ -32,10 +32,8 @@ import {
   inviteNativeMember,
   setNativeMemberPowerLevel,
 } from '../../../client/nativeRoomSettings';
-import {
-  NATIVE_UNSUPPORTED_NOTES,
-  setNativeIgnoredUsers,
-} from '../../../client/nativeAccountData';
+import { setNativeIgnoredUsers } from '../../../client/nativeAccountData';
+import { moderationOptions } from '../../../client/nativeModeration';
 import { formatNativeError } from '../../../client/nativeErrorText';
 import { useNativeRoomMembers, useNativeRoomSnapshot } from '../../hooks/useNativeRoomSettings';
 import { useNativeMediaUrl } from '../../hooks/useNativeMediaUrl';
@@ -50,6 +48,7 @@ import { StateEvent } from '../../../types/matrix/room';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { RoomSettingsPage } from '../../state/roomSettings';
 import { useOpenLargeUserProfile } from '../../state/hooks/userRoomProfile';
+import { NativeModerationActions } from './NativeModerationActions';
 import { ProfileCardView } from './ProfileCardView';
 import { IgnoredUserAlert, ShareChip } from './UserChips';
 import { PowerColorBadge } from '../power';
@@ -127,8 +126,8 @@ type NativeUserRoomProfileProps = {
 /**
  * Member profile popover / modal on the native backend: displays power level,
  * supports power-level changes (`m.room.power_levels`), invites (`backend_invite`),
- * blocking (`m.ignored_user_list`), and shows a clear "not yet supported" state for
- * kick / ban / unban.
+ * blocking (`m.ignored_user_list`), and kick / ban / unban
+ * (`backend_kick`, `backend_ban`, `backend_unban`).
  */
 export function NativeUserRoomProfile({
   roomId,
@@ -170,6 +169,14 @@ export function NativeUserRoomProfile({
     permissions.stateEvent(StateEvent.RoomPowerLevels, myUserId) &&
     (myUserId === userId || hasMorePower(myUserId, userId));
   const canInvite = permissions.action('invite', myUserId);
+  const moderation = moderationOptions({
+    isSelf: !notMe,
+    membership: member?.membership,
+    targetIsCreator: isCreator,
+    hasMorePower: hasMorePower(myUserId, userId),
+    canKick: permissions.action('kick', myUserId),
+    canBan: permissions.action('ban', myUserId),
+  });
 
   const powerOptions: PowerOption[] = useMemo(() => {
     const map = new Map<number, PowerOption>();
@@ -437,16 +444,14 @@ export function NativeUserRoomProfile({
                     {ignored ? t('profile.chips.unblockUser') : t('profile.chips.blockUser')}
                   </Text>
                 </Button>
-                <Button size="300" variant="Secondary" fill="Soft" radii="300" disabled>
-                  <Text size="B300">{t('profile.moderation.kick')}</Text>
-                </Button>
-                <Button size="300" variant="Secondary" fill="Soft" radii="300" disabled>
-                  <Text size="B300">{t('profile.moderation.ban')}</Text>
-                </Button>
+                <NativeModerationActions
+                  session={session}
+                  roomId={roomId}
+                  userId={userId}
+                  options={moderation}
+                  onDone={refreshMembers}
+                />
               </Box>
-              <Text size="T200" priority="300">
-                {NATIVE_UNSUPPORTED_NOTES.kickBan}
-              </Text>
             </Box>
           </SettingTile>
         </CutoutCard>
