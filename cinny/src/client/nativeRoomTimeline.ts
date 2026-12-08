@@ -121,6 +121,8 @@ export class NativeRoomTimeline {
 
   private readonly unsubscribe: () => void;
 
+  private roomListRequest = 0;
+
   constructor(session: TimelineSession, pageSize = 30) {
     this.session = session;
     this.pageSize = clampRoomMessagesLimit(pageSize);
@@ -144,7 +146,9 @@ export class NativeRoomTimeline {
   }
 
   async loadRooms(): Promise<void> {
+    const request = ++this.roomListRequest;
     const rooms = await this.session.call<BackendRoom[]>('backend_rooms');
+    if (request !== this.roomListRequest) return;
     const cleared = this.state.lastError?.source === 'rooms' ? { lastError: null } : {};
     this.set({ ...this.state, ...applyRoomList(this.state, rooms), ...cleared });
   }
@@ -328,6 +332,19 @@ export class NativeRoomTimeline {
   }
 
   private onEvent(event: MatrixBackendEvent) {
+    if (event.type === 'sync_gap') {
+      const active = this.state.activeRoomId;
+      this.set({
+        ...this.state,
+        requestEpoch: this.state.requestEpoch + 1,
+        messagesByRoom: {},
+        prevBatchByRoom: {},
+        hasMoreByRoom: {},
+      });
+      if (active) this.refreshNewest(active);
+      this.loadRooms().catch((err) => this.fail(err, 'rooms'));
+      return;
+    }
     if (event.type === 'sync') {
       const active = this.state.activeRoomId;
       if (active && event.roomIds.includes(active)) this.refreshNewest(active);
@@ -367,10 +384,10 @@ export class NativeRoomTimeline {
    * newest page does not touch it (unless the room had none yet).
    */
   private async fetchPage(roomId: string, from: string | null, history: boolean): Promise<boolean> {
-    const key = `${roomId}\u0000${from ?? ''}\u0000${history}`;
+    const epoch = this.state.requestEpoch;
+    const key = `${roomId}\u0000${from ?? ''}\u0000${history}\u0000${epoch}`;
     if (this.loading.has(key)) return false;
     this.loading.add(key);
-    const epoch = this.state.requestEpoch;
     try {
       const page = await this.session.call<BackendHistoryPage>('backend_room_history', {
         roomId,

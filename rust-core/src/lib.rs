@@ -4,9 +4,11 @@
 
 mod account;
 pub mod backend;
+mod command_error;
 pub mod devices;
 mod diag;
 pub mod media;
 mod presence;
 pub mod rtc;
 pub mod protocol;
+pub use command_error::{ApiFailure, CommandError};

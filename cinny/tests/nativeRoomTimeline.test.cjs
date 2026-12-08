@@ -343,3 +343,27 @@ test('a session has one shared timeline', () => {
   assert.equal(sharedNativeTimeline(session), sharedNativeTimeline(session));
   assert.notEqual(sharedNativeTimeline(session), sharedNativeTimeline(fakeSession()));
 });
+
+
+test('a sync gap reloads the active timeline and ignores a pre-gap result', async () => {
+  const beforeGap = deferred();
+  let requests = 0;
+  const session = fakeSession({
+    backend_room_history: () => {
+      requests += 1;
+      if (requests === 2) return beforeGap.promise;
+      return { messages: [msg(requests === 1 ? '$old' : '$snapshot', 1)], prevBatch: null };
+    },
+  });
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  session.emit({ type: 'sync', roomIds: ['!r:hs'] });
+  session.emit({ type: 'sync_gap' });
+  await tick();
+  assert.deepEqual(ids(timeline.visibleMessages()), ['$snapshot']);
+
+  beforeGap.resolve({ messages: [msg('$stale', 2)], prevBatch: null });
+  await tick();
+  assert.deepEqual(ids(timeline.visibleMessages()), ['$snapshot']);
+  timeline.dispose();
+});

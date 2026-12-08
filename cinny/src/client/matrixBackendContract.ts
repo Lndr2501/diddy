@@ -20,7 +20,13 @@ import type { BackendRoomEphemeral } from './backendSyncLoop';
 export type BackendKind = 'js' | 'rust';
 
 /** Lifecycle of one backend session, as reported to the UI. */
-export type BackendSessionState = 'signed_out' | 'starting' | 'syncing' | 'error' | 'stopped';
+export type BackendSessionState =
+  | 'signed_out'
+  | 'starting'
+  | 'syncing'
+  | 'error'
+  | 'stopped'
+  | 'reauth_required';
 
 /**
  * What a backend can do. The UI hides every capability that is false instead
@@ -62,6 +68,7 @@ export type BackendErrorCode =
   | 'auth_failed'
   | 'forbidden'
   | 'network'
+  | 'logout_unconfirmed'
   | 'store_unusable'
   | 'timeout'
   | 'unknown';
@@ -71,6 +78,8 @@ export type BackendError = {
   code: BackendErrorCode;
   message: string;
   retryable: boolean;
+  status?: number;
+  errcode?: string;
 };
 
 /**
@@ -89,6 +98,8 @@ export type MatrixBackendEvent =
       /** Typing and read receipt updates in this sync (sidecar). */
       ephemeral?: BackendRoomEphemeral[];
     }
+  /** Some deltas were lost. Refresh from the sidecar's current snapshot. */
+  | { type: 'sync_gap' }
   /** New room keys arrived: undecryptable messages in these rooms may decrypt now. */
   | { type: 'room_keys'; roomIds: string[] }
   /** Recovery unlocked the backup, so failed decryptions can now request room keys. */
@@ -154,22 +165,36 @@ const ERROR_PATTERNS: ErrorPattern[] = [
   },
 ];
 
-/** Extracts an own string `message` property without invoking throwing getters or inherited props. */
-const extractErrorMessage = (err: unknown): string => {
-  if (typeof err === 'string') return err;
-  if (err !== null && typeof err === 'object') {
-    const desc = Object.getOwnPropertyDescriptor(err, 'message');
-    if (desc && 'value' in desc && typeof desc.value === 'string') return desc.value;
-  }
-  return '';
+/** Reads own data properties without invoking getters or inherited props. */
+const errorField = (error: unknown, key: string): unknown => {
+  if (error === null || typeof error !== 'object') return undefined;
+  const desc = Object.getOwnPropertyDescriptor(error, key);
+  return desc && 'value' in desc ? desc.value : undefined;
 };
 
-/**
- * Maps a raw rejection (`Error`, a plain string or anything else) to a typed
- * `BackendError`. The original message is kept for logs and diagnostics.
- */
+const BACKEND_CODES = new Set<string>([
+  ...ERROR_PATTERNS.map(({ code }) => code),
+  'logout_unconfirmed',
+  'unknown',
+]);
+
+/** Maps sidecar envelopes and legacy text to the renderer's error contract. */
 export const classifyBackendError = (err: unknown): BackendError => {
-  const message = extractErrorMessage(err);
+  const raw = typeof err === 'string' ? err : errorField(err, 'message');
+  const message = typeof raw === 'string' ? raw : '';
+  const code = errorField(err, 'code');
+  const retryable = errorField(err, 'retryable');
+  if (typeof code === 'string' && BACKEND_CODES.has(code) && typeof retryable === 'boolean') {
+    const status = errorField(err, 'status');
+    const errcode = errorField(err, 'errcode');
+    return {
+      code: code as BackendErrorCode,
+      message,
+      retryable,
+      ...(typeof status === 'number' ? { status } : {}),
+      ...(typeof errcode === 'string' ? { errcode } : {}),
+    };
+  }
   const match = ERROR_PATTERNS.find(({ pattern }) => pattern.test(message));
   if (match) return { code: match.code, message, retryable: match.retryable };
   return { code: 'unknown', message, retryable: false };

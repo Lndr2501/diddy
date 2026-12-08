@@ -23,7 +23,7 @@ export const NATIVE_IDENTITY_KEY = 'diddy_rust_backend_identity';
 
 export type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
-export type NativeIdentity = { homeserver: string; userId: string };
+export type NativeIdentity = { homeserver: string; userId: string; reauth?: true };
 
 /** The stored setting; any failure to read it means "off". */
 export const readNativeOptIn = (storage: StorageLike | undefined): boolean => {
@@ -70,7 +70,11 @@ export const readNativeIdentity = (
       parsed.homeserver &&
       parsed.userId
     ) {
-      return { homeserver: parsed.homeserver, userId: parsed.userId };
+      return {
+        homeserver: parsed.homeserver,
+        userId: parsed.userId,
+        ...(parsed.reauth === true ? { reauth: true } : {}),
+      };
     }
   } catch {
     // A damaged entry counts as none: the start screen logs in again.
@@ -85,7 +89,11 @@ export const writeNativeIdentity = (
   try {
     storage?.setItem(
       NATIVE_IDENTITY_KEY,
-      JSON.stringify({ homeserver: identity.homeserver, userId: identity.userId })
+      JSON.stringify({
+        homeserver: identity.homeserver,
+        userId: identity.userId,
+        ...(identity.reauth === true ? { reauth: true } : {}),
+      })
     );
   } catch {
     // Without it the next start logs in again; nothing else depends on it.
@@ -106,6 +114,7 @@ export type NativeBootStep =
   | { screen: 'unavailable'; reason?: string }
   /** A native session is stored: restore it. */
   | { screen: 'restore'; homeserver: string; userId: string }
+  | { screen: 'reauthenticate'; homeserver: string; userId: string }
   /**
    * Ask for the password. `homeserver` and `userId` prefill the form (the JS
    * account, when there is one: the native session is a new device next to it
@@ -123,6 +132,9 @@ export type NativeBootInput = {
 
 export const planNativeBoot = (input: NativeBootInput): NativeBootStep => {
   if (!input.available) return { screen: 'unavailable', reason: input.reason };
+  if (input.stored?.reauth) {
+    return { screen: 'reauthenticate', homeserver: input.stored.homeserver, userId: input.stored.userId };
+  }
   const plan: MigrationPlan = planNativeMigration({
     nativeAvailable: true,
     // A native identity the user logged in with wins over the JS account: the stored one is the

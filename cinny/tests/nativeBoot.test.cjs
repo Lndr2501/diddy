@@ -267,3 +267,19 @@ test('the setting is offered only where the sidecar exists', () => {
     )
   );
 });
+
+
+test('a saved soft logout goes straight to existing-device authentication on restart', () => {
+  const storage = memory();
+  const identity = { homeserver: 'https://hs', userId: '@a:hs' };
+  boot.writeNativeIdentity(storage, { ...identity, reauth: true });
+  assert.deepEqual(plain(boot.planNativeBoot({ available: true, stored: boot.readNativeIdentity(storage) })), {
+    screen: 'reauthenticate',
+    ...identity,
+  });
+  boot.writeNativeIdentity(storage, identity);
+  assert.deepEqual(plain(boot.planNativeBoot({ available: true, stored: boot.readNativeIdentity(storage) })), {
+    screen: 'restore',
+    ...identity,
+  });
+});

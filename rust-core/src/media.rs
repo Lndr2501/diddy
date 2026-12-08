@@ -16,7 +16,10 @@
 //! a URL: the page gets bytes, never a link.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use base64::Engine;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
@@ -31,10 +34,13 @@ pub const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// Bytes all open transfers of the process may hold together.
 pub const MAX_HELD_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Time a renderer can leave a transfer idle, including one whose IPC answer was lost.
+const TRANSFER_IDLE: Duration = Duration::from_secs(60);
+
 /// Open transfers of the process, keyed by handle.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MediaTransfers {
-    inner: Mutex<Transfers>,
+    inner: Arc<Mutex<Transfers>>,
 }
 
 #[derive(Default)]
@@ -47,6 +53,7 @@ struct Transfers {
 struct Transfer {
     /// The session generation that opened it.
     session: u64,
+    deadline: Instant,
     kind: TransferKind,
 }
 
@@ -102,8 +109,28 @@ impl MediaTransfers {
         transfers.held = 0;
     }
 
+    fn expire(&self, now: Instant) {
+        let mut transfers = self.lock();
+        let mut reclaimed = 0;
+        transfers.open.retain(|_, transfer| {
+            if transfer.deadline > now {
+                return true;
+            }
+            reclaimed += transfer.reserved();
+            false
+        });
+        transfers.held -= reclaimed;
+    }
+
+    pub(crate) async fn reap_idle(&self) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            self.expire(Instant::now());
+        }
+    }
+
     fn insert(&self, session: u64, kind: TransferKind) -> Result<TransferInfo, String> {
-        let transfer = Transfer { session, kind };
+        let transfer = Transfer { session, deadline: Instant::now() + TRANSFER_IDLE, kind };
         let reserved = transfer.reserved();
         let mut transfers = self.lock();
         if transfers.held + reserved > MAX_HELD_BYTES {
@@ -129,16 +156,18 @@ impl MediaTransfers {
             .open
             .get_mut(&handle)
             .ok_or_else(|| format!("unknown media transfer {handle}"))?;
-        if transfer.session != session {
+        if transfer.session != session || transfer.deadline <= Instant::now() {
             return Err(format!("unknown media transfer {handle}"));
         }
-        f(transfer)
+        let result = f(transfer)?;
+        transfer.deadline = Instant::now() + TRANSFER_IDLE;
+        Ok(result)
     }
 
     fn take(&self, session: u64, handle: u64) -> Result<Transfer, String> {
         let mut transfers = self.lock();
         match transfers.open.get(&handle) {
-            Some(transfer) if transfer.session == session => {}
+            Some(transfer) if transfer.session == session && transfer.deadline > Instant::now() => {}
             _ => return Err(format!("unknown media transfer {handle}")),
         }
         let transfer = transfers.open.remove(&handle).expect("checked above");
@@ -281,6 +310,20 @@ mod tests {
         assert!(transfers.read(1, info.handle, 11, 1).is_err());
         transfers.close(1, info.handle).unwrap();
         assert_eq!(transfers.held(), 0);
+    }
+
+    #[test]
+    fn an_abandoned_download_expires_and_releases_capacity() {
+        let transfers = MediaTransfers::default();
+        let abandoned = transfers.open_download(1, vec![1; 42]).unwrap();
+        let deadline = transfers.lock().open[&abandoned.handle].deadline;
+        let active = transfers.open_upload(1, "image/png", 70).unwrap();
+        transfers.lock().open.get_mut(&active.handle).unwrap().deadline = deadline + Duration::from_secs(1);
+
+        transfers.expire(deadline);
+        assert_eq!(transfers.held(), 70);
+        assert!(transfers.read(1, abandoned.handle, 0, 42).is_err());
+        assert!(transfers.close(1, active.handle).is_ok());
     }
 
     #[test]

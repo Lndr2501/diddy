@@ -123,10 +123,10 @@ fn fail(step: u32, name: &str, detail: &str) -> ! {
 
 /// Unwraps a Result into an acceptance step: the error becomes the FAILED
 /// line of that step.
-fn must<T>(step: u32, name: &str, result: Result<T, String>) -> T {
+fn must<T>(step: u32, name: &str, result: Result<T, impl std::fmt::Display>) -> T {
     match result {
         Ok(value) => value,
-        Err(error) => fail(step, name, &error),
+        Err(error) => fail(step, name, &error.to_string()),
     }
 }
 
@@ -756,11 +756,13 @@ async fn phase_3(env: &AcceptanceEnv) {
 
     // Step 3 — recovery for a later device (#296): cross-signing with the password, then secret
     // storage plus key backup; the recovery key goes to a side file for phase 4.
-    must(
-        3,
-        "set up cross-signing",
-        backend_bootstrap_cross_signing(&state, Some(&env.a_pass)).await,
-    );
+    let mut bootstrap = must(3, "start cross-signing", backend_bootstrap_cross_signing(&state, None).await);
+    if let Some(session) = bootstrap["uia"]["session"].as_str() {
+        let auth = crate::devices::DeviceAuth { password: env.a_pass.clone(), session: Some(session.to_owned()) };
+        bootstrap = must(3, "finish cross-signing", backend_bootstrap_cross_signing(&state, Some(auth)).await);
+    }
+    check(3, "set up cross-signing", bootstrap["bootstrapped"] == true, "cross-signing must finish");
+
     let recovery_key = must(3, "enable recovery", backend_enable_recovery(&state, None).await);
     must(3, "save the recovery key", write_recovery_file(base, &recovery_key));
     let status = must(3, "encryption state", backend_encryption_state(&state).await);
@@ -874,7 +876,7 @@ async fn phase_4(env: &AcceptanceEnv) {
     check(
         2,
         "a wrong recovery key",
-        !wrong_error.contains("wron gkey"),
+        !wrong_error.to_string().contains("wron gkey"),
         "the refused key is not echoed in the error",
     );
     pass(2, "a wrong recovery key", "refused without echoing the key");

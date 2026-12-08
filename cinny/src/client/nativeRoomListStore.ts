@@ -800,6 +800,20 @@ export class NativeRoomListStore {
       return;
     }
 
+    if (event.type === 'sync_gap') {
+      this.typingByRoom = Object.create(null);
+      this.locallyReadRooms.clear();
+      this.checkedTagRooms.clear();
+      this.refresh({
+        rooms: true,
+        invites: true,
+        accountData: true,
+        loadTags: true,
+        spaceIds: Object.keys(this.spaceChildrenBySpace),
+      }).catch(() => undefined);
+      return;
+    }
+
     if (event.type !== 'sync') return;
 
     const changedRoomIds = event.roomIds ?? [];

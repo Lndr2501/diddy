@@ -51,7 +51,7 @@ const { sanitizeHotkey } = require('./lib/globalHotkey.cjs');
 const { startPortalShortcut, startShortcutProcess } = require('./lib/portalShortcut.cjs');
 const { installShellInput } = require('./lib/shellInput.cjs');
 const { setUiLanguage } = require('./lib/uiStrings.cjs');
-const { BACKEND_COMMANDS, createRustBackend, backendBinaryName } = require('./lib/rustBackend.cjs');
+const { BACKEND_COMMANDS, SidecarCommandError, createRustBackend, backendBinaryName } = require('./lib/rustBackend.cjs');
 const { buildMacMenuTemplate } = require('./lib/macMenu.cjs');
 
 const APP_PORT = 44548;
@@ -613,6 +613,7 @@ ipcMain.handle('diddy:invoke', async (event, cmd, args) => {
     const value = await command(args && typeof args === 'object' ? args : {}, event.sender);
     return { ok: true, value: value ?? null };
   } catch (error) {
+    if (error instanceof SidecarCommandError) return { ok: false, error: error.details };
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
 });

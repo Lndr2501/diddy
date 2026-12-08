@@ -3340,6 +3340,7 @@
       "title": "Log in with the Rust backend",
       "hint": "Choose a homeserver and sign in to Diddy.",
       "newDevice": "This creates a new device next to your current session. Your standard session stays untouched.",
+      "reauth": "Sign in again to continue using this device and its encryption keys.",
       "homeserver": "Homeserver",
       "username": "Username",
       "password": "Password",

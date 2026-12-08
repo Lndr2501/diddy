@@ -337,6 +337,7 @@ test('#296: token login, local logout, recovery calls and soft logout', async ()
         'backend_recover',
         'backend_enable_recovery',
         'backend_bootstrap_cross_signing',
+        'backend_reauthenticate',
       ],
       session: 0,
       active: false,
@@ -348,6 +349,9 @@ test('#296: token login, local logout, recovery calls and soft logout', async ()
       session: 3,
     }),
     backend_enable_recovery: () => ({ recoveryKey: 'EsT0 key' }),
+    backend_reauthenticate: ({ homeserver, user }) => ({
+      userId: user, deviceId: 'SSO', homeserver, session: 4,
+    }),
   });
   const session = sessionWith(sidecar);
   const support = await session.probe();
@@ -364,18 +368,109 @@ test('#296: token login, local logout, recovery calls and soft logout', async ()
     session: 3,
   });
   assert.equal(await session.enableRecovery(), 'EsT0 key');
-  // The server soft-logged the session out: signed out, reason says so.
+  // A soft logout leaves the saved device available for re-authentication.
   sidecar.waits
     .shift()
     .resolve({ stopped: true, error: 'M_UNKNOWN_TOKEN: soft', softLogout: true });
   await tick();
   await tick();
-  assert.equal(session.getState(), 'signed_out');
+  assert.equal(session.getState(), 'reauth_required');
+  assert.deepEqual(plain(session.identity()), plain(identity));
   assert.equal(events[events.length - 1].reason, 'soft_logout');
+  const reauthenticated = await session.reauthenticate(identity.homeserver, identity.userId, {
+    password: 'fixture-password',
+  });
+  assert.deepEqual(plain(reauthenticated), plain(identity));
+  assert.equal(session.getState(), 'syncing');
+  assert.deepEqual(plain(sidecar.calls.find((c) => c.cmd === 'backend_reauthenticate').args), {
+    homeserver: 'https://hs',
+    user: '@a:hs',
+    password: 'fixture-password',
+  });
   await session.logout(true);
   assert.deepEqual(plain(sidecar.calls.filter((c) => c.cmd === 'backend_logout').pop().args), {
     localOnly: true,
+    session: 4,
   });
+});
+
+test('an unconfirmed logout keeps the same session and lets sync continue until local removal', async () => {
+  const failure = {
+    code: 'logout_unconfirmed',
+    message: 'The homeserver could not confirm logout',
+    retryable: true,
+    status: 503,
+  };
+  const logoutAnswer = deferred();
+  const sidecar = fakeSidecar({
+    backend_logout: ({ localOnly }) => (localOnly ? null : logoutAnswer.promise),
+  });
+  const session = sessionWith(sidecar);
+  const events = [];
+  session.subscribe((event) => events.push(event));
+  const identity = await session.login('https://hs', 'a', 'fixture-password', 'Diddy');
+
+  const pending = session.logout();
+  assert.equal(session.getState(), 'syncing');
+  sidecar.waits.shift().resolve({ nextBatch: 'during-logout' });
+  await tick();
+  const rejected = assert.rejects(pending, (error) =>
+    error.code === failure.code && error.retryable && error.status === failure.status
+  );
+  logoutAnswer.reject(failure);
+  await rejected;
+  assert.ok(events.some((event) => event.type === 'sync' && event.nextBatch === 'during-logout'));
+  assert.equal(session.getState(), 'syncing');
+  assert.deepEqual(plain(session.identity()), plain(identity));
+
+  await session.logout(true);
+  assert.equal(session.getState(), 'signed_out');
+  assert.equal(session.identity(), undefined);
+});
+
+test('sync signals a gap and stops on a structured 401 without errcode', async () => {
+  const sidecar = fakeSidecar();
+  const session = sessionWith(sidecar);
+  const events = [];
+  session.subscribe((event) => events.push(event));
+  await session.restore('https://hs', '@a:hs');
+  sidecar.waits.shift().resolve({ gap: true });
+  await tick();
+  assert.ok(events.some(({ type }) => type === 'sync_gap'));
+  assert.equal(sidecar.waits.length, 1, 'keeps waiting after signaling the gap');
+  const failure = {
+    code: 'auth_failed', message: 'The homeserver ended this session', retryable: false, status: 401,
+  };
+  sidecar.waits.shift().resolve({ stopped: true, failure });
+  await tick();
+  assert.equal(session.getState(), 'signed_out');
+  assert.deepEqual(plain(events.find(({ type }) => type === 'error').error), failure);
+  assert.equal(sidecar.waits.length, 0);
+});
+
+test('cross-signing passes the UIA password and session while IPC is bound to the session generation', async () => {
+  const sidecar = fakeSidecar({
+    backend_info: () => ({
+      kind: 'rust',
+      protocol: 3,
+      commands: [...STAGE1_COMMANDS, 'backend_bootstrap_cross_signing'],
+    }),
+    backend_bootstrap_cross_signing: ({ auth }) => auth
+      ? { bootstrapped: true }
+      : { uia: { session: 'uia-session', flows: [{ stages: ['m.login.password'] }] } },
+  });
+  const session = sessionWith(sidecar);
+  await session.restore('https://hs', '@a:hs');
+  const first = await session.bootstrapCrossSigning();
+  const result = await session.bootstrapCrossSigning({ password: 'fixture-password', session: first.uia.session });
+  assert.deepEqual(plain(result), { bootstrapped: true });
+  const calls = sidecar.calls.filter(({ cmd }) => cmd === 'backend_bootstrap_cross_signing');
+  assert.deepEqual(plain(calls.map(({ args }) => args)), [{
+    session: 1,
+  }, {
+    session: 1,
+    auth: { password: 'fixture-password', session: 'uia-session' },
+  }]);
 });
 
 test('private inputs never reach rejected login or recovery messages or session events', async () => {

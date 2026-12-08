@@ -509,3 +509,29 @@ test('create room (with parent space), create DM, toggle favourite, markAsRead, 
 
   store.dispose();
 });
+
+
+test('a sync gap reloads the room list, invites and account data from the sidecar', async () => {
+  const session = fakeSession({ rooms: [makeRoom('!old:hs')] });
+  const store = new NativeRoomListStore(session);
+  await store.load();
+  session.emit({
+    type: 'sync',
+    roomIds: [],
+    ephemeral: [{ roomId: '!old:hs', typingUserIds: ['@other:hs'] }],
+  });
+  assert.equal(store.getState().typingByRoom['!old:hs'].length, 1);
+
+  session.setRooms([makeRoom('!new:hs')]);
+  const start = session.calls.length;
+  session.emit({ type: 'sync_gap' });
+  await tick();
+  await tick();
+  assert.ok(store.getState().roomsById['!new:hs']);
+  assert.equal(store.getState().roomsById['!old:hs'], undefined);
+  assert.equal(store.getState().typingByRoom['!old:hs'], undefined);
+  const calls = session.calls.slice(start);
+  assert.ok(calls.some(({ cmd }) => cmd === 'backend_invites'));
+  assert.ok(calls.some(({ cmd, args }) => cmd === 'backend_get_account_data' && args.eventType === 'm.direct'));
+  store.dispose();
+});

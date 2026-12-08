@@ -24,7 +24,14 @@ type Phase =
   | { name: 'unavailable'; reason?: string }
   | { name: 'restoring' }
   | { name: 'restore_failed'; message: string; homeserver: string; userId: string }
-  | { name: 'login'; homeserver: string; userId: string; keepJs: boolean; error?: string }
+  | {
+      name: 'login';
+      homeserver: string;
+      userId: string;
+      keepJs: boolean;
+      reauth?: boolean;
+      error?: string;
+    }
   | { name: 'ready'; freshLogin: boolean };
 
 function Centered({ children }: { children: ReactNode }) {
@@ -75,8 +82,10 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
       setPhase({ name: 'restoring' });
       try {
         const identity = await session.restore(homeserver, userId);
-        writeNativeIdentity(window.localStorage, identity);
-        setPhase({ name: 'ready', freshLogin: false });
+        if (session.getState() !== 'reauth_required' && session.getState() !== 'signed_out') {
+          writeNativeIdentity(window.localStorage, identity);
+          setPhase({ name: 'ready', freshLogin: false });
+        }
       } catch (err) {
         setPhase({
           name: 'restore_failed',
@@ -106,16 +115,32 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
         setPhase({ name: 'unavailable', reason: step.reason });
       } else if (step.screen === 'restore') {
         restore(step.homeserver, step.userId);
+      } else if (step.screen === 'reauthenticate') {
+        setPhase({
+          name: 'login',
+          homeserver: step.homeserver,
+          userId: step.userId,
+          keepJs: false,
+          reauth: true,
+        });
       } else {
         setPhase(loginPhase(step));
       }
     });
   }, [session, restore, loginPhase]);
 
-  // The session ended under a running app (logout, revoked token): the stored identity is dead.
+  // A soft logout leaves the saved identity in place for same-device authentication.
   useEffect(
     () =>
       session.subscribe((event) => {
+        if (event.type === 'stopped' && event.reason === 'soft_logout') {
+          const identity = session.identity();
+          if (identity) {
+            writeNativeIdentity(window.localStorage, { ...identity, reauth: true });
+            setPhase({ name: 'login', ...identity, keepJs: false, reauth: true });
+          }
+          return;
+        }
         if (event.type !== 'state' || event.state !== 'signed_out' || busyRef.current) return;
         clearNativeIdentity(window.localStorage);
         setPhase(
@@ -130,15 +155,21 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
     [session, loginPhase]
   );
 
-  const completeLogin = async (startLogin: () => Promise<SessionIdentity>) => {
+  const completeLogin = async (startLogin: () => Promise<SessionIdentity>, reauth = false) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     setPhase((prev) => (prev.name === 'login' ? { ...prev, error: undefined } : prev));
     try {
       const identity = await startLogin();
-      writeNativeIdentity(window.localStorage, identity);
-      setPhase({ name: 'ready', freshLogin: true });
+      const state = session.getState();
+      if (state === 'signed_out') {
+        clearNativeIdentity(window.localStorage);
+        setPhase((prev) => (prev.name === 'login' ? { ...prev, error: t('nativeBackend.login.rejected') } : prev));
+      } else if (state !== 'reauth_required') {
+        writeNativeIdentity(window.localStorage, identity);
+        setPhase({ name: 'ready', freshLogin: !reauth });
+      }
     } catch (err) {
       const error = t(
         asNativeError(err).code === 'auth_failed'
@@ -153,7 +184,9 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
   };
 
   const login = ({ homeserver, user, password }: NativeLoginValues) =>
-    completeLogin(() => session.login(homeserver, user, password, 'Diddy'));
+    phase.name === 'login' && phase.reauth
+      ? completeLogin(() => session.reauthenticate(phase.homeserver, phase.userId, { password }), true)
+      : completeLogin(() => session.login(homeserver, user, password, 'Diddy'));
 
   const back = (
     <Button variant="Secondary" fill="Soft" onClick={leaveNativeBackend}>
@@ -172,15 +205,19 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
       return (
         <Centered>
           <NativeLoginForm
+            key={phase.reauth ? 'reauth' : 'login'}
             session={session}
             homeserver={phase.homeserver}
             user={phase.userId}
             keepJs={phase.keepJs}
+            reauth={phase.reauth}
             error={phase.error}
             busy={busy}
             onSubmit={login}
             onSsoLogin={(homeserver, token) =>
-              completeLogin(() => session.loginWithToken(homeserver, token, 'Diddy'))
+              phase.reauth
+                ? completeLogin(() => session.reauthenticate(phase.homeserver, phase.userId, { token }), true)
+                : completeLogin(() => session.loginWithToken(homeserver, token, 'Diddy'))
             }
             onUseStandard={leaveNativeBackend}
           />

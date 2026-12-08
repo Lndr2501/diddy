@@ -11,6 +11,7 @@ import { PasswordInput } from '../../../components/password-input';
 import { CutoutCard } from '../../../components/cutout-card';
 import { copyToClipboard } from '../../../utils/dom';
 import { BreakWord } from '../../../styles/Text.css';
+import type { BackendBootstrapResult, BackendPasswordAuth, BackendUiaInfo } from '../../../../client/rustBackend';
 
 type NativeDevicesProps = {
   session: NativeSession;
@@ -32,6 +33,7 @@ export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
   const [enablePassphrase, setEnablePassphrase] = useState('');
   const [createdRecoveryKey, setCreatedRecoveryKey] = useState<string>();
   const [crossSigningPassword, setCrossSigningPassword] = useState('');
+  const [crossSigningUia, setCrossSigningUia] = useState<BackendUiaInfo>();
   const [showRecoverForm, setShowRecoverForm] = useState(false);
   const [showEnableForm, setShowEnableForm] = useState(false);
   const [showBootstrapForm, setShowBootstrapForm] = useState(false);
@@ -57,15 +59,11 @@ export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
     )
   );
 
-  const [bootstrapState, runBootstrap] = useAsyncCallback<void, unknown, [string | undefined]>(
-    useCallback(
-      async (password?: string) => {
-        await session.bootstrapCrossSigning(password);
-        refresh();
-      },
-      [session, refresh]
-    )
-  );
+  const [bootstrapState, runBootstrap] = useAsyncCallback<
+    BackendBootstrapResult,
+    unknown,
+    [BackendPasswordAuth?]
+  >(useCallback((auth?: BackendPasswordAuth) => session.bootstrapCrossSigning(auth), [session]));
 
   const recovering = recoverState.status === AsyncStatus.Loading;
   const enabling = enableState.status === AsyncStatus.Loading;
@@ -96,14 +94,25 @@ export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
       .catch(() => undefined);
   };
 
+  const crossSigningSession = crossSigningUia?.session;
+  const needsCrossSigningPassword = !!crossSigningSession &&
+    crossSigningUia.flows.some((flow) => flow.stages?.length === 1 && flow.stages[0] === 'm.login.password');
   const handleBootstrapSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (bootstrapping) return;
-    const password = crossSigningPassword || undefined;
-    runBootstrap(password)
-      .then(() => {
-        setCrossSigningPassword('');
+    if (bootstrapping || (needsCrossSigningPassword && !crossSigningPassword)) return;
+    const auth = needsCrossSigningPassword
+      ? { password: crossSigningPassword, session: crossSigningSession }
+      : undefined;
+    setCrossSigningPassword('');
+    runBootstrap(auth)
+      .then((result) => {
+        if ('uia' in result) {
+          setCrossSigningUia(result.uia);
+          return;
+        }
+        setCrossSigningUia(undefined);
         setShowBootstrapForm(false);
+        refresh();
       })
       .catch(() => undefined);
   };
@@ -205,31 +214,43 @@ export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
                 <InsetItem>
                   <Box as="form" onSubmit={handleBootstrapSubmit} direction="Column" gap="200">
                     <Text size="T200" priority="300">
-                      Enter your account password if your homeserver requires UI authentication.
+                      {needsCrossSigningPassword
+                        ? 'Enter your account password to continue.'
+                        : 'Set up cross-signing for this account.'}
                     </Text>
                     <Box gap="200" alignItems="Center">
-                      <Box grow="Yes">
-                        <PasswordInput
-                          value={crossSigningPassword}
-                          onChange={(evt) => setCrossSigningPassword(evt.currentTarget.value)}
-                          placeholder="Account password (optional)"
-                          size="400"
-                          variant="Secondary"
-                          radii="300"
-                          readOnly={bootstrapping}
-                        />
-                      </Box>
+                      {needsCrossSigningPassword && (
+                        <Box grow="Yes">
+                          <PasswordInput
+                            value={crossSigningPassword}
+                            onChange={(evt) => setCrossSigningPassword(evt.currentTarget.value)}
+                            placeholder="Account password"
+                            size="400"
+                            variant="Secondary"
+                            radii="300"
+                            readOnly={bootstrapping}
+                            required
+                          />
+                        </Box>
+                      )}
                       <Button
                         type="submit"
                         size="400"
                         variant="Primary"
                         radii="300"
-                        disabled={bootstrapping}
+                        disabled={bootstrapping || (needsCrossSigningPassword && !crossSigningPassword)}
                         before={bootstrapping && <Spinner size="100" variant="Primary" fill="Solid" />}
                       >
-                        <Text size="B300">Bootstrap</Text>
+                        <Text size="B300">{needsCrossSigningPassword ? 'Continue' : 'Set up'}</Text>
                       </Button>
                     </Box>
+                    {crossSigningUia && (
+                      <Text size="T200" style={{ color: color.Critical.Main }}>
+                        {needsCrossSigningPassword
+                          ? crossSigningUia.error
+                          : 'This sign-in method is unavailable for cross-signing.'}
+                      </Text>
+                    )}
                     {bootstrapState.status === AsyncStatus.Error && (
                       <Text size="T200" style={{ color: color.Critical.Main }} className={BreakWord}>
                         {formatNativeError(bootstrapState.error)}
