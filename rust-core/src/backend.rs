@@ -85,6 +85,8 @@ pub struct BackendState {
     lifecycle: tokio::sync::Mutex<()>,
     /// Open media transfers (#298); emptied whenever the session changes.
     media: crate::media::MediaTransfers,
+    /// A room notification mode can change two server-side rules.
+    pub(crate) room_notification_rules: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -2274,9 +2276,13 @@ pub async fn shutdown(state: &BackendState, grace: Duration) {
 mod backend_acceptance;
 
 #[cfg(test)]
+#[path = "account_tests.rs"]
+mod account_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::sync::atomic::AtomicU32;
 
     // --- homeserver normalisation and user id canonicalisation ----------------------
@@ -2415,7 +2421,7 @@ mod tests {
     // --- login request and session store lifecycle ---------------------------------
 
     /// A unique, empty temporary directory.
-    fn temp_dir(tag: &str) -> PathBuf {
+    pub(super) fn temp_dir(tag: &str) -> PathBuf {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let slot = COUNTER.fetch_add(1, Ordering::SeqCst);
         let dir = std::env::temp_dir().join(format!("diddy-backend-{tag}-{}-{slot}", std::process::id()));
@@ -3050,13 +3056,13 @@ mod tests {
 
     // --- the lifecycle core against a mock homeserver --------------------------------
 
-    /// A minimal HTTP/1.1 stand-in for a homeserver: every request is answered
-    /// with 200; login requests consume the queued responses in order,
-    /// everything else (sync, logout) gets a generic body. Enough to drive
+    /// A minimal HTTP/1.1 stand-in for a homeserver. Login requests consume
+    /// the queued responses in order. Other routes have default 200 responses
+    /// unless a test provides a custom handler. Enough to drive
     /// the real [`run_login`]/[`run_logout`]/[`run_restore`] code — including
     /// the sqlite store build — without a real homeserver.
-    struct MockHomeserver {
-        url: String,
+    pub(super) struct MockHomeserver {
+        pub(super) url: String,
         stop: Arc<AtomicBool>,
         /// `METHOD path body` of every request, in order.
         requests: Arc<Mutex<Vec<String>>>,
@@ -3064,6 +3070,13 @@ mod tests {
 
     impl MockHomeserver {
         fn start(login_responses: Vec<serde_json::Value>) -> Self {
+            Self::with_routes(login_responses, |_, _, _| None)
+        }
+
+        pub(super) fn with_routes(
+            login_responses: Vec<Value>,
+            route: impl Fn(&str, &str, &[u8]) -> Option<(u16, Value)> + Send + 'static,
+        ) -> Self {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
             let port = listener.local_addr().expect("the port").port();
             listener.set_nonblocking(true).expect("nonblocking listener");
@@ -3080,7 +3093,7 @@ mod tests {
                             // macOS/BSD hand out accepted sockets with the listener's O_NONBLOCK;
                             // a read racing the request would then see WouldBlock and answer `{}`.
                             stream.set_nonblocking(false).ok();
-                            mock_serve_one(&mut stream, &thread_responses, &thread_requests)
+                            mock_serve_one(&mut stream, &thread_responses, &thread_requests, &route)
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(5));
@@ -3096,7 +3109,7 @@ mod tests {
             }
         }
 
-        fn requests(&self) -> Vec<String> {
+        pub(super) fn requests(&self) -> Vec<String> {
             self.requests.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }
     }
@@ -3111,6 +3124,7 @@ mod tests {
         stream: &mut std::net::TcpStream,
         responses: &Mutex<VecDeque<serde_json::Value>>,
         requests: &Mutex<Vec<String>>,
+        route: &impl Fn(&str, &str, &[u8]) -> Option<(u16, Value)>,
     ) {
         use std::io::{Read, Write};
         stream.set_read_timeout(Some(Duration::from_millis(500))).ok();
@@ -3139,6 +3153,8 @@ mod tests {
             .and_then(|line| line.split_whitespace().nth(1))
             .unwrap_or("/")
             .to_owned();
+        let method = head_str.split_whitespace().next().unwrap_or("?");
+        let mut body = Vec::new();
         if let Some(end) = head_end {
             let content_length: usize = head_str
                 .lines()
@@ -3146,37 +3162,39 @@ mod tests {
                 .and_then(|line| line.split_once(':').map(|(_, value)| value.trim().to_owned()))
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0);
-            let mut body = head[end..].to_vec();
+            body.extend_from_slice(&head[end..]);
             while body.len() < content_length {
                 match stream.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => body.extend_from_slice(&chunk[..n]),
                 }
             }
-            let method = head_str.split_whitespace().next().unwrap_or("?");
             requests
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(format!("{method} {path} {}", String::from_utf8_lossy(&body)));
         }
-        let body = if path.contains("/login") {
-            responses
+        let (status, response_body) = if let Some(response) = route(method, &path, &body) {
+            response
+        } else if path.contains("/login") {
+            let response = responses
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .pop_front()
-                .unwrap_or_else(|| json!({}))
+                .unwrap_or_else(|| json!({}));
+            (200, response)
         } else if path.contains("/versions") {
             // The SDK negotiates endpoint versions against this response.
-            json!({ "versions": ["v1.11"], "unstable_features": {} })
+            (200, json!({ "versions": ["v1.11"], "unstable_features": {} }))
         } else if path.contains("/sync") {
             // A minimal valid sync response: the sync loop keeps running.
-            json!({ "next_batch": "s_mock", "rooms": { "join": {}, "invite": {}, "leave": {} } })
+            (200, json!({ "next_batch": "s_mock", "rooms": { "join": {}, "invite": {}, "leave": {} } }))
         } else {
-            json!({})
+            (200, json!({}))
         };
-        let json = serde_json::to_string(&body).unwrap_or_default();
+        let json = serde_json::to_string(&response_body).unwrap_or_default();
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+            "HTTP/1.1 {status} mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
             json.len()
         );
         let _ = stream.write_all(response.as_bytes());
@@ -3185,7 +3203,7 @@ mod tests {
 
     /// The login response the mock server sends: the three fields ruma
     /// requires, plus a refresh token so the session tokens are realistic.
-    fn login_response(user_id: &str, device_id: &str) -> serde_json::Value {
+    pub(super) fn login_response(user_id: &str, device_id: &str) -> serde_json::Value {
         json!({
             "user_id": user_id,
             "access_token": format!("tok-{device_id}"),
