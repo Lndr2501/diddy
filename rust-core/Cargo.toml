@@ -1,0 +1,74 @@
+# The shared Rust core of Diddy desktop: the matrix-rust-sdk backend (stage 1 of
+# the backend migration, docs/rust-backend.md) without any shell dependency, plus
+# the `diddy-backend` sidecar binary the Electron shell talks to over stdio
+# (newline-delimited JSON, src/protocol.rs; client: electron/lib/rustBackend.cjs).
+[package]
+name = "diddy-core"
+# The user agent carries the app version from `--app-version`, so this crate's
+# own version never needs a bump.
+version = "0.0.0"
+description = "Diddy - shared Rust core (matrix-rust-sdk backend sidecar)"
+authors = ["Lndr2501"]
+license = "AGPL-3.0-only"
+repository = "https://github.com/Lndr2501/diddy"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+# Standalone: not part of any parent workspace (like electron/native/windows-audio).
+[workspace]
+
+[lib]
+name = "diddy_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "diddy-backend"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1.0.109"
+serde = { version = "1.0.193", features = ["derive"] }
+tokio = { version = "1", features = ["time", "sync", "macros", "rt", "rt-multi-thread", "io-util", "io-std", "signal"] }
+# Random store passphrase for the encrypted sqlite store (backend.rs).
+rand = "0.9"
+# The SDK's default features minus its TLS choice, which is per platform below.
+# `bundled-sqlite`: Windows has no system SQLite, and one bundled version keeps
+# every desktop build on the same store engine.
+matrix-sdk = { version = "0.16.1", default-features = false, features = [
+    "e2e-encryption",
+    "automatic-room-key-forwarding",
+    "sqlite",
+    "bundled-sqlite",
+] }
+# Only for `OpenStoreError` (not re-exported by matrix-sdk); same version as its dependency.
+matrix-sdk-sqlite = "0.16.1"
+# Store directory keys (backend.rs): sha256 over the normalised homeserver URL
+# and the canonical user id, so two accounts never share a store directory or
+# a Keychain entry.
+sha2 = "0.10"
+url = "2.5.8"
+
+# TLS: the system stack where there is one in the OS (macOS Security.framework,
+# Windows SChannel — what the Tauri build uses on macOS) ...
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+matrix-sdk = { version = "0.16.1", default-features = false, features = ["native-tls"] }
+
+# ... and rustls on Linux, so the sidecar does not link the distribution's
+# OpenSSL (AppImage, Nix). reqwest is the SDK's own HTTP client (same version as
+# in the lockfile), named here only to add the system CA store to the bundled
+# webpki roots, so a homeserver behind a locally trusted CA still works.
+[target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dependencies]
+matrix-sdk = { version = "0.16.1", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Keychain storage for the backend session secrets (access token, store
+# passphrase); other targets fall back to a mode-0600 file (backend.rs,
+# docs/rust-backend.md).
+keyring = { version = "3.6", features = ["apple-native"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

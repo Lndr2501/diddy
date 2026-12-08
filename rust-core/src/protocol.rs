@@ -1,0 +1,785 @@
+//! The stdio protocol of the `diddy-backend` sidecar: newline-delimited JSON
+//! (NDJSON, UTF-8), one object per line.
+//!
+//! - Request (stdin): `{"id": "<string or number>", "cmd": "backend_…", "args": {…}}`
+//! - Response (stdout): `{"id": …, "ok": true, "value": …}` or
+//!   `{"id": …, "ok": false, "error": "<message>"}`
+//!
+//! The command names and argument keys are exactly the ones the page passes
+//! to `invoke` (`cinny/src/client/rustBackend.ts`): Tauri turned the Rust
+//! `snake_case` parameters into `camelCase` keys (`deviceName`, `roomId`), so
+//! the sidecar reads `camelCase` too. A request that cannot be attributed to an
+//! id (malformed JSON, a line over the size limit) is answered with
+//! `"id": null`. Stdout carries nothing but response lines; log lines and the
+//! `READY` line go to stderr (`src/main.rs`).
+//!
+//! Every request runs in its own task, and the answers reach stdout through a
+//! bounded channel and a single writer task: a `backend_wait_sync` long poll
+//! (up to 60 s) never blocks a `backend_send_message` or a `backend_logout`
+//! behind it, and answers come back in completion order — the caller matches
+//! them by id. At most [`Limits::max_in_flight`] requests run at once; more are
+//! rejected right away instead of piling up tasks. A line longer than
+//! [`Limits::max_line_bytes`] is discarded as it streams in (it is never held
+//! in memory as a whole) and rejected.
+//!
+//! Request arguments are never logged — `backend_login` carries the password.
+
+use std::future::Future;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{mpsc, Semaphore};
+
+use crate::backend::{self, BackendState};
+
+/// The commands the sidecar serves — the ten `backend_*` commands of the
+/// Tauri shell, with the same names.
+pub const COMMANDS: [&str; 10] = [
+    "backend_login",
+    "backend_restore",
+    "backend_whoami",
+    "backend_rooms",
+    "backend_room_messages",
+    "backend_send_message",
+    "backend_join",
+    "backend_leave",
+    "backend_logout",
+    "backend_wait_sync",
+];
+
+/// Size and concurrency bounds of one [`serve_with`] loop.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Longest request line accepted, in bytes (without the newline).
+    pub max_line_bytes: usize,
+    /// Requests running at the same time; more are rejected.
+    pub max_in_flight: usize,
+    /// How long a shutdown waits for running requests to answer.
+    pub shutdown_grace: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_line_bytes: 16 * 1024 * 1024,
+            max_in_flight: 64,
+            // Kept below Electron's `killGraceMs` (4.5 s) including the 1 s writer flush so the
+            // sidecar exits cleanly before SIGTERM / Windows TerminateProcess.
+            shutdown_grace: Duration::from_secs(3),
+        }
+    }
+}
+
+/// Answers waiting for the stdout writer. Requests block on a full queue, so a
+/// slow reader on the other end slows the backend down instead of growing memory.
+const RESPONSE_QUEUE: usize = 128;
+
+/// One backend: the session state plus the data directory its stores live in
+/// (`<data dir>/backend/…`, the equivalent of Tauri's `app_data_dir`).
+pub struct Backend {
+    state: BackendState,
+    data_dir: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginArgs {
+    homeserver: String,
+    user: String,
+    password: String,
+    device_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreArgs {
+    homeserver: String,
+    user: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoomMessagesArgs {
+    room_id: String,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendMessageArgs {
+    room_id: String,
+    body: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JoinArgs {
+    room: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoomIdArgs {
+    room_id: String,
+}
+
+/// Parses the arguments of `cmd`. `null` (no arguments) counts as `{}`.
+/// With `redact`, a type error does not repeat serde's message: it quotes the
+/// offending value (`invalid type: integer 1234`), and for `backend_login`
+/// that value may be the password.
+fn parse_args<T: DeserializeOwned>(cmd: &str, args: Value, redact: bool) -> Result<T, String> {
+    let args = if args.is_null() { json!({}) } else { args };
+    serde_json::from_value(args).map_err(|error| {
+        let message = error.to_string();
+        if redact && !message.starts_with("missing field") {
+            format!("invalid args for command {cmd}")
+        } else {
+            format!("invalid args for command {cmd}: {message}")
+        }
+    })
+}
+
+fn to_value<T: Serialize>(value: T) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| format!("backend: encode answer: {e}"))
+}
+
+impl Backend {
+    /// A backend whose stores live under `data_dir/backend/`.
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            state: BackendState::default(),
+            data_dir,
+        }
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> &BackendState {
+        &self.state
+    }
+
+    /// Runs one command with the page's arguments and returns its JSON answer
+    /// (`null` for commands without one) or the error message.
+    pub async fn invoke(&self, cmd: &str, args: Value) -> Result<Value, String> {
+        let state = &self.state;
+        match cmd {
+            "backend_login" => {
+                let a: LoginArgs = parse_args(cmd, args, true)?;
+                to_value(
+                    backend::backend_login(
+                        state,
+                        &self.data_dir,
+                        &a.homeserver,
+                        &a.user,
+                        &a.password,
+                        &a.device_name,
+                    )
+                    .await?,
+                )
+            }
+            "backend_restore" => {
+                let a: RestoreArgs = parse_args(cmd, args, false)?;
+                to_value(backend::backend_restore(state, &self.data_dir, &a.homeserver, &a.user).await?)
+            }
+            "backend_whoami" => to_value(backend::backend_whoami(state).await?),
+            "backend_rooms" => to_value(backend::backend_rooms(state).await?),
+            "backend_room_messages" => {
+                let a: RoomMessagesArgs = parse_args(cmd, args, false)?;
+                to_value(backend::backend_room_messages(state, &a.room_id, a.limit).await?)
+            }
+            "backend_send_message" => {
+                // The message body is private: no serde detail that could quote it.
+                let a: SendMessageArgs = parse_args(cmd, args, true)?;
+                to_value(backend::backend_send_message(state, &a.room_id, &a.body).await?)
+            }
+            "backend_join" => {
+                let a: JoinArgs = parse_args(cmd, args, false)?;
+                to_value(backend::backend_join(state, &a.room).await?)
+            }
+            "backend_leave" => {
+                let a: RoomIdArgs = parse_args(cmd, args, false)?;
+                to_value(backend::backend_leave(state, &a.room_id).await?)
+            }
+            "backend_logout" => to_value(backend::backend_logout(state).await?),
+            "backend_wait_sync" => backend::backend_wait_sync(state).await,
+            _ => Err(format!("unknown command: {cmd}")),
+        }
+    }
+
+    /// Stops the running session for a process exit; the session itself is
+    /// kept for the next start ([`backend::shutdown`]).
+    pub async fn shutdown(&self, grace: Duration) {
+        backend::shutdown(&self.state, grace).await;
+    }
+}
+
+/// One parsed request line.
+enum Incoming {
+    Request { id: Value, cmd: String, args: Value },
+    Invalid { id: Value, error: String },
+}
+
+/// Parses one request line. Error messages never quote the line itself (it
+/// may hold a password); serde_json's syntax errors only name a position.
+fn parse_request(line: &[u8]) -> Incoming {
+    let invalid = |id: Value, error: &str| Incoming::Invalid {
+        id,
+        error: format!("malformed request: {error}"),
+    };
+    let value: Value = match serde_json::from_slice(line) {
+        Ok(value) => value,
+        Err(error) => return invalid(Value::Null, &error.to_string()),
+    };
+    let Value::Object(mut object) = value else {
+        return invalid(Value::Null, "expected a JSON object");
+    };
+    let id = match object.remove("id") {
+        Some(id @ (Value::String(_) | Value::Number(_))) => id,
+        _ => return invalid(Value::Null, "id must be a string or a number"),
+    };
+    let cmd = match object.remove("cmd") {
+        Some(Value::String(cmd)) => cmd,
+        _ => return invalid(id, "cmd must be a string"),
+    };
+    let args = object.remove("args").unwrap_or(Value::Null);
+    Incoming::Request { id, cmd, args }
+}
+
+/// The response line (without the newline) for one answer.
+/// Always emits `"id"` first so clients can extract the request id from the leading bytes of an
+/// oversized reply (including error responses) before dropping the rest of the line.
+fn response_line(id: Value, result: Result<Value, String>) -> String {
+    let id_json = serde_json::to_string(&id).unwrap_or_else(|_| "null".to_string());
+    match result {
+        Ok(value) => {
+            let value_json = serde_json::to_string(&value).unwrap_or_else(|_| "null".to_string());
+            format!("{{\"id\":{id_json},\"ok\":true,\"value\":{value_json}}}")
+        }
+        Err(error) => {
+            let error_json = serde_json::to_string(&error).unwrap_or_else(|_| "\"error\"".to_string());
+            format!("{{\"id\":{id_json},\"ok\":false,\"error\":{error_json}}}")
+        }
+    }
+}
+
+/// One line read by [`read_bounded_line`].
+enum Line {
+    Complete(Vec<u8>),
+    /// Longer than the limit: its bytes were discarded while they streamed in.
+    TooLong,
+    Eof,
+}
+
+/// Reads one `\n`-terminated line of at most `max` bytes. A longer line is
+/// consumed up to its newline without being buffered, so a runaway writer
+/// cannot make the sidecar allocate without bound. A last line without a
+/// newline before EOF still counts as a line.
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(reader: &mut R, max: usize) -> io::Result<Line> {
+    let mut line = Vec::new();
+    let mut too_long = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(if too_long {
+                Line::TooLong
+            } else if line.is_empty() {
+                Line::Eof
+            } else {
+                Line::Complete(line)
+            });
+        }
+        let (chunk, consumed, done) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(pos) => (&available[..pos], pos + 1, true),
+            None => (available, available.len(), false),
+        };
+        if !too_long {
+            if line.len() + chunk.len() > max {
+                too_long = true;
+                line = Vec::new();
+            } else {
+                line.extend_from_slice(chunk);
+            }
+        }
+        reader.consume(consumed);
+        if done {
+            return Ok(if too_long { Line::TooLong } else { Line::Complete(line) });
+        }
+    }
+}
+
+/// [`serve_with`] with the default [`Limits`].
+pub async fn serve<R, W, S>(backend: Arc<Backend>, reader: R, writer: W, shutdown: S) -> io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+    S: Future<Output = ()>,
+{
+    serve_with(backend, reader, writer, shutdown, Limits::default()).await
+}
+
+/// Serves requests from `reader` and writes the answers to `writer` until the
+/// reader ends (EOF) or `shutdown` resolves. Then the running session is
+/// stopped ([`Backend::shutdown`]: pending `backend_wait_sync` calls answer
+/// `{"stopped": true}`), running requests get up to
+/// [`Limits::shutdown_grace`] to answer, and the queued answers are flushed.
+pub async fn serve_with<R, W, S>(
+    backend: Arc<Backend>,
+    mut reader: R,
+    writer: W,
+    shutdown: S,
+    limits: Limits,
+) -> io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+    S: Future<Output = ()>,
+{
+    let (tx, mut rx) = mpsc::channel::<String>(RESPONSE_QUEUE);
+    let writer_task = tokio::spawn(async move {
+        let mut writer = writer;
+        while let Some(line) = rx.recv().await {
+            writer.write_all(line.as_bytes()).await?;
+            writer.write_all(b"\n").await?;
+            writer.flush().await?;
+        }
+        writer.flush().await
+    });
+
+    let max_in_flight = limits.max_in_flight.max(1);
+    let permits = Arc::new(Semaphore::new(max_in_flight));
+    tokio::pin!(shutdown);
+    let read_result = loop {
+        let line = tokio::select! {
+            biased;
+            () = &mut shutdown => break Ok(()),
+            line = read_bounded_line(&mut reader, limits.max_line_bytes) => line,
+        };
+        let bytes = match line {
+            Err(error) => break Err(error),
+            Ok(Line::Eof) => break Ok(()),
+            Ok(Line::TooLong) => {
+                let error = format!("request line longer than {} bytes", limits.max_line_bytes);
+                let _ = tx.send(response_line(Value::Null, Err(error))).await;
+                continue;
+            }
+            Ok(Line::Complete(bytes)) => bytes,
+        };
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let (id, cmd, args) = match parse_request(&bytes) {
+            Incoming::Invalid { id, error } => {
+                let _ = tx.send(response_line(id, Err(error))).await;
+                continue;
+            }
+            Incoming::Request { id, cmd, args } => (id, cmd, args),
+        };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            let error = format!("too many requests in flight (limit {max_in_flight})");
+            let _ = tx.send(response_line(id, Err(error))).await;
+            continue;
+        };
+        let backend = backend.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            // The command runs in a task of its own, so a panic inside it
+            // becomes an error answer instead of a request that never answers.
+            let worker = tokio::spawn(async move { backend.invoke(&cmd, args).await });
+            let result = match worker.await {
+                Ok(result) => result,
+                Err(error) if error.is_panic() => Err("backend command panicked".to_string()),
+                Err(_) => Err("backend command cancelled".to_string()),
+            };
+            let _ = tx.send(response_line(id, result)).await;
+        });
+    };
+
+    // Shutdown: stop the session (wakes pending waits), give the running
+    // requests a moment to answer, then flush what is queued.
+    let deadline = tokio::time::Instant::now() + limits.shutdown_grace;
+    let _ = tokio::time::timeout_at(deadline, backend.shutdown(limits.shutdown_grace)).await;
+    let _ = tokio::time::timeout_at(deadline, permits.acquire_many(max_in_flight as u32)).await;
+    drop(tx);
+    let write_result = match tokio::time::timeout_at(deadline + Duration::from_secs(1), writer_task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => Err(io::Error::other(error)),
+        // A request that is still running holds a sender; its answer is lost.
+        Err(_) => Ok(()),
+    };
+    read_result.and(write_result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
+
+    struct Harness {
+        to_server: WriteHalf<DuplexStream>,
+        from_server: BufReader<ReadHalf<DuplexStream>>,
+        server: tokio::task::JoinHandle<io::Result<()>>,
+        backend: Arc<Backend>,
+        stop: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("diddy-protocol-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn start(tag: &str, limits: Limits) -> Harness {
+        let backend = Arc::new(Backend::new(temp_dir(tag)));
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (server_read, server_write) = tokio::io::split(server);
+        let (client_read, client_write) = tokio::io::split(client);
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(serve_with(
+            backend.clone(),
+            BufReader::new(server_read),
+            server_write,
+            async move {
+                let _ = stop_rx.await;
+            },
+            limits,
+        ));
+        Harness {
+            to_server: client_write,
+            from_server: BufReader::new(client_read),
+            server: task,
+            backend,
+            stop: Some(stop_tx),
+        }
+    }
+
+    impl Harness {
+        async fn send(&mut self, raw: &str) {
+            self.to_server.write_all(raw.as_bytes()).await.unwrap();
+            self.to_server.flush().await.unwrap();
+        }
+
+        async fn recv(&mut self) -> Value {
+            let mut line = String::new();
+            let read = tokio::time::timeout(Duration::from_secs(10), self.from_server.read_line(&mut line))
+                .await
+                .expect("an answer within 10 s")
+                .unwrap();
+            assert!(read > 0, "the server closed stdout");
+            assert!(line.ends_with('\n'), "every answer is one full line");
+            serde_json::from_str(line.trim_end()).expect("answers are JSON")
+        }
+    }
+
+    #[tokio::test]
+    async fn framing_handles_several_lines_per_chunk_and_split_lines() {
+        let mut h = start("framing", Limits::default());
+        // Two requests in one write, a third split across two writes.
+        h.send("{\"id\":1,\"cmd\":\"nope_a\"}\n{\"id\":\"two\",\"cmd\":\"nope_b\"}\n{\"id\":3,")
+            .await;
+        h.send("\"cmd\":\"nope_c\",\"args\":{}}\r\n\n   \n").await;
+        let mut answers = [h.recv().await, h.recv().await, h.recv().await];
+        answers.sort_by_key(|a| a["error"].as_str().unwrap().to_owned());
+        assert_eq!(
+            answers[0],
+            json!({"id": 1, "ok": false, "error": "unknown command: nope_a"})
+        );
+        assert_eq!(
+            answers[1],
+            json!({"id": "two", "ok": false, "error": "unknown command: nope_b"})
+        );
+        assert_eq!(
+            answers[2],
+            json!({"id": 3, "ok": false, "error": "unknown command: nope_c"})
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_requests_are_answered_without_echoing_the_line() {
+        let mut h = start("malformed", Limits::default());
+        h.send("{not json hunter2\n").await;
+        let answer = h.recv().await;
+        assert_eq!(answer["id"], Value::Null);
+        assert_eq!(answer["ok"], false);
+        let error = answer["error"].as_str().unwrap();
+        assert!(error.starts_with("malformed request"), "{error}");
+        assert!(!error.contains("hunter2"));
+
+        h.send("[1,2]\n").await;
+        assert_eq!(h.recv().await["error"], "malformed request: expected a JSON object");
+        h.send("{\"cmd\":\"backend_whoami\"}\n").await;
+        assert_eq!(
+            h.recv().await["error"],
+            "malformed request: id must be a string or a number"
+        );
+        h.send("{\"id\":{},\"cmd\":\"backend_whoami\"}\n").await;
+        assert_eq!(h.recv().await["id"], Value::Null);
+        h.send("{\"id\":7}\n").await;
+        assert_eq!(
+            h.recv().await,
+            json!({"id": 7, "ok": false, "error": "malformed request: cmd must be a string"})
+        );
+        // Still serving afterwards.
+        h.send("{\"id\":8,\"cmd\":\"backend_whoami\"}\n").await;
+        assert_eq!(
+            h.recv().await,
+            json!({"id": 8, "ok": false, "error": "backend not started"})
+        );
+    }
+
+    #[test]
+    fn response_lines_always_start_with_the_id() {
+        let ok = response_line(json!(7), Ok(json!({ "zeta": 1, "alpha": 2 })));
+        assert!(ok.starts_with("{\"id\":7,\"ok\":true,"), "{ok}");
+        let err = response_line(json!("a-1"), Err("boom \"quoted\"".into()));
+        assert!(err.starts_with("{\"id\":\"a-1\",\"ok\":false,"), "{err}");
+        let parsed: Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(parsed["error"], "boom \"quoted\"");
+        let null_id = response_line(Value::Null, Err("x".into()));
+        assert!(null_id.starts_with("{\"id\":null,"), "{null_id}");
+    }
+
+    #[tokio::test]
+    async fn oversized_lines_are_rejected_and_the_next_line_is_served() {
+        let limits = Limits {
+            max_line_bytes: 1024,
+            ..Limits::default()
+        };
+        let mut h = start("oversized", limits);
+        let huge = format!(
+            "{{\"id\":1,\"cmd\":\"backend_whoami\",\"args\":{{\"pad\":\"{}\"}}}}\n",
+            "x".repeat(10_000)
+        );
+        // Streamed in pieces, the way a pipe delivers it.
+        for piece in huge.as_bytes().chunks(700) {
+            h.send(std::str::from_utf8(piece).unwrap()).await;
+        }
+        h.send("{\"id\":2,\"cmd\":\"backend_whoami\"}\n").await;
+        assert_eq!(
+            h.recv().await,
+            json!({"id": null, "ok": false, "error": "request line longer than 1024 bytes"})
+        );
+        assert_eq!(
+            h.recv().await,
+            json!({"id": 2, "ok": false, "error": "backend not started"})
+        );
+    }
+
+    #[tokio::test]
+    async fn the_default_limit_rejects_a_line_over_16_mib() {
+        let mut h = start("oversized-default", Limits::default());
+        let Harness {
+            to_server, from_server, ..
+        } = &mut h;
+        let chunk = "x".repeat(1024 * 1024);
+        let writer = async {
+            for _ in 0..17 {
+                to_server.write_all(chunk.as_bytes()).await.unwrap();
+            }
+            to_server
+                .write_all(b"\n{\"id\":2,\"cmd\":\"backend_rooms\"}\n")
+                .await
+                .unwrap();
+        };
+        let mut first = String::new();
+        let mut second = String::new();
+        let reader = async {
+            from_server.read_line(&mut first).await.unwrap();
+            from_server.read_line(&mut second).await.unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(writer, reader) })
+            .await
+            .unwrap();
+        let first: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first["id"], Value::Null);
+        assert_eq!(first["error"], "request line longer than 16777216 bytes");
+        let second: Value = serde_json::from_str(&second).unwrap();
+        assert_eq!(second, json!({"id": 2, "ok": false, "error": "backend not started"}));
+    }
+
+    #[tokio::test]
+    async fn a_pending_wait_sync_does_not_block_other_commands() {
+        let mut h = start("concurrent", Limits::default());
+        let feed = backend::install_test_feed(h.backend.state());
+        h.send("{\"id\":1,\"cmd\":\"backend_wait_sync\"}\n").await;
+        h.send("{\"id\":2,\"cmd\":\"backend_whoami\"}\n").await;
+        h.send("{\"id\":3,\"cmd\":\"backend_rooms\"}\n").await;
+        // The fast commands answer while the long poll is still pending.
+        let mut fast = [h.recv().await, h.recv().await];
+        fast.sort_by_key(|a| a["id"].as_i64());
+        assert_eq!(fast[0], json!({"id": 2, "ok": false, "error": "backend not started"}));
+        assert_eq!(fast[1]["id"], 3);
+        // Then a delta arrives and the long poll answers with it.
+        feed.push(json!({"nextBatch": "s1", "invites": 0, "rooms": []}));
+        assert_eq!(
+            h.recv().await,
+            json!({"id": 1, "ok": true, "value": {"nextBatch": "s1", "invites": 0, "rooms": []}})
+        );
+    }
+
+    #[tokio::test]
+    async fn requests_beyond_the_in_flight_limit_are_rejected() {
+        let limits = Limits {
+            max_in_flight: 1,
+            ..Limits::default()
+        };
+        let mut h = start("in-flight", limits);
+        let feed = backend::install_test_feed(h.backend.state());
+        h.send("{\"id\":1,\"cmd\":\"backend_wait_sync\"}\n").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        h.send("{\"id\":2,\"cmd\":\"backend_whoami\"}\n").await;
+        assert_eq!(
+            h.recv().await,
+            json!({"id": 2, "ok": false, "error": "too many requests in flight (limit 1)"})
+        );
+        feed.push(json!({"nextBatch": "s1"}));
+        assert_eq!(h.recv().await["id"], 1);
+        // The slot is free again.
+        h.send("{\"id\":3,\"cmd\":\"backend_whoami\"}\n").await;
+        assert_eq!(h.recv().await["id"], 3);
+    }
+
+    #[tokio::test]
+    async fn eof_stops_the_session_answers_pending_waits_and_ends_cleanly() {
+        let mut h = start("eof", Limits::default());
+        let _feed = backend::install_test_feed(h.backend.state());
+        h.send("{\"id\":\"w\",\"cmd\":\"backend_wait_sync\"}\n").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        h.to_server.shutdown().await.unwrap();
+        assert_eq!(
+            h.recv().await,
+            json!({"id": "w", "ok": true, "value": {"stopped": true}})
+        );
+        let result = tokio::time::timeout(Duration::from_secs(10), &mut h.server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.is_ok());
+        // Nothing more on stdout: it is closed.
+        let mut rest = String::new();
+        assert_eq!(h.from_server.read_line(&mut rest).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_signal_ends_the_loop_like_eof() {
+        let mut h = start("signal", Limits::default());
+        let _feed = backend::install_test_feed(h.backend.state());
+        h.send("{\"id\":1,\"cmd\":\"backend_wait_sync\"}\n").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _ = h.stop.take().unwrap().send(());
+        assert_eq!(h.recv().await, json!({"id": 1, "ok": true, "value": {"stopped": true}}));
+        let result = tokio::time::timeout(Duration::from_secs(10), &mut h.server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn args_use_the_camel_case_keys_of_the_page() {
+        let backend = Backend::new(temp_dir("args"));
+        // `deviceName`, not `device_name` — what Tauri's invoke mapping sent.
+        let error = backend
+            .invoke(
+                "backend_login",
+                json!({"homeserver": "http://127.0.0.1:1", "user": "a", "password": "p", "device_name": "d"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "invalid args for command backend_login: missing field `deviceName`"
+        );
+        let error = backend
+            .invoke("backend_room_messages", json!({"room_id": "!a:b"}))
+            .await
+            .unwrap_err();
+        assert!(error.contains("missing field `roomId`"), "{error}");
+        // No arguments at all (`null`) is the same as `{}`.
+        let error = backend.invoke("backend_join", Value::Null).await.unwrap_err();
+        assert!(error.contains("missing field `room`"), "{error}");
+        // The restore checks run before anything else: a bare localpart is refused.
+        let error = backend
+            .invoke(
+                "backend_restore",
+                json!({"homeserver": "https://hs.example", "user": "alice"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.contains("full user id"), "{error}");
+        // `limit` is optional.
+        let error = backend
+            .invoke("backend_room_messages", json!({"roomId": "!a:b"}))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "backend not started");
+    }
+
+    #[tokio::test]
+    async fn login_arg_errors_never_quote_the_password() {
+        let backend = Backend::new(temp_dir("redact"));
+        let error = backend
+            .invoke(
+                "backend_login",
+                json!({"homeserver": "h", "user": "u", "password": 987654321, "deviceName": "d"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error, "invalid args for command backend_login");
+        assert!(!error.contains("987654321"));
+    }
+
+    #[tokio::test]
+    async fn a_wrong_password_answers_an_error_and_creates_no_store() {
+        // Nothing listens on port 1: the login request fails before any store exists.
+        let dir = temp_dir("login-fail");
+        let backend = Backend::new(dir.clone());
+        let error = backend
+            .invoke(
+                "backend_login",
+                json!({"homeserver": "http://127.0.0.1:1", "user": "@a:b", "password": "secret-pw", "deviceName": "d"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(!error.contains("secret-pw"), "{error}");
+        assert!(!dir.join("backend").exists());
+    }
+
+    #[test]
+    fn the_command_list_matches_the_dispatch() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let backend = Backend::new(temp_dir("commands"));
+        for cmd in COMMANDS {
+            if cmd == "backend_wait_sync" || cmd == "backend_logout" {
+                continue;
+            }
+            let error = runtime.block_on(backend.invoke(cmd, json!({}))).unwrap_err();
+            assert!(!error.starts_with("unknown command"), "{cmd} is not dispatched");
+        }
+        assert_eq!(
+            runtime
+                .block_on(backend.invoke("backend_wait_sync", json!({})))
+                .unwrap_err(),
+            "backend not started"
+        );
+        // Logout without a session is a no-op, like on Tauri.
+        assert_eq!(
+            runtime.block_on(backend.invoke("backend_logout", json!({}))).unwrap(),
+            Value::Null
+        );
+    }
+}

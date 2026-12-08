@@ -50,6 +50,7 @@ const { sanitizeHotkey } = require('./lib/globalHotkey.cjs');
 const { startPortalShortcut, startShortcutProcess } = require('./lib/portalShortcut.cjs');
 const { installShellInput } = require('./lib/shellInput.cjs');
 const { setUiLanguage } = require('./lib/uiStrings.cjs');
+const { createRustBackend, backendBinaryName } = require('./lib/rustBackend.cjs');
 const { buildMacMenuTemplate } = require('./lib/macMenu.cjs');
 
 const APP_PORT = 44548;
@@ -435,6 +436,36 @@ const { microphoneAccess, openMicrophoneSettings } = createMicrophoneAccess({
   log: (line) => diag.writeLine(line),
 });
 
+// ---- Rust backend (matrix-rust-sdk sidecar, docs/rust-backend.md) ---------------------------
+
+// `diddy-backend` from rust-core/: DIDDY_BACKEND_HELPER (if set, nothing else is tried), the packaged
+// resources, then electron/native/bin (`node native/build-backend.cjs`). Resolved at the first
+// backend_* call, so a helper built while the app runs is picked up.
+const backendHelper = () => {
+  const name = backendBinaryName();
+  if (process.env.DIDDY_BACKEND_HELPER) return process.env.DIDDY_BACKEND_HELPER;
+  return firstExisting([path.join(process.resourcesPath, name), path.join(__dirname, 'native', 'bin', name)]);
+};
+// One sidecar for the whole app, like Tauri's one `BackendState`: connection windows share it (the
+// stores are keyed per homeserver and user inside it anyway). Its data dir is the app's data folder
+// next to the browser data, i.e. Tauri's `app_data_dir` on Linux ($XDG_DATA_HOME/app.diddy.desktop);
+// on Windows the local (not roaming) profile, since the stores hold device keys. Stores land in
+// `<dir>/backend/`. Started lazily on the first backend_* call.
+const rustBackend = createRustBackend({
+  binary: backendHelper,
+  dataDir: () => path.dirname(browserDataDir()),
+  appVersion: VERSION,
+  log: (line) => diag.writeLine(line),
+});
+const backendCommand = (name) => (args, sender) => {
+  // Stage 1 runs a single sidecar session: block secondary connection windows so separate accounts
+  // cannot switch or read each other's active session.
+  if (profilesByContents.has(sender?.id) || windows.get('main')?.webContents !== sender) {
+    throw new Error('Rust backend is only available in the main window');
+  }
+  return rustBackend.invoke(name, args);
+};
+
 // ---- commands of the page (same names and arguments as the Tauri commands) ----------------
 
 const commands = {
@@ -484,6 +515,17 @@ const commands = {
   // Windows: whether "Let desktop apps access your microphone" lets Diddy in (lib/microphone.cjs).
   microphone_access: () => microphoneAccess(),
   open_microphone_settings: () => openMicrophoneSettings(),
+  // Rust backend (matrix-rust-sdk, lib/rustBackend.cjs): forwarded to the sidecar with the page's args.
+  backend_login: backendCommand('backend_login'),
+  backend_restore: backendCommand('backend_restore'),
+  backend_whoami: backendCommand('backend_whoami'),
+  backend_rooms: backendCommand('backend_rooms'),
+  backend_room_messages: backendCommand('backend_room_messages'),
+  backend_send_message: backendCommand('backend_send_message'),
+  backend_join: backendCommand('backend_join'),
+  backend_leave: backendCommand('backend_leave'),
+  backend_logout: backendCommand('backend_logout'),
+  backend_wait_sync: backendCommand('backend_wait_sync'),
 };
 
 const audioCaptures = new Map();
@@ -532,10 +574,34 @@ ipcMain.handle('diddy:audio-stop', (event, id) => {
   if (trusted(event)) audioCaptures.get(event.sender.id)?.stop(id);
 });
 app.on('before-quit', () => audioCaptures.forEach((audio) => audio.close()));
-app.on('will-quit', () => {
+let backendClosed = false;
+let backendClosePromise = null;
+app.on('will-quit', (event) => {
   agentVoiceHotkey.close();
   soundboardHotkeys.close();
   hotkeySlots.close();
+  if (backendClosed) return;
+  // Catch repeated will-quit events while the same close() promise is still finishing.
+  if (backendClosePromise) {
+    event.preventDefault();
+    return;
+  }
+  // Closing stdin lets the sidecar stop its sync and flush/close its store cleanly before Electron
+  // terminates the process tree. Bounded by rustBackend's SIGTERM/SIGKILL grace timers.
+  if (rustBackend.running()) {
+    event.preventDefault();
+    backendClosePromise = rustBackend
+      .close()
+      .catch(() => undefined)
+      .finally(() => {
+        backendClosed = true;
+        backendClosePromise = null;
+        app.quit();
+      });
+    return;
+  }
+  backendClosed = true;
+  rustBackend.close().catch(() => undefined);
 });
 
 ipcMain.handle('diddy:invoke', async (event, cmd, args) => {
