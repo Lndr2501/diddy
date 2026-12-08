@@ -78,6 +78,7 @@ import {
 import { SIDE_TONE } from '../../components/sidebar/diddyTokens';
 import { useTranslation } from 'react-i18next';
 import { useNativeSession } from '../../hooks/useMatrixSession';
+import { useNativeCallMembers } from '../../hooks/useNativeCall';
 import {
   useNativeAvatarUrl,
   useNativeRoomListState,
@@ -724,6 +725,7 @@ function NativeRoomNavItemView({
     (receipt) => receipt.userId !== myUserId
   );
   const roomName = room.name;
+  const callMembers = useNativeCallMembers(nativeSession, room.roomId);
   const avatarSrc = useNativeAvatarUrl(showAvatar ? room.getMxcAvatarUrl() : undefined, 96);
 
   const handleContextMenu: MouseEventHandler<HTMLElement> = (evt) => {
@@ -790,6 +792,13 @@ function NativeRoomNavItemView({
                 src={getRoomNotificationModeIcon(notificationMode)}
                 aria-label={notificationMode}
               />
+            )}
+            {callMembers.length > 0 && (
+              <Badge variant="Critical" fill="Solid" size="400">
+                <Text as="span" size="L400" truncate>
+                  {t('nav.navItem.countLive', { count: callMembers.length })}
+                </Text>
+              </Badge>
             )}
           </NavRowFace>
         </NavItemContent>

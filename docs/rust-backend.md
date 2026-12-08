@@ -580,11 +580,52 @@ Auf der nativen Sitzung kommen diese Operationen aus dem Sidecar
   live bekommt. A schickt den Medienschlüssel Olm-verschlüsselt an B's Gerät,
   und B sieht ihn verschlüsselt, von A's Gerät. A holt ein OpenID-Token.
   Lokal auf macOS gegen Synapse 1.166.0 grün.
-- **Offen:** verzögerte Events, das Umschalten von `CallWidgetDriver` und
-  `CallEmbed` auf diesen Transport hinter dem Fähigkeitsschalter, die
-  Gerätelisten-Aktualisierung bei Mitgliederwechsel für die Schlüsselrotation
-  im nativen Pfad, ein Zwei-Desktop-Call und der Gegentest mit iOS/Android auf
-  echten Geräten.
+### Calls in der nativen Oberfläche (#299)
+
+Nur mit `useNativeSession()`; der JS-Pfad (`CallEmbed`, `CallWidgetDriver`,
+`CallEmbedProvider`) bleibt unverändert.
+
+- **Beitreten/Verlassen:** `NativeCallBar` im Kopf des nativen Raums
+  (`features/room/native/`) startet Sprach- oder Videocall. `NativeCallProvider`
+  (`hooks/useNativeCall.tsx`, im nativen Layout) hält den Call in einem
+  schwebenden Fenster, das beim Raumwechsel bleibt. `NativeCallEmbed`
+  (`plugins/call/`) öffnet dieselbe Element-Call-Seite wie `CallEmbed`, aber mit
+  `NativeCallWidgetDriver` und `NativeRtcTransport` statt matrix-js-sdk:
+  Mitgliedschaft per `backend_send_state`, Medienschlüssel nur per
+  Olm-verschlüsseltem To-Device. Endet die Brücke (Sitzungswechsel, Abmelden),
+  endet der Call (`NativeRtcTransport.onClose`).
+- **Capabilities:** Verzögerte Events (MSC4140) und Datei-Upload/-Download
+  (MSC4039) werden nicht gewährt (`nativeCallCapabilities`). Element Call nutzt
+  dann seinen Rückfall (Mitgliedschaft endet mit dem eigenen Leave-Event des
+  Calls, nicht mit einem verzögerten Event des Servers). Zeitleisten- und
+  Relationen-Lesen antworten leer; Raumstatus und Live-Ereignisse reichen dem
+  Call.
+- **Medienschlüssel an der Seite:** `toDeviceFeeder.ts` übernimmt die Regeln des
+  JS-Pfads: Schlüssel für einen anderen Raum oder eine ersetzte Mitgliedschaft
+  (schneller Rejoin) werden verworfen, bis zur Freigabe der Capabilities
+  gehalten, bei fehlender Bestätigung der Seite wiederholt (2 s bis 60 s) und
+  in Reihenfolge ausgeliefert. Abgelehnte Schlüssel (unverschlüsselt, falsches
+  Gerät, falscher Raum) erscheinen als Hinweis in der Call-Leiste und im
+  Diagnose-Log.
+- **Wer ist im Call:** `nativeCallStatus.ts` liest `org.matrix.msc3401.call.member`
+  einmal pro Raum (`backend_room_state`) und folgt den `rtcEvents`; leerer Inhalt
+  oder abgelaufenes `expires` beendet die Mitgliedschaft. Die Raumliste zeigt das
+  „Live“-Abzeichen, der Raumkopf die Teilnehmer.
+- **Diddy-Funktionen im Call:** Rauschfilter, Soundboard-Einmischung, Ping/
+  Stream-Statistik, Systemton bei Bildschirmfreigabe, Kamera-/Lautstärke-Merker
+  und Theme laufen im Call-Fenster und brauchen den JS-Client nicht; sie sind
+  wie auf dem JS-Pfad eingebunden.
+- **Noch nicht mit dem Rust-Backend** (Hinweis in der Oberfläche
+  `NATIVE_CALL_LIMITS_TEXT`): Klingeln bei DM-Anrufen und eingehende Anrufe
+  (`RTCNotification`), Push an geschlossene Geräte (`sendCallPush`), Companion,
+  Watch Together, Push-to-Talk und Soundboard-Hotkeys, Ping-Anzeige in der
+  Diddy-Leiste. Dazu: LiveKit-Erkennung per Well-Known (die Knöpfe sind immer
+  da; fehlt der Dienst, meldet Element Call es selbst).
+- **Offen:** verzögerte Events im Sidecar, die Gerätelisten-Aktualisierung bei
+  Mitgliederwechsel für die Schlüsselrotation im nativen Pfad, ein Zwei-Desktop-
+  Call und der Gegentest mit iOS/Android auf echten Geräten. Live-Calls wurden
+  hier nicht getestet (nur Unit-Tests gegen Fakes: `cinny/tests/nativeCall.test.cjs`,
+  `nativeRtcTransport.test.cjs`).
 
 ## Element Call
 
