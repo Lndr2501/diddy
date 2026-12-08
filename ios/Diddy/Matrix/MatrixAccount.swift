@@ -304,6 +304,9 @@ final class MatrixAccount: ObservableObject, Identifiable {
 
     func stop() async {
         restartTask?.cancel()
+        // The running channel load ends early; it clears channelsTask itself when it returns, and
+        // channelStopFloor keeps whatever it still finishes from being published.
+        channelsTask?.cancel()
         roomInfoFlush?.cancel()
         roomInfoFlush = nil
         pendingRoomInfos = [:]

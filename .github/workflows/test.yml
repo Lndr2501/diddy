@@ -110,7 +110,8 @@ jobs:
         run: cd cinny && npm run test:e2e
 
   native:
-    # Rust unit tests of the desktop shell (connections, audio bridge, resampler).
+    # Rust unit tests of the desktop shell (connections, audio bridge, resampler) and the Electron
+    # macOS CoreAudio helper.
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -122,7 +123,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: |
+            src-tauri -> target
+            electron/native/macos-audio -> target
           key: native-tests-${{ runner.arch }}
 
       - name: Placeholder web build
@@ -133,3 +136,6 @@ jobs:
         env:
           DYLD_LIBRARY_PATH: /usr/lib/swift
         run: cd src-tauri && cargo test --locked --lib -- --test-threads=1
+
+      - name: macOS CoreAudio helper (Electron) tests
+        run: cd electron/native/macos-audio && cargo test --locked

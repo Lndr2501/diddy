@@ -60,11 +60,19 @@ ipcRenderer.on('diddy:window-visible', (_event, visible) => {
   const next = Boolean(visible);
   if (next === windowVisible) return;
   windowVisible = next;
-  for (const listener of visibilityListeners) listener(next);
+  for (const listener of visibilityListeners) {
+    // One failing page listener must not keep the others from hearing the change.
+    try {
+      listener(next);
+    } catch (error) {
+      console.error('diddy: window visibility listener failed', error);
+    }
+  }
 });
 contextBridge.exposeInMainWorld('__DIDDY_WINDOW_VISIBILITY__', {
   isVisible: () => windowVisible,
   subscribe: (listener) => {
+    if (typeof listener !== 'function') return () => undefined;
     visibilityListeners.add(listener);
     return () => {
       visibilityListeners.delete(listener);
