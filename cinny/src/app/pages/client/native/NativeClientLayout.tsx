@@ -12,6 +12,7 @@ import {
   useNativeRoomListState,
 } from '../../../hooks/useNativeRoomList';
 import { CapabilitiesProvider } from '../../../hooks/useCapabilities';
+import { NativeCallProvider } from '../../../hooks/useNativeCall';
 import { SpaceProvider } from '../../../hooks/useSpace';
 import { resolveRoomIdFromAlias } from '../../../../client/nativeRoomListStore';
 import { leaveNativeBackend } from '../../../../client/nativeBackend';
@@ -220,7 +221,9 @@ export function NativeClientLayout({ children }: { children: ReactNode }) {
   const body = session ? (
     <NativeRoomListProvider session={session}>
       <ClientInitStorageAtom>
-        <CapabilitiesProvider value={EMPTY_CAPABILITIES}>{content}</CapabilitiesProvider>
+        <CapabilitiesProvider value={EMPTY_CAPABILITIES}>
+          <NativeCallProvider session={session}>{content}</NativeCallProvider>
+        </CapabilitiesProvider>
       </ClientInitStorageAtom>
     </NativeRoomListProvider>
   ) : (

@@ -93,6 +93,8 @@ export class NativeRtcTransport {
 
   private readonly warningListeners = new Set<(warning: RtcWarning) => void>();
 
+  private readonly closeListeners = new Set<() => void>();
+
   private readonly unsubscribe: () => void;
 
   private stopped = false;
@@ -197,6 +199,18 @@ export class NativeRtcTransport {
     };
   }
 
+  /** Tells when the bridge ended (call left, session changed), so the call view can end too. */
+  onClose(listener: () => void): () => void {
+    if (this.stopped) {
+      listener();
+      return () => undefined;
+    }
+    this.closeListeners.add(listener);
+    return () => {
+      this.closeListeners.delete(listener);
+    };
+  }
+
   /** Ends the bridge (call left, window closed, session changed). */
   close(): void {
     if (this.stopped) return;
@@ -205,6 +219,9 @@ export class NativeRtcTransport {
     this.buffer.length = 0;
     this.toDeviceListeners.clear();
     this.roomListeners.clear();
+    const closed = [...this.closeListeners];
+    this.closeListeners.clear();
+    closed.forEach((listener) => listener());
   }
 
   private ensureRunning() {

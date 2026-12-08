@@ -20,6 +20,7 @@ import {
   buildTimelineItems,
   receiptTarget,
 } from '../../../../client/nativeTimelineView';
+import { NativeCallBar } from './NativeCallBar';
 import { NativeComposer } from './NativeComposer';
 import { NativeMessage, NativeMessageActions, localPartName } from './NativeMessage';
 import { NativeTimelineList } from './NativeTimelineList';
@@ -242,6 +243,7 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
             </Text>
           )}
         </Box>
+        <NativeCallBar session={session} roomId={roomId} nameOf={nameOf} />
       </PageHeader>
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         <NativeTimelineList
