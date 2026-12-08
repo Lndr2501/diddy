@@ -4,6 +4,7 @@ import { useLocation, useMatch } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { TitleBar, useHasCustomTitleBar } from '../../../components/titlebar';
 import * as titleBarCss from '../../../components/titlebar/TitleBar.css';
+import { ImageViewerHost } from '../../../components/image-viewer/ImageViewerHost';
 import { PageRoot } from '../../../components/page';
 import { useNativeSession } from '../../../hooks/useMatrixSession';
 import {
@@ -224,6 +225,7 @@ export function NativeClientLayout({
       )}
       <RoomSettingsRenderer />
       <UserRoomProfileRenderer />
+      <ImageViewerHost />
     </ClientRoomsNotificationPreferences>
   );
   // The room list store and the providers the shared lists expect wrap everything, so settings,

@@ -15,6 +15,7 @@
  * - Our own unconfirmed sends come in with the `local:<txnId>` event id of the timeline's local
  *   echo and carry their sending/failed status.
  */
+import { applyTimelineRedactions } from './nativeTimelineStore';
 import type { BackendMediaSource, BackendMessage } from './rustBackend';
 import type { LocalEcho } from './nativeRoomTimeline';
 
@@ -114,13 +115,6 @@ export const stripReplyFallback = (body: string): string => {
 export const stripReplyFallbackHtml = (html: string): string =>
   html.replace(/^\s*<mx-reply>[\s\S]*?<\/mx-reply>/, '');
 
-/**
- * The text of an edit event: its `body` carries a `* ` marker for clients without edit support.
- * Only the marker at the very start goes; a `* ` inside the text stays.
- */
-export const stripEditMarker = (text: string): string =>
-  text.startsWith('* ') ? text.slice(2) : text;
-
 const kindOf = (message: BackendMessage): NativeItemKind => {
   if (message.redacted) return 'redacted';
   if (message.utd) return 'undecryptable';
@@ -176,27 +170,37 @@ export const mediaOf = (message: BackendMessage): NativeMedia | undefined => {
   };
 };
 
-type EditOf = { message: BackendMessage; order: number };
+type EditContent = { body: string; formattedBody?: string };
 
 const timeOf = (message: BackendMessage): number =>
   typeof message.timestampMs === 'number' ? message.timestampMs : Number.MAX_SAFE_INTEGER;
 
-/** The newest edit of each event, from the edit's sender being the original's sender. */
-const latestEdits = (messages: readonly BackendMessage[]): Map<string, BackendMessage> => {
-  const senderOf = new Map<string, string>();
-  messages.forEach((message) => senderOf.set(message.eventId, message.sender));
-  const latest = new Map<string, EditOf>();
-  messages.forEach((message, order) => {
+/** The newest valid edit of each event, from the original's sender. */
+const latestEdits = (messages: readonly BackendMessage[]): Map<string, EditContent> => {
+  const byId = new Map(messages.map((message) => [message.eventId, message]));
+  const latest = new Map<string, { content: EditContent; timestamp: number }>();
+  messages.forEach((message) => {
     const target = message.relation?.eventId;
     if (message.relation?.relType !== REPLACE || !target || message.redacted || message.utd) return;
-    if (message.eventType !== 'm.room.message') return;
-    if (senderOf.get(target) !== message.sender) return;
+    if (message.eventType !== 'm.room.message' || byId.get(target)?.sender !== message.sender) return;
+    const content = message.newContent;
+    if (typeof content?.body !== 'string') return;
+    const timestamp = timeOf(message);
     const prior = latest.get(target);
-    if (!prior || timeOf(message) >= timeOf(prior.message)) latest.set(target, { message, order });
+    if (!prior || timestamp >= prior.timestamp) {
+      latest.set(target, {
+        timestamp,
+        content: {
+          body: content.body,
+          formattedBody:
+            content.format === 'org.matrix.custom.html' && typeof content.formatted_body === 'string'
+              ? content.formatted_body
+              : undefined,
+        },
+      });
+    }
   });
-  const result = new Map<string, BackendMessage>();
-  latest.forEach((edit, target) => result.set(target, edit.message));
-  return result;
+  return new Map(Array.from(latest, ([target, edit]) => [target, edit.content]));
 };
 
 /** Reactions per answered event: unique sender and key pairs, redacted ones gone. */
@@ -233,22 +237,21 @@ const reactionsByTarget = (
 const previewOf = (
   eventId: string,
   byId: Map<string, BackendMessage>,
-  edits: Map<string, BackendMessage>
+  edits: Map<string, EditContent>
 ): NativeReplyPreview => {
   const target = byId.get(eventId);
   if (!target) return { eventId };
   const kind = kindOf(target);
-  const edit = edits.get(eventId);
-  const source = edit ?? target;
-  const text = edit ? stripEditMarker(source.body ?? '') : stripReplyFallback(source.body ?? '');
+  const text = edits.get(eventId)?.body ?? stripReplyFallback(target.body ?? '');
   return { eventId, sender: target.sender, kind, body: kind === 'redacted' ? undefined : text };
 };
 
 /** Folds the loaded events (oldest first) and the unconfirmed sends into display items. */
 export const buildTimelineItems = (
-  messages: readonly BackendMessage[],
+  loaded: readonly BackendMessage[],
   options: BuildOptions
 ): NativeTimelineItem[] => {
+  const messages = applyTimelineRedactions(loaded);
   const { userId, pending = {}, collapseWindowMs = 5 * 60 * 1000 } = options;
   const byId = new Map<string, BackendMessage>();
   messages.forEach((message) => byId.set(message.eventId, message));
@@ -272,9 +275,8 @@ export const buildTimelineItems = (
     let body = message.body ?? '';
     let {formattedBody} = message;
     if (edit) {
-      body = stripEditMarker(edit.body ?? '');
-      formattedBody =
-        edit.formattedBody === undefined ? undefined : stripEditMarker(edit.formattedBody);
+      body = edit.body;
+      formattedBody = edit.formattedBody;
     } else if (answered) {
       body = stripReplyFallback(body);
       if (formattedBody !== undefined) formattedBody = stripReplyFallbackHtml(formattedBody);
@@ -294,7 +296,7 @@ export const buildTimelineItems = (
       replyTo: answered && !redacted ? previewOf(answered, byId, edits) : undefined,
       threadRootId: relation?.relType === THREAD ? relation.eventId ?? undefined : undefined,
       media: redacted || message.utd ? undefined : mediaOf(message),
-      reactions: reactions.get(message.eventId) ?? [],
+      reactions: redacted ? [] : reactions.get(message.eventId) ?? [],
       collapse: false,
       status: echo?.status,
       error: echo?.status === 'failed' ? echo.error : undefined,

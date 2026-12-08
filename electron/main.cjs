@@ -523,6 +523,7 @@ const commands = {
   // Rust backend (matrix-rust-sdk, lib/rustBackend.cjs): every command of the sidecar's list is
   // forwarded with the page's args. The list grows with the native session (docs/rust-backend.md).
   ...Object.fromEntries(BACKEND_COMMANDS.map((name) => [name, backendCommand(name)])),
+  native_session_deactivate: mainWindowCommand(() => rustBackend.stop()),
 };
 
 const audioCaptures = new Map();

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Box, Button, Icon, Icons, Text, color, config } from 'folds';
+import { Box, Button, Icon, Icons, Spinner, Text, color, config } from 'folds';
 import { Page, PageHeader } from '../../../components/page';
 import { LINKIFY_OPTS, getReactCustomHtmlParser } from '../../../plugins/react-custom-html-parser';
 import { useSetting } from '../../../state/hooks/settings';
@@ -74,7 +74,8 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
   }, [timeline, roomId]);
   useEffect(() => {
     open();
-  }, [open]);
+    return () => timeline.close(roomId);
+  }, [open, roomId, timeline]);
 
   // Typing notifications and read receipts go through the session, so they are bound to it.
   const typing = useMemo(
@@ -101,12 +102,16 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
     [typing, roomId]
   );
 
-  const messages = state.messagesByRoom[roomId];
+  const confirmed = state.activeRoomId === roomId;
+  const messages = confirmed ? state.messagesByRoom[roomId] : undefined;
   const items = useMemo(
-    () => buildTimelineItems(timeline.visibleMessages(), { userId, pending: state.pending }),
+    () =>
+      confirmed
+        ? buildTimelineItems(timeline.visibleMessages(), { userId, pending: state.pending })
+        : [],
     // `state` changes with every update of the timeline; `visibleMessages` reads the same state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [timeline, state, userId]
+    [confirmed, timeline, state, userId]
   );
 
   // A read receipt for the newest event once it is on screen and the window is looked at.
@@ -228,6 +233,25 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
     setOpenError(undefined);
     setActionError(undefined);
   };
+
+  if (!confirmed) {
+    return (
+      <Page>
+        <Box grow="Yes" direction="Column" alignItems="Center" justifyContent="Center" gap="300">
+          {failure ? (
+            <>
+              <Text role="alert">{failure}</Text>
+              <Button variant="Secondary" onClick={open}>
+                <Text size="B300">Retry</Text>
+              </Button>
+            </>
+          ) : (
+            <Spinner variant="Secondary" />
+          )}
+        </Box>
+      </Page>
+    );
+  }
 
   return (
     <Page>

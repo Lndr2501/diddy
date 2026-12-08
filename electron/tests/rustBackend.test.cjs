@@ -413,6 +413,29 @@ test('close() resolves as soon as the sidecar exits by itself on stdin EOF', asy
   await setup().backend.close();
 });
 
+test('stop closes the session without preventing a later start in the same window', async () => {
+  const { backend, children } = setup({ killGraceMs: 10000 });
+  const wait = backend.invoke('backend_wait_sync');
+  const rejected = assert.rejects(wait, /Rust backend/);
+  await tick();
+  const child = children[0];
+  const stopping = backend.stop();
+  const who = backend.invoke('backend_whoami');
+  await rejected;
+  await tick();
+  assert.equal(child.stdinEnded, true);
+  assert.equal(children.length, 1, 'a new process waits for the old store to close');
+  child.exit(0);
+  await stopping;
+  await tick();
+  const next = children[1];
+  const request = next.requests[0] ?? (await next.nextRequest());
+  next.reply({ id: request.id, ok: true, value: 'restored' });
+  assert.equal(await who, 'restored');
+  next.once('stdin-end', () => next.exit(0));
+  await backend.close();
+});
+
 test('passwords and other arguments never reach the log', async () => {
   const secret = 'hunter2-very-secret';
   const { backend, children, logs } = setup();
@@ -578,6 +601,7 @@ test('backpressure queues writes, drops timed-out requests before writing, and c
 
 test('main.cjs restricts backend_* commands to the main window and waits for close on will-quit', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  assert.match(main, /native_session_deactivate: mainWindowCommand\(\(\) => rustBackend\.stop\(\)\)/);
   assert.match(main, /profilesByContents\.has\(sender\?\.id\)/);
   assert.match(main, /windows\.get\('main'\)\?\.webContents !== sender/);
   assert.match(main, /will-quit', \(event\) =>/);

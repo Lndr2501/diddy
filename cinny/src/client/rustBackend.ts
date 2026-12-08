@@ -78,6 +78,10 @@ export type BackendMessage = {
   txnId?: string;
   /** An attachment's `url` or encrypted `file`, `info` and `filename` (#298). */
   media?: Record<string, unknown>;
+  /** Authoritative replacement content of an edit. */
+  newContent?: Record<string, unknown>;
+  /** Target of an m.room.redaction event. */
+  redacts?: string;
 };
 
 /** One history page: oldest first, and the token for the page before it (`null` at the start). */

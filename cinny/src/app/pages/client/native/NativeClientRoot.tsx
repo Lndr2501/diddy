@@ -1,4 +1,5 @@
-import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Provider as JotaiProvider } from 'jotai';
 import { Box, Button, Spinner, Text, config } from 'folds';
 import { useTranslation } from 'react-i18next';
 import { SplashScreen } from '../../../components/splash-screen';
@@ -54,6 +55,11 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const clientConfig = useClientConfig();
   const session = getNativeSession();
+  const subscribe = useCallback((notify: () => void) => session.subscribe(notify), [session]);
+  const currentSession = useSyncExternalStore(
+    subscribe,
+    () => session.activeGeneration() ?? session.getState()
+  );
   const [phase, setPhase] = useState<Phase>({ name: 'probing' });
   const [busy, setBusy] = useState(false);
   const started = useRef(false);
@@ -162,12 +168,36 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
   );
 
   switch (phase.name) {
-    case 'ready':
+    case 'ready': {
+      if (typeof currentSession !== 'number') {
+        const identity = session.identity();
+        return (
+          <Centered>
+            {currentSession === 'starting' ? (
+              <>
+                <Spinner variant="Secondary" size="600" />
+                <Text>{t('nativeBackend.boot.restoring')}</Text>
+              </>
+            ) : (
+              <Text>{t('nativeBackend.boot.restoreFailedTitle')}</Text>
+            )}
+            {identity && currentSession !== 'starting' && (
+              <Button variant="Primary" onClick={() => restore(identity.homeserver, identity.userId)}>
+                <Text size="B400">{t('nativeBackend.boot.retry')}</Text>
+              </Button>
+            )}
+            {back}
+          </Centered>
+        );
+      }
       return (
         <MatrixSessionProvider value={session}>
-          <NativeClientLayout freshLogin={phase.freshLogin}>{children}</NativeClientLayout>
+          <JotaiProvider key={currentSession}>
+            <NativeClientLayout freshLogin={phase.freshLogin}>{children}</NativeClientLayout>
+          </JotaiProvider>
         </MatrixSessionProvider>
       );
+    }
     case 'login':
       return (
         <Centered>

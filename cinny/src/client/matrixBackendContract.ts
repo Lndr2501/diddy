@@ -83,6 +83,9 @@ export type MatrixBackendEvent =
       type: 'sync';
       nextBatch?: string;
       roomIds: string[];
+      /** Rooms with new timeline events. Ephemeral and state-only updates do not count. */
+      activityRoomIds?: string[];
+      accountData?: string[];
       /** Rooms that got an invite / that were left in this sync (sidecar). */
       invitedRoomIds?: string[];
       leftRoomIds?: string[];

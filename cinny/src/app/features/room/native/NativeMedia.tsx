@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Icon, IconButton, Icons, Spinner, Text, color, toRem } from 'folds';
 import { useSetAtom } from 'jotai';
 import { imageViewerAtom } from '../../../state/imageViewer';
@@ -7,7 +7,7 @@ import { saveAttachment } from '../../../utils/saveAttachment';
 import type { NativeSession } from '../../../../client/nativeSession';
 import type { NativeMedia } from '../../../../client/nativeTimelineView';
 import { downloadNativeMedia, mediaErrorOf } from '../../../../client/nativeMedia';
-import { mediaBlobCache, mediaKeyOf } from '../../../../client/nativeMediaCache';
+import { sessionMediaCache, mediaKeyOf } from '../../../../client/nativeMediaCache';
 import type { BackendThumbnail } from '../../../../client/rustBackend';
 
 const THUMBNAIL: BackendThumbnail = { width: 800, height: 600, method: 'scale' };
@@ -23,13 +23,13 @@ const useNativeDownload = (
 ): Download & { reload: () => void } => {
   const [state, setState] = useState<Download>({ loading: enabled });
   const [attempt, setAttempt] = useState(0);
-  const identity = session.identity();
-  const accountKey = `${identity?.homeserver ?? ''}|${identity?.userId ?? ''}`;
+  const generation = session.activeGeneration();
 
   useEffect(() => {
-    if (!enabled) return undefined;
-    const key = mediaKeyOf(accountKey, media.source, thumbnail);
-    const cached = key ? mediaBlobCache.get(key) : undefined;
+    if (!enabled || generation === undefined) return undefined;
+    const cache = sessionMediaCache(session);
+    const key = mediaKeyOf(String(generation), media.source, thumbnail);
+    const cached = key ? cache?.get(key) : undefined;
     if (cached) {
       setState({ blob: cached, loading: false });
       return undefined;
@@ -41,17 +41,17 @@ const useNativeDownload = (
       thumbnail,
     }).then(
       (blob) => {
-        if (abort.signal.aborted) return;
-        if (key) mediaBlobCache.set(key, blob);
+        if (abort.signal.aborted || session.activeGeneration() !== generation) return;
+        if (key) cache?.set(key, blob);
         setState({ blob, loading: false });
       },
       (err: unknown) => {
-        if (abort.signal.aborted) return;
+        if (abort.signal.aborted || session.activeGeneration() !== generation) return;
         setState({ error: mediaErrorOf(err).message, loading: false });
       }
     );
     return () => abort.abort();
-  }, [session, media, thumbnail, enabled, accountKey, attempt]);
+  }, [session, media, thumbnail, enabled, generation, attempt]);
 
   return { ...state, reload: () => setAttempt((n) => n + 1) };
 };
@@ -100,17 +100,28 @@ export function NativeImage({ session, media, alt }: Props) {
   const setViewer = useSetAtom(imageViewerAtom);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string>();
+  const fullDownload = useRef<AbortController>();
+  useEffect(() => () => fullDownload.current?.abort(), []);
 
   const open = useCallback(async () => {
+    const generation = session.activeGeneration();
+    if (generation === undefined) return;
+    fullDownload.current?.abort();
+    const controller = new AbortController();
+    fullDownload.current = controller;
     setOpening(true);
     setOpenError(undefined);
     try {
-      const full = await downloadNativeMedia(session, media.source, media.mimetype);
-      setViewer({ src: URL.createObjectURL(full), alt });
+      const blob = await downloadNativeMedia(session, media.source, media.mimetype, {
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted && session.activeGeneration() === generation) {
+        setViewer({ blob, alt });
+      }
     } catch (err) {
-      setOpenError(mediaErrorOf(err).message);
+      if (!controller.signal.aborted) setOpenError(mediaErrorOf(err).message);
     } finally {
-      setOpening(false);
+      if (!controller.signal.aborted) setOpening(false);
     }
   }, [session, media, alt, setViewer]);
 
