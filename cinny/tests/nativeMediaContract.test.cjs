@@ -26,6 +26,8 @@ const mod = {};
 load(mod);
 
 const {
+  MAX_NDJSON_LINE_BYTES,
+  MAX_NDJSON_RAW_BYTES,
   DEFAULT_MAX_INLINE_BYTES,
   DEFAULT_STREAM_CHUNK_BYTES,
   parseMxcUri,
@@ -42,6 +44,8 @@ const MIB = 1024 * 1024;
 
 test('the contract module exports the documented surface and imports nothing', () => {
   for (const name of [
+    'MAX_NDJSON_LINE_BYTES',
+    'MAX_NDJSON_RAW_BYTES',
     'DEFAULT_MAX_INLINE_BYTES',
     'DEFAULT_STREAM_CHUNK_BYTES',
     'parseMxcUri',
@@ -70,14 +74,17 @@ test('the contract module exports the documented surface and imports nothing', (
 });
 
 test('the inline limit leaves room for base64 and JSON framing under 16 MiB', () => {
+  assert.equal(MAX_NDJSON_LINE_BYTES, 16 * MIB);
   assert.equal(DEFAULT_MAX_INLINE_BYTES, 4 * MIB);
   assert.equal(DEFAULT_STREAM_CHUNK_BYTES, 512 * 1024);
   // base64 inflates by 4/3; even with framing the line stays well under 16 MiB.
   const base64Bytes = Math.ceil(DEFAULT_MAX_INLINE_BYTES / 3) * 4;
-  assert.ok(base64Bytes < 16 * MIB, `${base64Bytes} base64 bytes fit one NDJSON line`);
+  assert.ok(base64Bytes < MAX_NDJSON_LINE_BYTES, `${base64Bytes} base64 bytes fit one NDJSON line`);
+  const maxRawBase64 = Math.ceil(MAX_NDJSON_RAW_BYTES / 3) * 4;
+  assert.ok(maxRawBase64 < MAX_NDJSON_LINE_BYTES, 'MAX_NDJSON_RAW_BYTES fits with JSON headroom');
 });
 
-test('parseMxcUri splits well formed URIs, including ports and IPv4 servers', () => {
+test('parseMxcUri splits well formed URIs, including ports, IPv4 and bracketed IPv6 servers', () => {
   assert.deepEqual(plain(parseMxcUri('mxc://matrix.org/abc123')), {
     serverName: 'matrix.org',
     mediaId: 'abc123',
@@ -86,9 +93,21 @@ test('parseMxcUri splits well formed URIs, including ports and IPv4 servers', ()
     serverName: 'localhost:8008',
     mediaId: 'media',
   });
-  assert.deepEqual(plain(parseMxcUri('mxc://127.0.0.1:8448/Abc_1.2-x')), {
+  assert.deepEqual(plain(parseMxcUri('mxc://127.0.0.1:8448/Abc_12-x')), {
     serverName: '127.0.0.1:8448',
-    mediaId: 'Abc_1.2-x',
+    mediaId: 'Abc_12-x',
+  });
+  assert.deepEqual(plain(parseMxcUri('mxc://[2001:db8::1]/media_42')), {
+    serverName: '[2001:db8::1]',
+    mediaId: 'media_42',
+  });
+  assert.deepEqual(plain(parseMxcUri('mxc://[2001:db8::1]:8448/media-42')), {
+    serverName: '[2001:db8::1]:8448',
+    mediaId: 'media-42',
+  });
+  assert.deepEqual(plain(parseMxcUri('mxc://[::1]/id')), {
+    serverName: '[::1]',
+    mediaId: 'id',
   });
   assert.deepEqual(plain(parseMxcUri('mxc://a.b-c.d.example.com/id')), {
     serverName: 'a.b-c.d.example.com',
@@ -114,9 +133,11 @@ test('parseMxcUri rejects URIs the media path could not turn into a download URL
     'mxc://matrix.org',
     'mxc:///abc',
     'mxc://matrix.org/',
-    // extra path segments and traversal
+    // extra path segments, dots and traversal
     'mxc://matrix.org/abc/def',
     'mxc://matrix.org/a/b/',
+    'mxc://matrix.org/.',
+    'mxc://matrix.org/a.b',
     'mxc://matrix.org/../etc/passwd',
     'mxc://matrix.org/a..b/c',
     'mxc://matrix.org/..',
@@ -154,6 +175,14 @@ test('parseMxcUri rejects URIs the media path could not turn into a download URL
     'mxc://256.1.1.1/abc',
     'mxc://1.2.3.999/abc',
     'mxc://matrix.org:99999/abc',
+    // malformed IPv6 literals
+    'mxc://[]/abc',
+    'mxc://[not-ipv6]/abc',
+    'mxc://[2001:db8::gggg]/abc',
+    'mxc://[2001:db8::1]:0/abc',
+    'mxc://[2001:db8::1]:65536/abc',
+    'mxc://[2001:db8::1]extra/abc',
+    'mxc://2001:db8::1/abc',
     // not a string at all
     '',
     null,
@@ -226,6 +255,17 @@ test('a cache key stays unambiguous when the session key contains separators', (
   assert.equal(new Set(keys).size, pairs.length, 'every pair gets its own key');
 });
 
+test('a cache key preserves untrimmed session keys and Matrix serverName case', () => {
+  const uri = 'mxc://matrix.org/abc';
+  const plainKey = accountMediaCacheKey('session', uri);
+  const paddedKey = accountMediaCacheKey(' session ', uri);
+  assert.notEqual(plainKey, paddedKey, 'leading/trailing spaces distinguish distinct session keys');
+
+  const lowerServer = accountMediaCacheKey('session', 'mxc://matrix.org/abc');
+  const mixedServer = accountMediaCacheKey('session', 'mxc://Matrix.ORG/abc');
+  assert.notEqual(lowerServer, mixedServer, 'Matrix serverName case is preserved verbatim');
+});
+
 test('a cache key rejects a blank account, a bad URI and a malformed variant', () => {
   const uri = 'mxc://matrix.org/abc';
   assert.equal(accountMediaCacheKey('', uri), null);
@@ -238,14 +278,25 @@ test('a cache key rejects a blank account, a bad URI and a malformed variant', (
   assert.equal(accountMediaCacheKey('session-key-a', 'mxc://matrix.org/abc/def'), null);
 
   const variant = (overrides) => ({ width: 96, height: 96, method: 'crop', ...overrides });
-  for (const width of [0, -1, 1.5, NaN, Infinity, -Infinity, '96', null, undefined]) {
+  for (const width of [
+    0,
+    -1,
+    1.5,
+    NaN,
+    Infinity,
+    -Infinity,
+    Number.MAX_SAFE_INTEGER + 1,
+    '96',
+    null,
+    undefined,
+  ]) {
     assert.equal(
       accountMediaCacheKey('session-key-a', uri, variant({ width })),
       null,
       `width ${String(width)} is rejected`
     );
   }
-  for (const height of [0, -8, 2.5, NaN, Infinity, '96']) {
+  for (const height of [0, -8, 2.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '96']) {
     assert.equal(
       accountMediaCacheKey('session-key-a', uri, variant({ height })),
       null,
@@ -337,28 +388,70 @@ test('planMediaTransfer honours custom limits', () => {
   );
 });
 
-test('planMediaTransfer rejects sizes and limits that are not counts', () => {
-  for (const byteLength of [-1, -0.5, NaN, Infinity, -Infinity, 1.5, '10', null, undefined, {}]) {
+test('planMediaTransfer rejects sizes and limits that are unsafe or exceed the NDJSON cap', () => {
+  for (const byteLength of [
+    -1,
+    -0.5,
+    NaN,
+    Infinity,
+    -Infinity,
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    '10',
+    null,
+    undefined,
+    {},
+  ]) {
     assert.throws(
       () => planMediaTransfer(byteLength),
       { name: 'RangeError', message: /byteLength/ },
       `byteLength ${String(byteLength)} throws`
     );
   }
-  for (const maxInlineBytes of [0, -1, NaN, Infinity, 1.5, '100', null, {}]) {
+  for (const maxInlineBytes of [
+    0,
+    -1,
+    NaN,
+    Infinity,
+    1.5,
+    MAX_NDJSON_RAW_BYTES + 1,
+    16 * MIB,
+    Number.MAX_SAFE_INTEGER + 1,
+    '100',
+    null,
+    {},
+  ]) {
     assert.throws(
       () => planMediaTransfer(10, maxInlineBytes),
       { name: 'RangeError', message: /maxInlineBytes/ },
       `maxInlineBytes ${String(maxInlineBytes)} throws`
     );
   }
-  for (const chunkBytes of [0, -1, NaN, Infinity, 0.5, '100', null, {}]) {
+  for (const chunkBytes of [
+    0,
+    -1,
+    NaN,
+    Infinity,
+    0.5,
+    MAX_NDJSON_RAW_BYTES + 1,
+    16 * MIB,
+    Number.MAX_SAFE_INTEGER + 1,
+    '100',
+    null,
+    {},
+  ]) {
     assert.throws(
       () => planMediaTransfer(10, 5, chunkBytes),
       { name: 'RangeError', message: /chunkBytes/ },
       `chunkBytes ${String(chunkBytes)} throws`
     );
   }
+  // Right at MAX_NDJSON_RAW_BYTES is still allowed.
+  assert.deepEqual(plain(planMediaTransfer(MAX_NDJSON_RAW_BYTES, MAX_NDJSON_RAW_BYTES)), {
+    mode: 'inline',
+    chunkBytes: MAX_NDJSON_RAW_BYTES,
+    chunkCount: 1,
+  });
 });
 
 test('isSafeRendererMediaUrl accepts object URLs and web URLs only', () => {
@@ -375,10 +468,17 @@ test('isSafeRendererMediaUrl accepts object URLs and web URLs only', () => {
   assert.equal(isSafeRendererMediaUrl('https://matrix.org/m?ts=123&v=2'), true);
 });
 
-test('isSafeRendererMediaUrl rejects local paths, scripts and data URLs', () => {
+test('isSafeRendererMediaUrl rejects local paths, unsafe blob origins, userinfo, scripts and data URLs', () => {
   for (const url of [
     'file:///home/user/pic.png',
     'file://localhost/pic.png',
+    'blob:file:///home/user/pic.png',
+    'blob:null/550e8400-e29b-41d4-a716-446655440000',
+    'blob:javascript:alert(1)',
+    'blob:https://alice:secret@matrix.org/550e8400-e29b-41d4-a716-446655440000',
+    'https://alice:secret@matrix.org/m',
+    'https://alice@matrix.org/m',
+    'http://:secret@localhost:8008/m',
     'javascript:alert(1)',
     'data:image/png;base64,iVBORw0KGgo=',
     'mxc://matrix.org/abc',
@@ -397,26 +497,40 @@ test('isSafeRendererMediaUrl rejects local paths, scripts and data URLs', () => 
   }
 });
 
-test('isSafeRendererMediaUrl rejects a leaked access token in query or fragment', () => {
+test('isSafeRendererMediaUrl rejects raw and percent-encoded access tokens in query or fragment', () => {
   assert.equal(
     isSafeRendererMediaUrl('https://matrix.org/_matrix/media/v3/download/s/i?access_token=SECRET'),
     false
   );
   assert.equal(isSafeRendererMediaUrl('https://matrix.org/m?Access_Token=SECRET'), false);
   assert.equal(isSafeRendererMediaUrl('https://matrix.org/m?ACCESS_TOKEN=SECRET'), false);
+  assert.equal(isSafeRendererMediaUrl('https://matrix.org/m?%61ccess_token=SECRET'), false);
+  assert.equal(isSafeRendererMediaUrl('https://matrix.org/m?%2561ccess_token=SECRET'), false);
   assert.equal(isSafeRendererMediaUrl('https://matrix.org/m#access_token=SECRET'), false);
+  assert.equal(isSafeRendererMediaUrl('https://matrix.org/m#%61ccess_token=SECRET'), false);
   assert.equal(isSafeRendererMediaUrl('https://matrix.org/m?a=1&access_token=SECRET#b=2'), false);
   assert.equal(isSafeRendererMediaUrl('blob:https://matrix.org/x?access_token=SECRET'), false);
+  assert.equal(isSafeRendererMediaUrl('blob:https://matrix.org/x?%61ccess_token=SECRET'), false);
+  assert.equal(isSafeRendererMediaUrl('https://matrix.org/m?bad=%E0%A4%A'), false);
   // The check is a substring match, so a longer parameter name is rejected too.
   assert.equal(isSafeRendererMediaUrl('https://matrix.org/m?access_token_id=7'), false);
   assert.equal(isSafeRendererMediaUrl('https://matrix.org/m?token=SECRET'), true);
 });
 
-test('mapMediaHttpError separates final failures from ones worth retrying', () => {
+test('mapMediaHttpError separates final failures from ones worth retrying and honours M_TOO_LARGE', () => {
   assert.deepEqual(plain(mapMediaHttpError(401)), { code: 'unauthorized', retryable: false });
   assert.deepEqual(plain(mapMediaHttpError(403)), { code: 'unauthorized', retryable: false });
   assert.deepEqual(plain(mapMediaHttpError(404)), { code: 'not_found', retryable: false });
   assert.deepEqual(plain(mapMediaHttpError(413)), { code: 'too_large', retryable: false });
+  assert.deepEqual(
+    plain(mapMediaHttpError(502, 'M_TOO_LARGE')),
+    { code: 'too_large', retryable: false },
+    'Matrix federation 502 with M_TOO_LARGE is final and not retryable'
+  );
+  assert.deepEqual(plain(mapMediaHttpError(413, 'M_TOO_LARGE')), {
+    code: 'too_large',
+    retryable: false,
+  });
   for (const status of [408, 429, 500, 502, 503, 504, 599]) {
     assert.deepEqual(
       plain(mapMediaHttpError(status)),
