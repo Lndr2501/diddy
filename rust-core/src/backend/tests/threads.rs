@@ -121,7 +121,8 @@ async fn a_thread_is_read_page_by_page_with_its_root() {
             json!({ "roomId": ROOM, "rootId": "not an event id" }),
         )
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(bad.starts_with("rootId"), "{bad}");
     let unknown = backend
         .invoke(
@@ -129,6 +130,7 @@ async fn a_thread_is_read_page_by_page_with_its_root() {
             json!({ "roomId": "!nowhere:example.org", "rootId": "$root" }),
         )
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(unknown.contains("room not found"), "{unknown}");
 }

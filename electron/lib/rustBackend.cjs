@@ -63,7 +63,16 @@ const BACKEND_COMMANDS = Object.freeze([
   'backend_rename_device',
   'backend_delete_devices',
   'backend_room_thread',
+  'backend_reauthenticate',
 ]);
+// Keep structured sidecar errors intact when main forwards them across Electron IPC.
+class SidecarCommandError extends Error {
+  constructor(details) {
+    super(details.message);
+    this.details = details;
+  }
+}
+
 const COMMAND_SET = new Set(BACKEND_COMMANDS);
 
 /** The sidecar's UTF-8 byte limit for one request line (rust-core/src/protocol.rs, `Limits`). */
@@ -183,7 +192,12 @@ const createRustBackend = ({
     }
     if (!pending.has(answer.id)) return; // timed out already
     if (answer.ok === true) settle(answer.id, null, answer.value ?? null);
-    else settle(answer.id, new Error(typeof answer.error === 'string' ? answer.error : 'Rust backend error'));
+    else if (typeof answer.error?.code === 'string' && typeof answer.error.message === 'string') {
+      const { code, message, retryable, status, errcode } = answer.error;
+      settle(answer.id, new SidecarCommandError({ code, message, retryable, status, errcode }));
+    } else {
+      settle(answer.id, new Error(typeof answer.error === 'string' ? answer.error : 'Rust backend error'));
+    }
   };
 
   const handleOversizedAnswer = (prefix) => {
@@ -415,4 +429,4 @@ const createRustBackend = ({
   };
 };
 
-module.exports = { BACKEND_COMMANDS, backendBinaryName, createRustBackend, lineSplitter };
+module.exports = { BACKEND_COMMANDS, SidecarCommandError, backendBinaryName, createRustBackend, lineSplitter };

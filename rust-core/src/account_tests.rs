@@ -101,7 +101,7 @@ async fn account_data_round_trips_without_sync_and_scopes_do_not_overlap() {
             )
             .await
             .unwrap_err();
-        assert!(error.contains("[403 / M_FORBIDDEN]"), "{error}");
+        assert!(error.to_string().contains("[403 / M_FORBIDDEN]"), "{error}");
         assert_eq!(backend.invoke("backend_get_account_data", get).await.unwrap(), content);
     }
     let global = backend
@@ -215,7 +215,7 @@ async fn notification_modes_match_cinny_and_keep_unrelated_rules() {
         )
         .await
         .unwrap_err();
-    assert!(error.contains("[403 / M_FORBIDDEN]"), "{error}");
+    assert!(error.to_string().contains("[403 / M_FORBIDDEN]"), "{error}");
     assert_eq!(backend.invoke("backend_push_rules", Value::Null).await.unwrap(), before);
     logout(backend).await;
 }
@@ -295,7 +295,7 @@ async fn create_rooms_and_invite_through_matrix_and_preserve_forbidden_errors() 
         ),
     ] {
         let error = backend.invoke(command, args).await.unwrap_err();
-        assert!(error.contains("[403 / M_FORBIDDEN]"), "{command}: {error}");
+        assert!(error.to_string().contains("[403 / M_FORBIDDEN]"), "{command}: {error}");
     }
     assert_eq!(
         backend.invoke("backend_whoami", Value::Null).await.unwrap()["userId"],

@@ -3340,6 +3340,7 @@
       "title": "Mit dem Rust-Backend anmelden",
       "hint": "Wähle einen Homeserver und melde dich bei Diddy an.",
       "newDevice": "Das legt ein neues Gerät neben deiner aktuellen Sitzung an. Deine Standard-Sitzung bleibt unverändert.",
+      "reauth": "Melde dich erneut an, um dieses Gerät und seine Verschlüsselungsschlüssel weiterzuverwenden.",
       "homeserver": "Homeserver",
       "username": "Benutzername",
       "password": "Passwort",

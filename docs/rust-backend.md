@@ -325,7 +325,7 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   Er ist noch nicht in die Oberfläche eingehängt. Die Standardaktivierung
   regelt #302.
 - **Fähigkeiten:** Sie gelten nur, wenn das laufende Backend sie ankündigt.
-  `backend_info` (Vertragsversion 2, nur im Sidecar) liefert `protocol`,
+  `backend_info` (Vertragsversion 3, nur im Sidecar) liefert `protocol`,
   `commands`, `session` und `active`. Eine Fähigkeit zählt erst, wenn alle ihre
   Befehle da sind (`CAPABILITY_COMMANDS`). Kennt das Backend `backend_info`
   nicht, also die Tauri-Shell, meldet der Adapter Vertragsversion 1 mit den
@@ -380,21 +380,25 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   erneuert abgelaufene Access-Tokens (`handle_refresh_tokens`), und
   `save_refreshed_tokens` schreibt das neue Paar in Keychain bzw.
   `secrets.json`. Ein totes Token beendet die Sitzung wie bisher. Bei einem Soft
-  Logout trägt das Abschluss-Delta `softLogout: true`, und die UI bietet einen
-  neuen Login für dasselbe Konto an.
-- **Abmelden:** `backend_logout` mit `localOnly: true` fragt den Server nicht
-  und löscht nur den lokalen Store. Das ist für Offline-Fälle und für
-  „nur auf diesem Gerät entfernen“.
+  Logout trägt das Abschluss-Delta `softLogout: true`. Die UI merkt sich die
+  ausstehende Wiederanmeldung für den nächsten Start. `backend_reauthenticate`
+  sendet die gespeicherte Geräte-ID mit, prüft Benutzer- und Geräte-ID der
+  Antwort und ersetzt die Tokens im bestehenden Store.
+- **Abmelden:** `backend_logout` wartet auf die Bestätigung des Homeservers,
+  bevor es die Sitzung beendet und den Store löscht. Bei
+  `logout_unconfirmed` kann die Oberfläche erneut versuchen oder mit
+  `localOnly: true` den Store auf diesem Gerät löschen.
 - **Schlüssel:** `backend_encryption_state` liefert Cross-Signing, Backup
   (lokal und auf dem Server), Recovery-Status und ob das Gerät verifiziert ist.
   `backend_recover` entsperrt Secret Storage und das Backup mit
   Wiederherstellungsschlüssel oder Passphrase. `backend_enable_recovery`
   richtet beides ein und gibt den Schlüssel einmal zurück.
-  `backend_bootstrap_cross_signing` legt die Identität an, mit Passwort für die
-  UI-Auth. Fehlende Raumschlüssel holt der Client einzeln aus dem Backup
+  `backend_bootstrap_cross_signing` liefert bei UIA zunächst
+  `{ uia: { flows, session } }` und nimmt danach `auth: { password, session }`. Fehlende Raumschlüssel holt der Client einzeln aus dem Backup
   (`BackupDownloadStrategy::AfterDecryptionFailure`). Nach dem Entsperren
   versucht die offene Zeitleiste fehlgeschlagene Entschlüsselungen erneut.
-  Anmeldung und Recovery verwenden Fehlertexte ohne freie Serverantworten.
+  Anmeldung, Recovery und UIA verwenden feste Meldungen mit HTTP-Status und
+  bekannten Matrix-Fehlercodes.
   Ein bestehender Secret Store wird beim Einrichten von Recovery nicht ersetzt.
 - **Geräte (#312, nur Desktop):** `backend_devices` listet die eigenen Geräte
   (`deviceId`, `displayName`, `verified`, `lastSeenTs`, `lastSeenIp`,
@@ -403,8 +407,8 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   `{ deleted: false, uia: { flows, session, … } }`, mit
   `auth: { password, session }` löscht es (`{ deleted: true }`); ein falsches
   Passwort liefert die Challenge erneut. Das Passwort steht nur im Argument
-  dieses Aufrufs, nie in Logs, Fehlertexten (`redact_secret`) oder
-  `session.json`. Das aktuelle Gerät lässt sich hier nicht löschen (Logout).
+  dieses Aufrufs. Die UIA-Antwort enthält nur die benötigten Felder und feste
+  Fehlermeldungen. Das aktuelle Gerät lässt sich hier nicht löschen (Logout).
   „Backup auf dem Server“, „Gerät verifiziert“ und „Backup aktiv“
   (`backup == "enabled"`) liefert schon `backend_encryption_state`. Code in
   `rust-core/src/devices.rs`. iOS und Android haben native Geräteverwaltung.
@@ -446,7 +450,9 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
 - **Raumliste:** `backend_rooms` liefert zusätzlich Anzeigename, Avatar,
   Alias, Direkt-/Space-Flag, Mitgliederzahl und die Ungelesen-Zähler des
   Servers. `backend_invites` liefert Einladungen mit dem Einladenden.
-- **Live:** Das Sync-Delta nennt `invitedRoomIds` und `leftRoomIds`. Kommen
+- **Live:** Das Sync-Delta nennt `invitedRoomIds`, `leftRoomIds` und geänderte
+  globale Ereignistypen in `accountData`. Nach einem Überlauf der Warteschlange
+  löst `gap: true` einen neuen Abruf der Raumliste und der aktiven Timeline aus. Kommen
   Raumschlüssel an (verspätet, aus dem Backup oder von einem anderen Gerät),
   schickt der Sidecar `{ roomKeys: [...] }`. Der Adapter macht daraus das
   Ereignis `room_keys`, und die Timeline liest unentschlüsselbare Nachrichten
@@ -551,7 +557,8 @@ Mit `useNativeSession()` (nur auf dem Rust-Pfad) zeigt `NativeRoomView`
   temporären Dateien und kein Token in einer URL.
 - **Download:** `backend_media_download { source, thumbnail? }` nimmt `url`
   oder das verschlüsselte `file` des Events. Das SDK entschlüsselt und prüft
-  den SHA-256 der Daten.
+  den SHA-256 der Daten. Der Download hat ein Zeitlimit von 60 Sekunden.
+  Offene Transfers laufen nach 60 Sekunden ohne Zugriff ab.
 - **Upload:** `backend_media_upload_finish { handle, encrypt }` antwortet mit
   `url` oder, für verschlüsselte Räume, mit `file`. Das Event geht über
   `backend_send_event { roomId, eventType, content, txnId }` raus. Ein Retry

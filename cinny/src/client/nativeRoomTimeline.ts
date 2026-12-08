@@ -131,6 +131,8 @@ export class NativeRoomTimeline {
 
   private readonly unsubscribe: () => void;
 
+  private roomListRequest = 0;
+
   constructor(session: TimelineSession, pageSize = 30) {
     this.session = session;
     this.pageSize = clampRoomMessagesLimit(pageSize);
@@ -156,8 +158,9 @@ export class NativeRoomTimeline {
 
   async loadRooms(): Promise<void> {
     const { generation } = this;
+    const request = ++this.roomListRequest;
     const rooms = await this.session.call<BackendRoom[]>('backend_rooms');
-    if (generation !== this.generation) return;
+    if (generation !== this.generation || request !== this.roomListRequest) return;
     const cleared = this.state.lastError?.source === 'rooms' ? { lastError: null } : {};
     this.set({ ...this.state, ...applyRoomList(this.state, rooms), ...cleared });
   }
@@ -405,6 +408,10 @@ export class NativeRoomTimeline {
       this.reset();
       return;
     }
+    if (event.type === 'sync_gap') {
+      this.recoverFromGap();
+      return;
+    }
     const { view } = this;
     if (event.type === 'sync') {
       event.leftRoomIds?.forEach((roomId) => {
@@ -429,6 +436,35 @@ export class NativeRoomTimeline {
         this.refreshNewest(view.roomId, true);
       }
     }
+  }
+
+  /**
+   * The sidecar dropped deltas: cached pages may miss events. Drop them and
+   * read the open room afresh. The open room gets a new view, so a read that
+   * started before the gap can no longer publish.
+   */
+  private recoverFromGap() {
+    const previous = this.view;
+    const view: RoomView | undefined = previous
+      ? { roomId: previous.roomId, refreshing: false, loadingOlder: false }
+      : undefined;
+    this.view = view;
+    this.set({
+      ...this.state,
+      requestEpoch: this.state.requestEpoch + 1,
+      messagesByRoom: {},
+      prevBatchByRoom: {},
+      hasMoreByRoom: {},
+    });
+    if (view) {
+      this.refresh(view, false).catch((err) => {
+        if (view === this.view) this.fail(err, 'messages');
+      });
+    }
+    const { generation } = this;
+    this.loadRooms().catch((err) => {
+      if (generation === this.generation) this.fail(err, 'rooms');
+    });
   }
 
   private forgetRoom(roomId: string) {

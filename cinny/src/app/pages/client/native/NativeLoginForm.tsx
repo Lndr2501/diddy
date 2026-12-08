@@ -14,6 +14,7 @@ type NativeLoginFormProps = {
   user: string;
   /** The JS session of this account stays untouched next to the new native device. */
   keepJs: boolean;
+  reauth?: boolean;
   error?: string;
   busy: boolean;
   onSubmit: (values: NativeLoginValues) => void;
@@ -26,6 +27,7 @@ export function NativeLoginForm({
   homeserver,
   user,
   keepJs,
+  reauth = false,
   error,
   busy,
   onSubmit,
@@ -132,7 +134,7 @@ export function NativeLoginForm({
     >
       <Text size="H3">{t('nativeBackend.login.title')}</Text>
       <Text priority="400">
-        {keepJs ? t('nativeBackend.login.newDevice') : t('nativeBackend.login.hint')}
+        {t(reauth ? 'nativeBackend.login.reauth' : keepJs ? 'nativeBackend.login.newDevice' : 'nativeBackend.login.hint')}
       </Text>
       <Box direction="Column" gap="100">
         <Text as="label" htmlFor="native-homeserver" size="L400">
@@ -143,6 +145,7 @@ export function NativeLoginForm({
           name="homeserver"
           value={server}
           onChange={(evt) => setServer(evt.currentTarget.value)}
+          readOnly={reauth}
           variant="Background"
           size="500"
           disabled={busy || waiting}
@@ -167,6 +170,7 @@ export function NativeLoginForm({
               name="username"
               value={name}
               onChange={(evt) => setName(evt.currentTarget.value)}
+              readOnly={reauth}
               variant="Background"
               size="500"
               autoComplete="username"

@@ -6,17 +6,17 @@
 //! twice: the first call (no `auth`) answers `{ "deleted": false, "uia": … }`
 //! with the server's flows and session; the second carries the password and
 //! that session. The password only lives in the argument of that call: it is
-//! never stored, logged, or part of an error text (errors are scrubbed with
-//! [`redact_secret`]). Recovery status, key recovery and cross-signing are
+//! never stored, logged, or part of an error response. Recovery status, key recovery and cross-signing are
 //! `backend_encryption_state`, `backend_recover` and
 //! `backend_bootstrap_cross_signing` in `backend.rs`.
 
-use matrix_sdk::ruma::api::client::uiaa::{AuthData, Password as UiaPassword, UserIdentifier};
+use matrix_sdk::ruma::api::client::uiaa::{AuthData, Password as UiaPassword, UiaaInfo, UserIdentifier};
 use matrix_sdk::ruma::OwnedDeviceId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::backend::{client_of, redact_secret, BackendState};
+use crate::backend::{client_of, BackendState};
+use crate::command_error::{error_kind_label, ApiFailure, CommandError};
 
 /// One of the account's devices, as the devices list shows it.
 #[derive(Debug, Serialize)]
@@ -100,7 +100,7 @@ pub async fn backend_delete_devices(
     state: &BackendState,
     device_ids: &[String],
     auth: Option<DeviceAuth>,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     let client = client_of(state)?;
     let mut ids: Vec<OwnedDeviceId> = Vec::new();
     for id in device_ids.iter().map(|id| id.trim()).filter(|id| !id.is_empty()) {
@@ -110,52 +110,62 @@ pub async fn backend_delete_devices(
         }
     }
     if ids.is_empty() {
-        return Err("no devices given".to_string());
+        return Err("no devices given".to_string().into());
     }
     if client.device_id().is_some_and(|own| ids.iter().any(|id| id.as_str() == own.as_str())) {
-        return Err("the current device cannot be deleted here, log out instead".to_string());
+        return Err("the current device cannot be deleted here, log out instead".to_string().into());
     }
-    let user = client.user_id().map(ToString::to_string);
-    let (secret, auth_data) = match (auth, user) {
-        (Some(auth), Some(user)) => {
-            let mut password = UiaPassword::new(UserIdentifier::UserIdOrLocalpart(user), auth.password.clone());
-            password.session = auth.session;
-            (Some(auth.password), Some(AuthData::Password(password)))
-        }
-        (Some(_), None) => return Err("backend not started".to_string()),
-        (None, _) => (None, None),
-    };
+    let user = client.user_id().ok_or_else(|| "backend not started".to_string())?;
+    let auth_data = auth.as_ref().map(|auth| password_auth(user.as_str(), auth));
     match client.delete_devices(&ids, auth_data).await {
         Ok(_) => Ok(json!({ "deleted": true })),
         Err(error) => {
-            // The server asks for (more) auth: hand its flows to the page.
-            if let Some(info) = error.as_uiaa_response() {
-                let uia = serde_json::to_value(info).map_err(|e| format!("delete devices: encode: {e}"))?;
-                let uia = match &secret {
-                    Some(secret) => scrub(uia, secret),
-                    None => uia,
-                };
+            if let Some(uia) = error
+                .as_uiaa_response()
+                .and_then(|info| uia_challenge(info, auth.as_ref()))
+            {
                 return Ok(json!({ "deleted": false, "uia": uia }));
             }
-            let message = error.to_string();
-            let message = match &secret {
-                Some(secret) => redact_secret(&message, secret),
-                None => message,
-            };
-            Err(format!("delete devices: {message}"))
+            Err(ApiFailure::sdk("unknown", "Could not delete the devices", false, &error.into()).into())
         }
     }
 }
 
-/// Removes `secret` from every string of a JSON value, in case the server
-/// echoes its input.
-fn scrub(value: Value, secret: &str) -> Value {
-    match value {
-        Value::String(text) => Value::String(redact_secret(&text, secret)),
-        Value::Array(items) => Value::Array(items.into_iter().map(|v| scrub(v, secret)).collect()),
-        Value::Object(map) => Value::Object(map.into_iter().map(|(k, v)| (k, scrub(v, secret))).collect()),
-        other => other,
+pub(crate) fn password_auth(user: &str, auth: &DeviceAuth) -> AuthData {
+    let mut password = UiaPassword::new(UserIdentifier::UserIdOrLocalpart(user.to_owned()), auth.password.clone());
+    password.session = auth.session.clone();
+    AuthData::Password(password)
+}
+
+/// Only the fields the password flow needs. UIA params and free-form errors
+/// are arbitrary server data and may contain a copy of the credential.
+pub(crate) fn uia_challenge(info: &UiaaInfo, auth: Option<&DeviceAuth>) -> Option<Value> {
+    let echoes_password = |text: &str| {
+        auth.is_some_and(|auth| {
+            let password = auth.password.trim();
+            !password.is_empty() && text.contains(password)
+        })
+    };
+    if info.session.as_deref().is_some_and(echoes_password) {
+        return None;
     }
+    let flows = info.flows.iter().map(|flow| {
+        let stages = flow.stages.iter().map(|stage| match stage.as_str() {
+            "m.login.password" | "m.login.sso" | "m.login.dummy" | "m.login.email.identity"
+            | "m.login.msisdn" | "m.login.recaptcha" | "m.login.registration_token" | "m.login.terms" => stage.as_str(),
+            _ => "unsupported",
+        }).collect::<Vec<_>>();
+        json!({ "stages": stages })
+    }).collect::<Vec<_>>();
+    let mut answer = json!({ "flows": flows, "session": info.session });
+    if let Some(error) = &info.auth_error {
+        answer["status"] = json!(401);
+        if let Some(errcode) = error_kind_label(&error.kind) {
+            answer["errcode"] = json!(errcode);
+        }
+        answer["error"] = json!("The homeserver rejected authentication");
+    }
+    Some(answer)
 }
 
 #[cfg(test)]
@@ -331,7 +341,7 @@ mod tests {
         assert_eq!(backend_devices(&state).await.unwrap_err(), "backend not started");
         assert_eq!(backend_rename_device(&state, "D", "x").await.unwrap_err(), "backend not started");
         assert_eq!(
-            backend_delete_devices(&state, &["D".into()], None).await.unwrap_err(),
+            backend_delete_devices(&state, &["D".into()], None).await.unwrap_err().to_string(),
             "backend not started"
         );
     }
@@ -412,6 +422,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cross_signing_round_trips_uia_and_keeps_secrets_out_of_the_challenge() {
+        let mock = Mock::start(vec![
+            route("POST", "/keys/query", 200, json!({ "device_keys": {} })),
+            route("POST", "/keys/upload", 200, json!({ "one_time_key_counts": {} })),
+            routes_of("POST", "/keys/device_signing/upload", vec![
+                (401, uia_challenge()),
+                (401, json!({
+                    "flows": [{ "stages": ["m.login.password"] }],
+                    "session": "sess-1",
+                    "errcode": "M_FORBIDDEN",
+                    "params": {"server": "fixture-password"},
+                    "error": "server echoed fixture-password"
+                })),
+                (200, json!({})),
+            ]),
+            route("POST", "/keys/signatures/upload", 200, json!({ "failures": {} })),
+        ]);
+        let state = session_on(&mock).await;
+        let first = crate::backend::backend_bootstrap_cross_signing(&state, None).await.unwrap();
+        assert_eq!(first, json!({ "uia": { "flows": [{"stages": ["m.login.password"]}], "session": "sess-1" } }));
+        let auth = || Some(DeviceAuth {
+            password: "fixture-password".into(),
+            session: first["uia"]["session"].as_str().map(str::to_owned),
+        });
+        let retry = crate::backend::backend_bootstrap_cross_signing(&state, auth()).await.unwrap();
+        assert_eq!(retry["uia"]["errcode"], "M_FORBIDDEN");
+        assert!(!retry.to_string().contains("fixture-password"));
+        let done = crate::backend::backend_bootstrap_cross_signing(&state, auth()).await.unwrap();
+        assert_eq!(done, json!({ "bootstrapped": true }));
+        let requests = mock.requests();
+        let uploads: Vec<Value> = requests.iter().filter_map(|request| {
+            request.split_once("/keys/device_signing/upload ").map(|(_, body)| serde_json::from_str(body).unwrap())
+        }).collect();
+        assert_eq!(uploads.len(), 3);
+        assert!(uploads[0]["auth"].is_null());
+        assert_eq!(uploads[1]["auth"]["session"], "sess-1");
+        assert_eq!(uploads[2]["auth"]["session"], "sess-1");
+        assert_eq!(uploads[0]["master_key"], uploads[2]["master_key"]);
+    }
+
+    #[tokio::test]
     async fn a_wrong_password_answers_the_challenge_again_without_the_password() {
         let mock = Mock::start(vec![route(
             "POST",
@@ -443,8 +494,10 @@ mod tests {
         let state = session_on(&mock).await;
         let auth = DeviceAuth { password: "hunter2-secret".into(), session: None };
         let error = backend_delete_devices(&state, &["OLD".into()], Some(auth)).await.unwrap_err();
-        assert!(error.starts_with("delete devices:"), "{error}");
-        assert!(!error.contains("hunter2-secret"), "secret leaked: {error}");
+        let answer = serde_json::to_value(error).unwrap();
+        assert_eq!(answer["status"], 400);
+        assert_eq!(answer["errcode"], "M_BAD_JSON");
+        assert!(!answer.to_string().contains("hunter2-secret"));
     }
 
     #[tokio::test]
@@ -453,18 +506,13 @@ mod tests {
         let state = session_on(&mock).await;
         assert!(backend_delete_devices(&state, &["CURRENT".into()], None)
             .await
-            .unwrap_err()
+            .unwrap_err().to_string()
             .contains("log out"));
         assert_eq!(
-            backend_delete_devices(&state, &[" ".into()], None).await.unwrap_err(),
+            backend_delete_devices(&state, &[" ".into()], None).await.unwrap_err().to_string(),
             "no devices given"
         );
         assert!(!mock.requests().iter().any(|r| r.contains("/delete_devices")));
     }
 
-    #[test]
-    fn scrub_removes_the_secret_from_nested_strings() {
-        let cleaned = scrub(json!({ "a": ["x pw y", { "b": "pw" }], "n": 1 }), "pw");
-        assert_eq!(cleaned, json!({ "a": ["x [redacted] y", { "b": "[redacted]" }], "n": 1 }));
-    }
 }

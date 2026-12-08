@@ -276,6 +276,30 @@ test('backend errors reject with the plain message; garbage lines are ignored', 
   assert.ok(logs.some((line) => line.includes('request rejected without id')));
 });
 
+test('structured sidecar errors keep HTTP status and Matrix errcode', async () => {
+  const { backend, children } = setup();
+  const call = backend.invoke('backend_reauthenticate', {
+    homeserver: 'https://hs',
+    user: '@alice:hs',
+    password: 'fixture-password',
+  });
+  await tick();
+  const child = children[0];
+  const request = child.requests[0] ?? (await child.nextRequest());
+  const error = {
+    code: 'auth_failed',
+    message: 'The homeserver rejected the login',
+    retryable: false,
+    status: 403,
+    errcode: 'M_FORBIDDEN',
+  };
+  child.reply({ id: request.id, ok: false, error });
+  await assert.rejects(call, (failure) => {
+    assert.deepEqual(failure.details, error);
+    return failure.message === error.message;
+  });
+});
+
 test('an oversized answer fails its own call and the stream keeps working', async () => {
   const { backend, children, logs } = setup({ maxResponseChars: 256 });
   const big = backend.invoke('backend_rooms');
@@ -657,7 +681,7 @@ test('the real diddy-backend answers through this client', { skip: !realBinary &
     await assert.rejects(backend.invoke('backend_restore', { homeserver: 'https://hs.example', user: 'alice' }), /full user id/);
     await assert.rejects(
       backend.invoke('backend_login', { homeserver: 'http://127.0.0.1:1', user: '@a:b', password: 'pw-123456' }),
-      /missing field `deviceName`/
+      /Invalid backend arguments/
     );
   } finally {
     await backend.close();
