@@ -275,6 +275,50 @@ export const backendEnableRecovery = (passphrase?: string): Promise<{ recoveryKe
 export const backendBootstrapCrossSigning = (password?: string): Promise<void> =>
   invoke('backend_bootstrap_cross_signing', password ? { password } : undefined);
 
+/** One of the account's own devices (sidecar only). */
+export type BackendDevice = {
+  deviceId: string;
+  displayName: string | null;
+  /** Signed by the account's own cross-signing identity. */
+  verified: boolean;
+  lastSeenTs: number | null;
+  lastSeenIp: string | null;
+  /** The device this session runs on. */
+  isCurrent: boolean;
+};
+
+export const backendDevices = (): Promise<BackendDevice[]> => invoke('backend_devices');
+
+export const backendRenameDevice = (deviceId: string, displayName: string): Promise<void> =>
+  invoke('backend_rename_device', { deviceId, displayName });
+
+/** The server's user-interactive-auth challenge for deleting devices. */
+export type BackendUiaInfo = {
+  flows: Array<{ stages?: string[] }>;
+  completed?: string[];
+  params?: unknown;
+  session?: string;
+  /** Set when the previous attempt failed (e.g. `M_FORBIDDEN` for a wrong password). */
+  errcode?: string;
+  error?: string;
+};
+
+export type BackendDeleteDevicesResult =
+  | { deleted: true }
+  | { deleted: false; uia: BackendUiaInfo };
+
+/**
+ * Deletes devices. Call it without `auth` first: the answer is the server's
+ * challenge (`deleted: false`, `uia` with the flows and `session`); call it
+ * again with the password and that session. A wrong password answers a
+ * challenge again. The current device cannot be deleted (log out instead).
+ */
+export const backendDeleteDevices = (
+  deviceIds: string[],
+  auth?: { password: string; session?: string }
+): Promise<BackendDeleteDevicesResult> =>
+  invoke('backend_delete_devices', auth ? { deviceIds, auth } : { deviceIds });
+
 /**
  * Keeps one `backend_wait_sync` call in flight and hands every delta to the
  * handler; `idle` answers (the backend's 60 s "nothing to deliver" ceiling)

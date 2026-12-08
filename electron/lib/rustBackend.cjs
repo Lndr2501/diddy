@@ -59,6 +59,9 @@ const BACKEND_COMMANDS = Object.freeze([
   'backend_send_receipt',
   'backend_set_typing',
   'backend_room_members',
+  'backend_devices',
+  'backend_rename_device',
+  'backend_delete_devices',
 ]);
 const COMMAND_SET = new Set(BACKEND_COMMANDS);
 

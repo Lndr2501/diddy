@@ -2241,7 +2241,7 @@ pub async fn backend_bootstrap_cross_signing(state: &BackendState, password: Opt
 }
 
 /// Removes a secret from an error text, in case a library quotes its input.
-fn redact_secret(message: &str, secret: &str) -> String {
+pub(crate) fn redact_secret(message: &str, secret: &str) -> String {
     let secret = secret.trim();
     if secret.is_empty() {
         message.to_owned()
@@ -2257,6 +2257,13 @@ pub(crate) fn install_test_feed(state: &BackendState) -> Arc<SyncFeed> {
     let feed = Arc::new(SyncFeed::default());
     inner_of(state).expect("state").sync_feed = Some(feed.clone());
     feed
+}
+
+/// Test seam: runs the state on a ready-made client (the device tests'
+/// mock homeserver), without a store directory or sync task.
+#[cfg(test)]
+pub(crate) fn install_test_client(state: &BackendState, client: Client) {
+    inner_of(state).expect("state").client = Some(client);
 }
 
 /// Stops the running session for a process exit (stdin EOF, SIGTERM): the
