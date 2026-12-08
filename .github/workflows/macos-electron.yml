@@ -71,7 +71,7 @@ jobs:
             test -s "$resources/frontend/index.html"
             test -x "$resources/diddy-system-audio"
             test -x "$resources/diddy-backend"
-            lipo -verify_arch arm64 x86_64 "$resources/diddy-backend"
+            lipo "$resources/diddy-backend" -verify_arch arm64 x86_64
             DIDDY_BACKEND_HELPER="$PWD/$resources/diddy-backend" node --test electron/tests/rustBackend.test.cjs
             test -s electron/dist/Diddy_*_"$arch".dmg
           done
