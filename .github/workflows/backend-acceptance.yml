@@ -7,9 +7,6 @@ name: Backend acceptance
 on:
   pull_request:
     paths:
-      - "src-tauri/src/backend*.rs"
-      - "src-tauri/Cargo.toml"
-      - "src-tauri/Cargo.lock"
       - "rust-core/src/backend*.rs"
       - "rust-core/Cargo.toml"
       - "rust-core/Cargo.lock"
@@ -54,9 +51,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: |
-            src-tauri -> target
-            rust-core -> target
+          workspaces: rust-core -> target
           key: backend-acceptance-${{ runner.arch }}
 
       - name: Setup Python
@@ -167,84 +162,52 @@ jobs:
             echo "$USER can log in"
           done
 
-      - name: Placeholder web build
-        # tauri::generate_context! needs frontendDist at compile time; the
-        # acceptance test does not use it (same as the native job in test.yml).
-        run: mkdir -p cinny/dist && echo '<!doctype html>' > cinny/dist/index.html
-
-      - name: Acceptance phase 1 — A logs in, sends and reads an encrypted message, B logs in
-        env:
-          DYLD_LIBRARY_PATH: /usr/lib/swift
-          DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
-          DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
-          DIDDY_ACCEPTANCE_PHASE: "1"
-        run: cd src-tauri && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
-
-      - name: "Acceptance phase 2 — restart (new process): A restored, message readable, B logged out"
-        env:
-          DYLD_LIBRARY_PATH: /usr/lib/swift
-          DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
-          DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
-          DIDDY_ACCEPTANCE_PHASE: "2"
-        run: cd src-tauri && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
-
-      - name: "Acceptance phase 3 — restart (new process): A restored again, message readable, A logged out"
-        env:
-          DYLD_LIBRARY_PATH: /usr/lib/swift
-          DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
-          DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
-          DIDDY_ACCEPTANCE_PHASE: "3"
-        run: cd src-tauri && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
-
-      # The sidecar core (rust-core/, Electron) has its own copy of the backend and a fourth phase:
-      # recovery set up in phase 3 lets a new device read the phase-1 message (#296). Fresh base,
-      # so it does not see the Tauri run's stores.
-      - name: "Sidecar core phase 1 — A logs in, sends and reads an encrypted message, B logs in"
+      # Phases 1-3 are the documented Mac acceptance (docs/rust-backend.md): each one a separate
+      # `cargo test` process, so "the app restarts" is a real restart. The Tauri app (src-tauri/)
+      # runs this same backend through the diddy_core crate, so there is no second copy to test.
+      - name: "Core phase 1 — A logs in, sends and reads an encrypted message, B logs in"
         env:
           DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
           DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
           DIDDY_ACCEPTANCE_PHASE: "1"
-        run: |
-          echo "DIDDY_ACCEPTANCE_BASE=$RUNNER_TEMP/diddy-acceptance-core" >> "$GITHUB_ENV"
-          export DIDDY_ACCEPTANCE_BASE="$RUNNER_TEMP/diddy-acceptance-core"
-          cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
+        run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
 
-      - name: "Sidecar core phase 2 — restart: A restored, message readable, B logged out"
+      - name: "Core phase 2 — restart: A restored, message readable, B logged out"
         env:
           DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
           DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
           DIDDY_ACCEPTANCE_PHASE: "2"
         run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
 
-      - name: "Sidecar core phase 3 — restart: A restored, recovery enabled, A logged out"
+      - name: "Core phase 3 — restart: A restored, recovery enabled, A logged out"
         env:
           DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
           DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
           DIDDY_ACCEPTANCE_PHASE: "3"
         run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
 
-      - name: "Sidecar core phase 4 — new device: wrong key refused, recovery key reads the old message"
+      - name: "Core phase 4 — new device: wrong key refused, recovery key reads the old message"
         env:
           DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
           DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
           DIDDY_ACCEPTANCE_PHASE: "4"
         run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
 
-      - name: "Sidecar core phase 5 — two sessions: invite, join, paged history, transaction ids, relations"
+      - name: "Core phase 5 — two sessions: invite, join, paged history, transaction ids, relations"
         env:
           DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
           DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
           DIDDY_ACCEPTANCE_PHASE: "5"
         run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
 
-      - name: "Sidecar core phase 6 — media: 20 MiB plain and encrypted, retry, 404, foreign handle"
+      - name: "Core phase 6 — media: 20 MiB plain and encrypted, retry, 404, foreign handle"
         env:
           DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
           DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
           DIDDY_ACCEPTANCE_PHASE: "6"
         run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
 
-      - name: "Sidecar core phase 7 — call bridge: room state, live membership, Olm media key, OpenID"
+      - name: "Core phase 7 — call bridge: room state, live membership, Olm media key, OpenID"
         env:
           DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
           DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}

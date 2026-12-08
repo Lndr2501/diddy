@@ -497,6 +497,7 @@ pub fn run() {
     }
 
     diag::init(env!("CARGO_PKG_VERSION"));
+    backend::init(env!("CARGO_PKG_VERSION"));
     let context = tauri::generate_context!();
     let _ = ACTIVE_PORT.set(port_for_identifier(&context.config().identifier));
     let builder = tauri::Builder::default();

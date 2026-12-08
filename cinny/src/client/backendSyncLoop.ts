@@ -1,6 +1,6 @@
 /**
  * The `backend_wait_sync` wait loop of the Rust backend bridge
- * (src-tauri/src/backend.rs), split out of rustBackend.ts so it can be
+ * (rust-core/src/backend.rs), split out of rustBackend.ts so it can be
  * unit-tested without the Tauri shell (cinny/tests/rustBackendSync.test.cjs).
  *
  * One wait call is kept in flight at all times. The backend answers it with
