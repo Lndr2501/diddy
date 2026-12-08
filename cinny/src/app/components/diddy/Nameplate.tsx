@@ -98,11 +98,12 @@ type NameplateBackdropProps = {
  */
 export function NameplateBackdrop({ plate, animate }: NameplateBackdropProps) {
   // profiles from the sync are already sanitised; the settings preview passes a draft
-  const layers = useMemo(
-    () => resolveNameplate(sanitizeNameplate(plate), animate),
-    [plate, animate]
-  );
-  const pos = layers ? sanitizeNameplate(plate)?.imagePos : undefined;
+  // sanitised once per plate (it used to run a second time on every render for the position)
+  const { layers, pos } = useMemo(() => {
+    const clean = sanitizeNameplate(plate);
+    const resolved = resolveNameplate(clean, animate);
+    return { layers: resolved, pos: resolved ? clean?.imagePos : undefined };
+  }, [plate, animate]);
   const imageUrl = useMxcUrl(layers?.image?.mxc, undefined, { animated: true });
   const videoUrl = useMxcUrl(layers?.video?.mxc, undefined, { animated: true });
   const posterUrl = useMxcUrl(layers?.video?.posterMxc, undefined, { animated: true });

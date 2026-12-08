@@ -1259,6 +1259,20 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
   );
 
   /**
+   * What a message row looks up about its event and sender, read once per row: the row element
+   * and its memo deps (memoRow) both use these instead of reading them again.
+   */
+  const rowLookups = (mEventId: string, mEvent: MatrixEvent, timelineSet: EventTimelineSet) => {
+    const senderId = mEvent.getSender() ?? '';
+    return {
+      senderId,
+      editedEvent: getEditedEvent(mEventId, mEvent, timelineSet),
+      memberName: getMemberDisplayName(room, senderId),
+      powerTag: getMemberPowerTag(senderId),
+    };
+  };
+
+  /**
    * A message row that is only drawn again when something it shows changed (TimelineRowMemo).
    * Everything a row reads from its event and the room must be in here; reactions, read
    * receipts, replies and decryption update themselves.
@@ -1271,10 +1285,10 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
     collapse: boolean,
     hasReactions: boolean | null | undefined,
     reactionRelations: unknown,
+    lookups: ReturnType<typeof rowLookups>,
     element: ReactElement
   ) => {
-    const senderId = mEvent.getSender() ?? '';
-    const editedEvent = getEditedEvent(mEventId, mEvent, timelineSet);
+    const { senderId, editedEvent } = lookups;
     const deps = [
       rowContext,
       mEventId,
@@ -1295,10 +1309,10 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
       editId === mEventId,
       !!hasReactions,
       reactionRelations,
-      getMemberDisplayName(room, senderId),
+      lookups.memberName,
       getMemberAvatarMxc(room, senderId),
       isRoomBot(room, senderId),
-      getMemberPowerTag(senderId),
+      lookups.powerTag,
     ];
     return (
       <TimelineRowMemo key={mEvent.getId()} deps={deps}>
@@ -1307,8 +1321,9 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
     );
   };
 
-  const renderPoll = (mEventId: string, mEvent: MatrixEvent, item: number, timelineSet: EventTimelineSet, collapse: boolean) =>
-    memoRow(mEventId, mEvent, item, timelineSet, collapse, false, undefined,
+  const renderPoll = (mEventId: string, mEvent: MatrixEvent, item: number, timelineSet: EventTimelineSet, collapse: boolean) => {
+    const lookups = rowLookups(mEventId, mEvent, timelineSet);
+    return memoRow(mEventId, mEvent, item, timelineSet, collapse, false, undefined, lookups,
       <Message
         data-message-item={item}
         data-message-id={mEventId}
@@ -1328,7 +1343,7 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
         onReactionToggle={handleReactionToggle}
         hideReadReceipts={hideActivity}
         showDeveloperTools={showDeveloperTools}
-        memberPowerTag={getMemberPowerTag(mEvent.getSender() ?? '')}
+        memberPowerTag={lookups.powerTag}
         accessibleTagColors={accessiblePowerTagColors}
         legacyUsernameColor={legacyUsernameColor || direct}
         hour24Clock={hour24Clock}
@@ -1337,6 +1352,7 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
         {mEvent.isRedacted() ? <RedactedContent /> : <PollContent room={room} mEvent={mEvent} canVote={canSendReaction} />}
       </Message>
     );
+  };
 
   const renderMatrixEvent = useMatrixEventRenderer<
     [string, MatrixEvent, number, EventTimelineSet, boolean]
@@ -1351,13 +1367,12 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
         const { replyEventId, threadRootId } = mEvent;
         const highlighted = focusItem?.index === item && focusItem.highlight;
 
-        const editedEvent = getEditedEvent(mEventId, mEvent, timelineSet);
+        const lookups = rowLookups(mEventId, mEvent, timelineSet);
+        const { editedEvent, senderId } = lookups;
         const getContent = (() =>
           editedEvent?.getContent()['m.new_content'] ?? mEvent.getContent()) as GetContentCallback;
 
-        const senderId = mEvent.getSender() ?? '';
-        const senderDisplayName =
-          getMemberDisplayName(room, senderId) ?? getMxIdLocalPart(senderId) ?? senderId;
+        const senderDisplayName = lookups.memberName ?? getMxIdLocalPart(senderId) ?? senderId;
 
         return memoRow(
           mEventId,
@@ -1367,6 +1382,7 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
           collapse,
           hasReactions,
           reactionRelations,
+          lookups,
           <Message
             data-message-item={item}
             data-message-id={mEventId}
@@ -1417,7 +1433,7 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
             }
             hideReadReceipts={hideActivity}
             showDeveloperTools={showDeveloperTools}
-            memberPowerTag={getMemberPowerTag(senderId)}
+            memberPowerTag={lookups.powerTag}
             accessibleTagColors={accessiblePowerTagColors}
             legacyUsernameColor={legacyUsernameColor || direct}
             hour24Clock={hour24Clock}
@@ -1448,6 +1464,7 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
         const hasReactions = reactions && reactions.length > 0;
         const { replyEventId, threadRootId } = mEvent;
         const highlighted = focusItem?.index === item && focusItem.highlight;
+        const lookups = rowLookups(mEventId, mEvent, timelineSet);
 
         return memoRow(
           mEventId,
@@ -1457,6 +1474,7 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
           collapse,
           hasReactions,
           reactionRelations,
+          lookups,
           <Message
             data-message-item={item}
             data-message-id={mEventId}
@@ -1506,7 +1524,7 @@ export function RoomTimeline({ room, eventId, roomInputRef, editor }: RoomTimeli
             }
             hideReadReceipts={hideActivity}
             showDeveloperTools={showDeveloperTools}
-            memberPowerTag={getMemberPowerTag(mEvent.getSender() ?? '')}
+            memberPowerTag={lookups.powerTag}
             accessibleTagColors={accessiblePowerTagColors}
             legacyUsernameColor={legacyUsernameColor || direct}
             hour24Clock={hour24Clock}

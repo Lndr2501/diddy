@@ -4,6 +4,7 @@ import { color } from 'folds';
 import { CUSTOM_THEME_ID, useActiveTheme } from '../../hooks/useTheme';
 import { loadBackgroundMedia, useCustomTheme } from '../../state/customTheme';
 import { darkPalette, withAlpha } from '../../../themePalette';
+import { isPageVisible, subscribePageVisibility } from '../../utils/visibleInterval';
 
 type VarMap = Record<string, string>;
 
@@ -124,15 +125,22 @@ export function CustomThemeEffects() {
     if (!video || config.mediaKind !== 'video') return undefined;
     video.volume = config.mediaVolume;
     video.muted = !config.mediaSound;
-    const play = () => video.play().catch(() => {});
+    // a hidden window (minimised, other app in front) does not decode the looping background
+    const play = () => {
+      if (isPageVisible()) video.play().catch(() => {});
+      else video.pause();
+    };
     play();
-    if (!config.mediaSound) return undefined;
+    const stopVisibility = subscribePageVisibility(play);
     const unlock = () => {
       video.muted = false;
       play();
     };
-    window.addEventListener('pointerdown', unlock, { once: true });
-    return () => window.removeEventListener('pointerdown', unlock);
+    if (config.mediaSound) window.addEventListener('pointerdown', unlock, { once: true });
+    return () => {
+      stopVisibility();
+      window.removeEventListener('pointerdown', unlock);
+    };
   }, [mediaUrl, config.mediaKind, config.mediaSound, config.mediaVolume]);
 
   if (!hasBackdrop) return null;

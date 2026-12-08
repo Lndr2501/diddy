@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { StateEvent } from '../../types/matrix/room';
 import { useStateEvent } from './useStateEvent';
 import { retentionLabel, retentionLifetime } from '../utils/retention';
+import { setVisibleInterval } from '../utils/visibleInterval';
 
 /** The room's message lifetime in ms (#245), or undefined when it keeps its history. */
 export const useRoomRetention = (room: Room): number | undefined => {
@@ -31,8 +32,8 @@ export const useNow = (active: boolean, interval = 30 * 1000): number => {
   useEffect(() => {
     if (!active) return undefined;
     setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), interval);
-    return () => window.clearInterval(id);
+    // no ticks while hidden; back on screen the expired messages go right away
+    return setVisibleInterval(() => setNow(Date.now()), interval, { fireOnVisible: true });
   }, [active, interval]);
   return now;
 };

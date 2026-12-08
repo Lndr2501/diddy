@@ -22,19 +22,49 @@ const getUserPresence = (user: User): UserPresence => ({
   lastActiveTs: user.getLastActiveTs(),
 });
 
+/** Same presence data: setting it again would only draw the same row once more. */
+export const equalPresence = (a: UserPresence | undefined, b: UserPresence | undefined): boolean =>
+  a === b ||
+  (!!a &&
+    !!b &&
+    a.presence === b.presence &&
+    a.status === b.status &&
+    a.active === b.active &&
+    a.lastActiveTs === b.lastActiveTs);
+
+/** `next`, or `prev` when it holds the same data (React then skips the render). */
+const keepPresence = (
+  prev: UserPresence | undefined,
+  next: UserPresence | undefined
+): UserPresence | undefined => (equalPresence(prev, next) ? prev : next);
+
+type PresenceSnapshot = {
+  user: User | null;
+  value: UserPresence | undefined;
+};
+
 export const useUserPresence = (userId: string | undefined): UserPresence | undefined => {
   const mx = useMatrixClient();
   const user = userId ? mx.getUser(userId) : null;
 
-  const [presence, setPresence] = useState(() => (user ? getUserPresence(user) : undefined));
+  const [snapshot, setSnapshot] = useState<PresenceSnapshot>(() => ({
+    user,
+    value: user ? getUserPresence(user) : undefined,
+  }));
 
   useEffect(() => {
     // the same component can be reused for another user (virtualized lists)
-    setPresence(user ? getUserPresence(user) : undefined);
-    const updatePresence: UserEventHandlerMap[UserEvent.Presence] = (event, u) => {
-      if (u.userId === user?.userId) {
-        setPresence(getUserPresence(user));
-      }
+    // (no second render on mount when nothing changed since the first read)
+    const sync = () => {
+      const next = user ? getUserPresence(user) : undefined;
+      setSnapshot((prev) => {
+        if (prev.user === user && equalPresence(prev.value, next)) return prev;
+        return { user, value: prev.user === user ? keepPresence(prev.value, next) : next };
+      });
+    };
+    sync();
+    const updatePresence: UserEventHandlerMap[UserEvent.Presence] = (_event, u) => {
+      if (u.userId === user?.userId) sync();
     };
     user?.on(UserEvent.Presence, updatePresence);
     user?.on(UserEvent.CurrentlyActive, updatePresence);
@@ -46,5 +76,6 @@ export const useUserPresence = (userId: string | undefined): UserPresence | unde
     };
   }, [user]);
 
-  return presence;
+  if (snapshot.user === user) return snapshot.value;
+  return user ? getUserPresence(user) : undefined;
 };

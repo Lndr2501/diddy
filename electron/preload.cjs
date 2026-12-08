@@ -52,6 +52,26 @@ if (audioSupport.available) {
   });
 }
 
+// With backgroundThrottling: false, Chromium reports document.visibilityState === 'visible' even
+// when the window is minimised or hidden. Mirror native window visibility for timers and video.
+let windowVisible = true;
+const visibilityListeners = new Set();
+ipcRenderer.on('diddy:window-visible', (_event, visible) => {
+  const next = Boolean(visible);
+  if (next === windowVisible) return;
+  windowVisible = next;
+  for (const listener of visibilityListeners) listener(next);
+});
+contextBridge.exposeInMainWorld('__DIDDY_WINDOW_VISIBILITY__', {
+  isVisible: () => windowVisible,
+  subscribe: (listener) => {
+    visibilityListeners.add(listener);
+    return () => {
+      visibilityListeners.delete(listener);
+    };
+  },
+});
+
 // Mouse side buttons (back = 3, forward = 4): Electron on Linux does not map them to history.
 // main.cjs checks that there is a page to go to (lib/shellInput.cjs).
 window.addEventListener('mouseup', (event) => {
