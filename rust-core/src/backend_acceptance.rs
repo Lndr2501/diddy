@@ -101,7 +101,7 @@ fn env_config() -> AcceptanceEnv {
         base: PathBuf::from(var("DIDDY_ACCEPTANCE_BASE")),
         phase: phase
             .parse()
-            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1, 2 or 3, got {phase:?}")),
+            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1, 2, 3 or 4, got {phase:?}")),
         // The message text carries the git sha, so a CI log records which
         // commit was accepted; a local run stamps "local".
         sha: std::env::var("GITHUB_SHA").unwrap_or_else(|_| "local".to_owned()),
@@ -183,6 +183,30 @@ fn read_state_file(base: &Path, phase: u32) -> Result<AcceptanceState, String> {
         )
     })?;
     serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+}
+
+/// The recovery key of phase 3, for phase 4. A side file next to the state
+/// file (mode 0600 where the platform has modes); test accounts only.
+fn recovery_file_path(base: &Path) -> PathBuf {
+    base.join("acceptance-recovery.key")
+}
+
+fn write_recovery_file(base: &Path, key: &str) -> Result<(), String> {
+    let path = recovery_file_path(base);
+    std::fs::write(&path, key).map_err(|e| format!("write {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn read_recovery_file(base: &Path) -> Result<String, String> {
+    let path = recovery_file_path(base);
+    std::fs::read_to_string(&path)
+        .map_err(|e| format!("{}: {e} — phase 4 needs the recovery key of phase 3", path.display()))
 }
 
 // --- store and secrets assertions --------------------------------------------------
@@ -730,22 +754,50 @@ async fn phase_3(env: &AcceptanceEnv) {
         &format!("the message \"{}\" is still readable with utd false", shared.message),
     );
 
-    // Step 3 — log A out: the directory and the secrets go away.
-    let a_dir = must(
+    // Step 3 — recovery for a later device (#296): cross-signing with the password, then secret
+    // storage plus key backup; the recovery key goes to a side file for phase 4.
+    must(
         3,
+        "set up cross-signing",
+        backend_bootstrap_cross_signing(&state, Some(&env.a_pass)).await,
+    );
+    let recovery_key = must(3, "enable recovery", backend_enable_recovery(&state, None).await);
+    must(3, "save the recovery key", write_recovery_file(base, &recovery_key));
+    let status = must(3, "encryption state", backend_encryption_state(&state).await);
+    check(
+        3,
+        "enable recovery",
+        status.recovery == "enabled" && status.cross_signing,
+        &format!(
+            "recovery {} and cross-signing {} after enabling",
+            status.recovery, status.cross_signing
+        ),
+    );
+    pass(
+        3,
+        "enable recovery",
+        &format!(
+            "recovery {}, backup {}, cross-signing set up",
+            status.recovery, status.backup
+        ),
+    );
+
+    // Step 4 — log A out: the directory and the secrets go away.
+    let a_dir = must(
+        4,
         "A's store directory",
         store_dir_at(base, &shared.homeserver, &shared.a_user_id),
     );
-    must(3, "logout A", run_logout(&state, LifecycleHooks::default()).await);
+    must(4, "logout A", run_logout(&state, LifecycleHooks::default()).await);
     check(
-        3,
+        4,
         "logout A",
         !a_dir.exists(),
         &format!("A's store {} is gone after the logout", a_dir.display()),
     );
-    must(3, "A's secrets after the logout", assert_secrets_gone(&a_dir, "A"));
+    must(4, "A's secrets after the logout", assert_secrets_gone(&a_dir, "A"));
     pass(
-        3,
+        4,
         "logout A",
         &format!(
             "A logged out: the store {} and the {} entry are gone",
@@ -754,21 +806,119 @@ async fn phase_3(env: &AcceptanceEnv) {
         ),
     );
 
-    // Step 4 — a later restore of A fails cleanly.
+    // Step 5 — a later restore of A fails cleanly.
     let error = run_restore(&state, base, &shared.homeserver, &shared.a_user_id)
         .await
         .expect_err("the logged-out account has no saved session any more");
     check(
-        4,
+        5,
         "restore after logout fails cleanly",
         error.contains("no saved session"),
         &format!("the restore after the logout fails cleanly (got: {error})"),
     );
     pass(
-        4,
+        5,
         "restore after logout fails cleanly",
         &format!("a later restore of A fails cleanly ({error})"),
     );
+}
+
+/// Phase 4 — a new device for A after the logout (#296): a fresh login cannot
+/// read the phase-1 message, a wrong recovery key is refused, the recovery key
+/// of phase 3 unlocks the key backup and the message becomes readable. A is
+/// logged out again at the end.
+async fn phase_4(env: &AcceptanceEnv) {
+    let base = &env.base;
+    let state = BackendState::default();
+    let shared = must(1, "read the phase-1 state file", read_state_file(base, 4));
+    let key = must(1, "read the recovery key", read_recovery_file(base));
+
+    // Step 1 — A logs in on a new device.
+    let info = must(
+        1,
+        "A logs in on a new device",
+        run_login(
+            &state,
+            base,
+            &shared.homeserver,
+            &env.a_user,
+            &env.a_pass,
+            "Diddy acceptance new device",
+        )
+        .await,
+    );
+    check(
+        1,
+        "A logs in on a new device",
+        info.device_id != shared.a_device_id,
+        &format!(
+            "the new device {} differs from phase 1's {}",
+            info.device_id, shared.a_device_id
+        ),
+    );
+    pass(1, "A logs in on a new device", &format!("device {}", info.device_id));
+
+    // Step 2 — a wrong key is refused and changes nothing.
+    let wrong = backend_recover(
+        &state,
+        "EsTC wron gkey 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+    )
+    .await;
+    check(
+        2,
+        "a wrong recovery key",
+        wrong.is_err(),
+        "a wrong recovery key must be refused",
+    );
+    let wrong_error = wrong.unwrap_err();
+    check(
+        2,
+        "a wrong recovery key",
+        !wrong_error.contains("wron gkey"),
+        "the refused key is not echoed in the error",
+    );
+    pass(2, "a wrong recovery key", "refused without echoing the key");
+
+    // Step 3 — the recovery key of phase 3 unlocks the backup.
+    must(3, "recover with the key", backend_recover(&state, &key).await);
+    let status = must(3, "encryption state", backend_encryption_state(&state).await);
+    check(
+        3,
+        "recover with the key",
+        status.recovery == "enabled",
+        &format!("recovery is {} after recovering", status.recovery),
+    );
+    pass(
+        3,
+        "recover with the key",
+        &format!("recovery {}, backup {}", status.recovery, status.backup),
+    );
+
+    // Step 4 — the message encrypted before the new device existed is readable.
+    let found = must(
+        4,
+        "read the old message on the new device",
+        wait_for_message(
+            &state,
+            &shared.room_id,
+            &shared.event_id,
+            &shared.message,
+            Duration::from_secs(60),
+        )
+        .await,
+    );
+    pass(
+        4,
+        "read the old message on the new device",
+        &format!(
+            "\"{}\" decrypted from the key backup (utd {})",
+            shared.message, found.utd
+        ),
+    );
+
+    // Step 5 — clean up: log A out.
+    must(5, "logout A", run_logout(&state, LifecycleHooks::default()).await);
+    pass(5, "logout A", "the new device is logged out");
 }
 
 /// The automated acceptance (docs/rust-backend.md, "Abnahme auf einem Mac —
@@ -791,6 +941,7 @@ async fn acceptance() {
         1 => phase_1(&env).await,
         2 => phase_2(&env).await,
         3 => phase_3(&env).await,
-        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1, 2 or 3, got {other}"),
+        4 => phase_4(&env).await,
+        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1, 2, 3 or 4, got {other}"),
     }
 }

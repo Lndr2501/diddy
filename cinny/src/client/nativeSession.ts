@@ -31,6 +31,7 @@ import {
 import { BackendSyncDelta, runBackendSyncLoop } from './backendSyncLoop';
 import { NativeBackendError, asNativeError, staleError } from './nativeBackendError';
 import type { DesktopMatrixSession, SessionIdentity } from './matrixSession';
+import type { BackendEncryptionState, BackendLoginFlows } from './rustBackend';
 
 export type NativeInvoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -59,6 +60,13 @@ export const CAPABILITY_COMMANDS: Readonly<
   messages: ['backend_room_messages', 'backend_send_message'],
   media: ['backend_media_download', 'backend_media_upload'],
   calls: ['backend_send_to_device', 'backend_openid_token', 'backend_room_state'],
+  sso: ['backend_login_flows', 'backend_login_token'],
+  recovery: [
+    'backend_encryption_state',
+    'backend_recover',
+    'backend_enable_recovery',
+    'backend_bootstrap_cross_signing',
+  ],
 });
 
 /** What the probe found: whether the native backend is usable here and what it serves. */
@@ -85,6 +93,8 @@ export const capabilitiesOf = (commands: ReadonlySet<string>): BackendCapabiliti
     messages: has(CAPABILITY_COMMANDS.messages),
     media: has(CAPABILITY_COMMANDS.media),
     calls: has(CAPABILITY_COMMANDS.calls),
+    sso: has(CAPABILITY_COMMANDS.sso),
+    recovery: has(CAPABILITY_COMMANDS.recovery),
   };
 };
 
@@ -205,16 +215,55 @@ export class NativeSession implements DesktopMatrixSession {
     return this.start('backend_login', { homeserver, user, password, deviceName });
   }
 
+  /** Logs in with the one-time token a single sign-on flow hands back (#296). */
+  loginWithToken(homeserver: string, token: string, deviceName: string): Promise<SessionIdentity> {
+    return this.start('backend_login_token', { homeserver, token, deviceName });
+  }
+
   restore(homeserver: string, user: string): Promise<SessionIdentity> {
     return this.start('backend_restore', { homeserver, user });
   }
 
-  /** Logs out on the server and deletes this device's store. */
-  logout(): Promise<void> {
+  /** How a server can be logged into, after `.well-known` discovery; needs no session. */
+  async loginFlows(homeserver: string): Promise<BackendLoginFlows> {
+    try {
+      return await this.deps.invoke<BackendLoginFlows>('backend_login_flows', { homeserver });
+    } catch (err) {
+      throw asNativeError(err);
+    }
+  }
+
+  encryptionState(): Promise<BackendEncryptionState> {
+    return this.call('backend_encryption_state');
+  }
+
+  /** Unlocks the key backup of the account with the recovery key or passphrase. */
+  recover(key: string): Promise<void> {
+    return this.call('backend_recover', { key });
+  }
+
+  /** Sets up recovery and the key backup; resolves to the recovery key to show once. */
+  async enableRecovery(passphrase?: string): Promise<string> {
+    const answer = await this.call<{ recoveryKey: string }>(
+      'backend_enable_recovery',
+      passphrase ? { passphrase } : {}
+    );
+    return answer.recoveryKey;
+  }
+
+  bootstrapCrossSigning(password?: string): Promise<void> {
+    return this.call('backend_bootstrap_cross_signing', password ? { password } : {});
+  }
+
+  /**
+   * Logs out and deletes this device's store. `localOnly` does not ask the
+   * server (no network, or the user removes the session from this computer only).
+   */
+  logout(localOnly = false): Promise<void> {
     return this.step(async (epoch) => {
       this.setState('stopped');
       try {
-        await this.deps.invoke('backend_logout', this.bound({}));
+        await this.deps.invoke('backend_logout', this.bound(localOnly ? { localOnly } : {}));
       } finally {
         if (this.epoch === epoch) {
           this.current = undefined;
@@ -291,7 +340,10 @@ export class NativeSession implements DesktopMatrixSession {
     return next;
   }
 
-  private start(cmd: 'backend_login' | 'backend_restore', args: Record<string, unknown>) {
+  private start(
+    cmd: 'backend_login' | 'backend_login_token' | 'backend_restore',
+    args: Record<string, unknown>
+  ) {
     return this.step(async (epoch) => {
       this.setState('starting');
       let answer: SessionAnswer;
@@ -315,7 +367,7 @@ export class NativeSession implements DesktopMatrixSession {
         homeserver: answer.homeserver,
         session: typeof answer.session === 'number' ? answer.session : undefined,
       };
-      if (cmd === 'backend_login') this.reconnected = false;
+      if (cmd !== 'backend_restore') this.reconnected = false;
       this.startLoop(epoch);
       return this.identity() as SessionIdentity;
     });
@@ -328,6 +380,7 @@ export class NativeSession implements DesktopMatrixSession {
       this.epoch === epoch && this.loopEpoch === epoch && this.state === 'syncing';
     let ended: BackendError | undefined;
     let stopped = false;
+    let softLogout = false;
     runBackendSyncLoop({
       wait: async () => {
         try {
@@ -336,6 +389,7 @@ export class NativeSession implements DesktopMatrixSession {
             this.bound({})
           );
           if (delta.stopped) stopped = true;
+          if (delta.softLogout) softLogout = true;
           if (delta.stopped && delta.error) {
             ended = classifyBackendError(delta.error);
           }
@@ -351,7 +405,7 @@ export class NativeSession implements DesktopMatrixSession {
       if (this.epoch !== epoch || this.loopEpoch !== epoch) return;
       this.loopEpoch = undefined;
       if (this.state !== 'syncing') return;
-      if (ended && ended.code !== 'stale_session') this.onLoopFailure(ended);
+      if (ended && ended.code !== 'stale_session') this.onLoopFailure(ended, softLogout);
       else if (stopped || ended) {
         this.setState('stopped');
         this.emit({ type: 'stopped', reason: ended?.message });
@@ -378,7 +432,7 @@ export class NativeSession implements DesktopMatrixSession {
   }
 
   /** The wait failed under a running session: restore once if the sidecar was replaced, else report. */
-  private onLoopFailure(error: BackendError) {
+  private onLoopFailure(error: BackendError, softLogout = false) {
     const identity = this.current;
     const sidecarLost = error.code === 'not_started' || error.code === 'network';
     if (identity && sidecarLost && !this.reconnected) {
@@ -391,7 +445,8 @@ export class NativeSession implements DesktopMatrixSession {
     this.emit({ type: 'error', error });
     if (error.code === 'auth_failed') {
       this.current = undefined;
-      this.emit({ type: 'stopped', reason: error.message });
+      // A soft logout keeps the device: the UI offers a new login for the same account.
+      this.emit({ type: 'stopped', reason: softLogout ? 'soft_logout' : error.message });
     }
   }
 

@@ -29,6 +29,8 @@ export type BackendSyncDelta = {
   error?: string;
   idle?: boolean;
   stopped?: boolean;
+  /** With `stopped`: the server soft-logged the session out; the same account can log in again. */
+  softLogout?: boolean;
 };
 
 export type BackendSyncLoop = {

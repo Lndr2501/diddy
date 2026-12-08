@@ -46,8 +46,14 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 11] = [
+pub const COMMANDS: [&str; 17] = [
     "backend_info",
+    "backend_login_flows",
+    "backend_login_token",
+    "backend_encryption_state",
+    "backend_recover",
+    "backend_enable_recovery",
+    "backend_bootstrap_cross_signing",
     "backend_login",
     "backend_restore",
     "backend_whoami",
@@ -101,6 +107,47 @@ struct LoginArgs {
     user: String,
     password: String,
     device_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginTokenArgs {
+    homeserver: String,
+    token: String,
+    device_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginFlowsArgs {
+    homeserver: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogoutArgs {
+    #[serde(default)]
+    local_only: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoverArgs {
+    key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnableRecoveryArgs {
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BootstrapArgs {
+    #[serde(default)]
+    password: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -189,7 +236,10 @@ impl Backend {
                     .ok_or_else(|| format!("invalid args for command {cmd}: session must be a session number"))?,
             ),
         };
-        let expected = if matches!(cmd, "backend_login" | "backend_restore" | "backend_info") {
+        let expected = if matches!(
+            cmd,
+            "backend_login" | "backend_login_token" | "backend_login_flows" | "backend_restore" | "backend_info"
+        ) {
             None
         } else {
             expected
@@ -247,7 +297,35 @@ impl Backend {
                 let a: RoomIdArgs = parse_args(cmd, args, false)?;
                 to_value(backend::backend_leave(state, &a.room_id).await?)
             }
-            "backend_logout" => to_value(backend::backend_logout(state).await?),
+            "backend_logout" => {
+                let a: LogoutArgs = parse_args(cmd, args, false)?;
+                to_value(backend::backend_logout(state, a.local_only).await?)
+            }
+            "backend_login_token" => {
+                // The token logs the account in: never quoted in an error.
+                let a: LoginTokenArgs = parse_args(cmd, args, true)?;
+                to_value(
+                    backend::backend_login_token(state, &self.data_dir, &a.homeserver, &a.token, &a.device_name).await?,
+                )
+            }
+            "backend_login_flows" => {
+                let a: LoginFlowsArgs = parse_args(cmd, args, false)?;
+                to_value(backend::backend_login_flows(&a.homeserver).await?)
+            }
+            "backend_encryption_state" => to_value(backend::backend_encryption_state(state).await?),
+            "backend_recover" => {
+                let a: RecoverArgs = parse_args(cmd, args, true)?;
+                to_value(backend::backend_recover(state, &a.key).await?)
+            }
+            "backend_enable_recovery" => {
+                let a: EnableRecoveryArgs = parse_args(cmd, args, true)?;
+                let key = backend::backend_enable_recovery(state, a.passphrase.as_deref()).await?;
+                Ok(json!({ "recoveryKey": key }))
+            }
+            "backend_bootstrap_cross_signing" => {
+                let a: BootstrapArgs = parse_args(cmd, args, true)?;
+                to_value(backend::backend_bootstrap_cross_signing(state, a.password.as_deref()).await?)
+            }
             "backend_wait_sync" => backend::backend_wait_sync(state).await,
             _ => Err(format!("unknown command: {cmd}")),
         }

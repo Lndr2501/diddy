@@ -20,6 +20,12 @@ const { StringDecoder } = require('node:string_decoder');
  */
 const BACKEND_COMMANDS = Object.freeze([
   'backend_info',
+  'backend_login_flows',
+  'backend_login_token',
+  'backend_encryption_state',
+  'backend_recover',
+  'backend_enable_recovery',
+  'backend_bootstrap_cross_signing',
   'backend_login',
   'backend_restore',
   'backend_whoami',

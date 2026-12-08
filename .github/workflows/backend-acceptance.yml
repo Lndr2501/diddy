@@ -10,6 +10,9 @@ on:
       - "src-tauri/src/backend*.rs"
       - "src-tauri/Cargo.toml"
       - "src-tauri/Cargo.lock"
+      - "rust-core/src/backend*.rs"
+      - "rust-core/Cargo.toml"
+      - "rust-core/Cargo.lock"
       - ".github/workflows/backend-acceptance.yml"
   workflow_dispatch:
 
@@ -51,7 +54,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: |
+            src-tauri -> target
+            rust-core -> target
           key: backend-acceptance-${{ runner.arch }}
 
       - name: Setup Python
@@ -190,6 +195,40 @@ jobs:
           DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
           DIDDY_ACCEPTANCE_PHASE: "3"
         run: cd src-tauri && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
+
+      # The sidecar core (rust-core/, Electron) has its own copy of the backend and a fourth phase:
+      # recovery set up in phase 3 lets a new device read the phase-1 message (#296). Fresh base,
+      # so it does not see the Tauri run's stores.
+      - name: "Sidecar core phase 1 — A logs in, sends and reads an encrypted message, B logs in"
+        env:
+          DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
+          DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
+          DIDDY_ACCEPTANCE_PHASE: "1"
+        run: |
+          echo "DIDDY_ACCEPTANCE_BASE=$RUNNER_TEMP/diddy-acceptance-core" >> "$GITHUB_ENV"
+          export DIDDY_ACCEPTANCE_BASE="$RUNNER_TEMP/diddy-acceptance-core"
+          cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
+
+      - name: "Sidecar core phase 2 — restart: A restored, message readable, B logged out"
+        env:
+          DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
+          DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
+          DIDDY_ACCEPTANCE_PHASE: "2"
+        run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
+
+      - name: "Sidecar core phase 3 — restart: A restored, recovery enabled, A logged out"
+        env:
+          DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
+          DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
+          DIDDY_ACCEPTANCE_PHASE: "3"
+        run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
+
+      - name: "Sidecar core phase 4 — new device: wrong key refused, recovery key reads the old message"
+        env:
+          DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
+          DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
+          DIDDY_ACCEPTANCE_PHASE: "4"
+        run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
 
       - name: Upload the Synapse log
         if: failure()

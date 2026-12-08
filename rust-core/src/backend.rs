@@ -56,7 +56,7 @@ use matrix_sdk::{
         api::client::{
             error::ErrorKind,
             filter::FilterDefinition,
-            session::login::v3::{LoginInfo, Password},
+            session::login::v3::{LoginInfo, Password, Token},
             sync::sync_events::v3::Filter as SyncFilter,
             uiaa::UserIdentifier,
         },
@@ -501,6 +501,15 @@ fn client_builder(homeserver: &str) -> matrix_sdk::ClientBuilder {
 async fn build_client(homeserver: &str, dir: &Path, passphrase: &str) -> Result<Client, ClientBuildError> {
     client_builder(homeserver)
         .sqlite_store(dir.join("diddy-sdk.db"), Some(passphrase))
+        // A message whose key this device lacks asks the key backup for that one key, so history
+        // becomes readable after `backend_recover` without downloading the whole backup at once.
+        .with_encryption_settings(matrix_sdk::encryption::EncryptionSettings {
+            backup_download_strategy: matrix_sdk::encryption::BackupDownloadStrategy::AfterDecryptionFailure,
+            ..Default::default()
+        })
+        // Renews an expired access token with the refresh token, when the server issued one;
+        // `save_refreshed_tokens` stores the new pair.
+        .handle_refresh_tokens()
         .build()
         .await
 }
@@ -667,8 +676,67 @@ fn is_auth_error(error: &matrix_sdk::Error) -> bool {
 /// server-side end the loop with a terminal `{ stopped: true, error }` delta
 /// instead of retrying forever, and the loop ends as soon as its feed is
 /// stopped (logout or a replaced session).
+#[cfg(test)]
 fn start_sync(client: Client, feed: Arc<SyncFeed>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(sync_loop(client, feed))
+}
+
+/// The tasks of a running session: the sync loop of [`start_sync`] plus the
+/// watcher that writes refreshed tokens back to the session's secrets
+/// ([`save_refreshed_tokens`]). Both end together, so `stop_running` stops them
+/// with one abort.
+fn start_session_tasks(client: Client, feed: Arc<SyncFeed>, dir: PathBuf) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        tokio::select! {
+            _ = sync_loop(client.clone(), feed) => {}
+            _ = save_refreshed_tokens(client, dir) => {}
+        }
+    })
+}
+
+/// Keeps the stored secrets in step with the client's tokens: a server that
+/// hands out refresh tokens renews the access token from time to time
+/// (`handle_refresh_tokens`), and the next start must restore with the new
+/// pair, not the expired one. The store passphrase is kept as it is.
+async fn save_refreshed_tokens(client: Client, dir: PathBuf) {
+    let mut changes = client.subscribe_to_session_changes();
+    loop {
+        match changes.recv().await {
+            Ok(matrix_sdk::SessionChange::TokensRefreshed) => {
+                let Some(tokens) = client.session_tokens() else { continue };
+                let store = SecretStore::new(dir.clone());
+                let Some(mut secrets) = store.load() else {
+                    diag::diag_log("backend: refreshed tokens, but the session secrets are gone".to_string());
+                    continue;
+                };
+                secrets.access_token = tokens.access_token;
+                secrets.refresh_token = tokens.refresh_token;
+                if let Err(error) = store.save_with_file_dir(&dir, &secrets) {
+                    diag::diag_log(format!("backend: could not save refreshed tokens: {error}"));
+                }
+            }
+            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                // The client is gone; park so `select!` keeps the sync loop as the deciding task.
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+}
+
+/// True when the server ended the session with a soft logout: the device and
+/// its keys stay valid, a new login for the same device continues it.
+fn is_soft_logout(error: &matrix_sdk::Error) -> bool {
+    if let matrix_sdk::Error::Http(http) = error {
+        if let Some(ErrorKind::UnknownToken { soft_logout }) = http.client_api_error_kind() {
+            return *soft_logout;
+        }
+    }
+    false
+}
+
+async fn sync_loop(client: Client, feed: Arc<SyncFeed>) {
+    {
         // Lazy-loading members keeps sync responses small: the server only
         // sends membership events for the rooms that actually changed.
         let settings = SyncSettings::default()
@@ -707,6 +775,7 @@ fn start_sync(client: Client, feed: Arc<SyncFeed>) -> tokio::task::JoinHandle<()
                         feed.push(serde_json::json!({
                             "stopped": true,
                             "error": error.to_string(),
+                            "softLogout": is_soft_logout(&error),
                         }));
                         feed.stop();
                         break;
@@ -717,7 +786,7 @@ fn start_sync(client: Client, feed: Arc<SyncFeed>) -> tokio::task::JoinHandle<()
                 }
             }
         }
-    })
+    }
 }
 
 /// Removes one delta from the feed, if any.
@@ -1007,18 +1076,38 @@ fn session_meta_of(stored: &StoredSession) -> Result<SessionMeta, String> {
 /// the user typed, plus the display name of the device the server shall create.
 /// No `device_id` is set — the server picks it, and [`backend_login`] keys the
 /// store directory by the user id from the response.
+/// How a login proves the account: a password, or the one-time `m.login.token`
+/// a single sign-on flow hands back to the app.
+#[derive(Clone, Copy)]
+pub enum LoginMethod<'a> {
+    Password { user: &'a str, password: &'a str },
+    Token { token: &'a str },
+}
+
+/// The login request. It asks for a refresh token: a server that hands one out
+/// lets the session renew an expired access token (the client is built with
+/// `handle_refresh_tokens`), a server that does not simply omits it.
+fn login_request(method: LoginMethod<'_>, device_name: &str) -> matrix_sdk::ruma::api::client::session::login::v3::Request {
+    let info = match method {
+        LoginMethod::Password { user, password } => LoginInfo::Password(Password::new(
+            UserIdentifier::UserIdOrLocalpart(user.to_owned()),
+            password.to_owned(),
+        )),
+        LoginMethod::Token { token } => LoginInfo::Token(Token::new(token.to_owned())),
+    };
+    assign!(
+        matrix_sdk::ruma::api::client::session::login::v3::Request::new(info),
+        { initial_device_display_name: Some(device_name.to_owned()), refresh_token: true }
+    )
+}
+
+#[cfg(test)]
 fn password_login_request(
     user: &str,
     password: &str,
     device_name: &str,
 ) -> matrix_sdk::ruma::api::client::session::login::v3::Request {
-    assign!(
-        matrix_sdk::ruma::api::client::session::login::v3::Request::new(LoginInfo::Password(Password::new(
-            UserIdentifier::UserIdOrLocalpart(user.to_owned()),
-            password.to_owned(),
-        ))),
-        { initial_device_display_name: Some(device_name.to_owned()) }
-    )
+    login_request(LoginMethod::Password { user, password }, device_name)
 }
 
 /// Sends the password login request and returns the server's answer.
@@ -1028,15 +1117,14 @@ fn password_login_request(
 /// session is deliberately *not* attached to that client, so a wrong password
 /// or any other error costs nothing on disk and leaves the running session
 /// untouched; [`backend_login`] stops it only once the server has answered.
-async fn password_login(
+async fn send_login(
     homeserver: &str,
-    user: &str,
-    password: &str,
+    method: LoginMethod<'_>,
     device_name: &str,
 ) -> Result<matrix_sdk::ruma::api::client::session::login::v3::Response, String> {
     let client = build_login_client(homeserver).await?;
     client
-        .send(password_login_request(user, password, device_name))
+        .send(login_request(method, device_name))
         .with_request_config(RequestConfig::short_retry())
         .await
         .map_err(|e| format!("login: {e}"))
@@ -1198,7 +1286,7 @@ struct LogoutPause {
 ///
 /// The order inside matters, and it is the opposite of the obvious one:
 ///
-/// 1. **Log in first, with no store at all.** [`password_login`] sends the
+/// 1. **Log in first, with no store at all.** [`send_login`] sends the
 ///    ruma `session::login::v3::Request` through a client built without a
 ///    sqlite store and without an attached session, so the request has no
 ///    side effects on disk and creates no crypto state (see
@@ -1238,12 +1326,23 @@ async fn run_login(
     password: &str,
     device_name: &str,
 ) -> Result<SessionInfo, String> {
+    run_login_with(state, base, homeserver, LoginMethod::Password { user, password }, device_name).await
+}
+
+/// The login of [`run_login`] for any [`LoginMethod`].
+async fn run_login_with(
+    state: &BackendState,
+    base: &Path,
+    homeserver: &str,
+    method: LoginMethod<'_>,
+    device_name: &str,
+) -> Result<SessionInfo, String> {
     // The lifecycle lock: held for the whole operation, store deletion and
     // creation included. A concurrent logout or restore waits for it.
     let _lifecycle = state.lifecycle.lock().await;
 
     // 1. The login request itself: no store, no session, no crypto.
-    let response = password_login(homeserver, user, password, device_name).await?;
+    let response = send_login(homeserver, method, device_name).await?;
 
     // 2. Canonical identity from the response: the store is keyed by the
     //    normalised homeserver and the canonical full user id.
@@ -1336,7 +1435,7 @@ async fn run_login(
     };
 
     let feed = Arc::new(SyncFeed::default());
-    let task = start_sync(client.clone(), feed.clone());
+    let task = start_session_tasks(client.clone(), feed.clone(), dir.clone());
     let mut inner = inner_of(state)?;
     inner.sync_task = Some(task);
     inner.sync_feed = Some(feed);
@@ -1439,7 +1538,7 @@ async fn run_restore(state: &BackendState, base: &Path, homeserver: &str, user: 
         .map_err(|e| format!("restore: {e}"))?;
 
     let feed = Arc::new(SyncFeed::default());
-    let task = start_sync(client.clone(), feed.clone());
+    let task = start_session_tasks(client.clone(), feed.clone(), dir.clone());
     let mut inner = inner_of(state)?;
     inner.sync_task = Some(task);
     inner.sync_feed = Some(feed);
@@ -1577,7 +1676,15 @@ pub async fn backend_leave(state: &BackendState, room_id: &str) -> Result<(), St
 /// can no longer create a store at that path in the meantime and have it
 /// deleted here (the old race), and the sync task is awaited before the
 /// directory goes away.
+#[cfg(test)]
 async fn run_logout(state: &BackendState, hooks: LifecycleHooks) -> Result<(), String> {
+    run_logout_with(state, hooks, false).await
+}
+
+/// [`run_logout`]; with `local_only` the server is not asked to end the
+/// device (the user removes the session from this computer only, or the
+/// server cannot be reached) — the local store is deleted all the same.
+async fn run_logout_with(state: &BackendState, hooks: LifecycleHooks, local_only: bool) -> Result<(), String> {
     let _lifecycle = state.lifecycle.lock().await;
     // A logout meant for an earlier session must not end the one that replaced it.
     check_expected_session(&*inner_of(state)?)?;
@@ -1593,7 +1700,9 @@ async fn run_logout(state: &BackendState, hooks: LifecycleHooks) -> Result<(), S
         // Best effort: the local session is gone either way. Drop our client
         // before removing the directory. SDK tasks and the connection pool
         // may take another turn to release their SQLite handles.
-        let _ = client.matrix_auth().logout().await;
+        if !local_only {
+            let _ = client.matrix_auth().logout().await;
+        }
         drop(client);
     }
     if let Some(dir) = dir {
@@ -1604,8 +1713,203 @@ async fn run_logout(state: &BackendState, hooks: LifecycleHooks) -> Result<(), S
     Ok(())
 }
 
-pub async fn backend_logout(state: &BackendState) -> Result<(), String> {
-    run_logout(state, LifecycleHooks::default()).await
+pub async fn backend_logout(state: &BackendState, local_only: bool) -> Result<(), String> {
+    run_logout_with(state, LifecycleHooks::default(), local_only).await
+}
+
+/// Logs in with the one-time `m.login.token` of a single sign-on flow; the
+/// rest is the password login ([`run_login_with`]).
+pub async fn backend_login_token(
+    state: &BackendState,
+    base: &Path,
+    homeserver: &str,
+    token: &str,
+    device_name: &str,
+) -> Result<SessionInfo, String> {
+    run_login_with(state, base, homeserver, LoginMethod::Token { token }, device_name).await
+}
+
+/// One single sign-on identity provider of the homeserver.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityProvider {
+    id: String,
+    name: String,
+}
+
+/// How a homeserver can be logged into: the homeserver URL after discovery
+/// (`.well-known`), the login types it offers and its SSO providers.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginFlows {
+    homeserver: String,
+    flows: Vec<String>,
+    identity_providers: Vec<IdentityProvider>,
+}
+
+fn login_flows_of(homeserver: String, flows: &[matrix_sdk::ruma::api::client::session::get_login_types::v3::LoginType]) -> LoginFlows {
+    use matrix_sdk::ruma::api::client::session::get_login_types::v3::LoginType;
+    let mut identity_providers = Vec::new();
+    for flow in flows {
+        if let LoginType::Sso(sso) = flow {
+            identity_providers.extend(sso.identity_providers.iter().map(|provider| IdentityProvider {
+                id: provider.id.clone(),
+                name: provider.name.clone(),
+            }));
+        }
+    }
+    LoginFlows {
+        homeserver,
+        flows: flows.iter().map(|flow| flow.login_type().to_owned()).collect(),
+        identity_providers,
+    }
+}
+
+/// Resolves a server name or URL (`.well-known` discovery, like the login
+/// page) and asks it how it can be logged into. No store, no session.
+pub async fn backend_login_flows(server: &str) -> Result<LoginFlows, String> {
+    let client = Client::builder()
+        .server_name_or_homeserver_url(server.trim())
+        .user_agent(user_agent())
+        .build()
+        .await
+        .map_err(|e| format!("discovery: {e}"))?;
+    let types = client
+        .matrix_auth()
+        .get_login_types()
+        .await
+        .map_err(|e| format!("login types: {e}"))?;
+    let homeserver = normalize_homeserver(client.homeserver().as_str())?;
+    Ok(login_flows_of(homeserver, &types.flows))
+}
+
+/// Encryption state of the running session, for the recovery and
+/// verification views: cross-signing keys present locally, key backup state
+/// and whether a backup exists on the server, the secret-storage recovery
+/// state, and whether this device is verified by its owner.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EncryptionStatus {
+    cross_signing: bool,
+    cross_signing_complete: bool,
+    backup: &'static str,
+    backup_on_server: Option<bool>,
+    recovery: &'static str,
+    device_verified: bool,
+}
+
+fn backup_label(state: matrix_sdk::encryption::backups::BackupState) -> &'static str {
+    use matrix_sdk::encryption::backups::BackupState;
+    match state {
+        BackupState::Unknown => "unknown",
+        BackupState::Creating => "creating",
+        BackupState::Enabling => "enabling",
+        BackupState::Resuming => "resuming",
+        BackupState::Enabled => "enabled",
+        BackupState::Downloading => "downloading",
+        BackupState::Disabling => "disabling",
+    }
+}
+
+fn recovery_label(state: matrix_sdk::encryption::recovery::RecoveryState) -> &'static str {
+    use matrix_sdk::encryption::recovery::RecoveryState;
+    match state {
+        RecoveryState::Unknown => "unknown",
+        RecoveryState::Enabled => "enabled",
+        RecoveryState::Disabled => "disabled",
+        RecoveryState::Incomplete => "incomplete",
+    }
+}
+
+pub async fn backend_encryption_state(state: &BackendState) -> Result<EncryptionStatus, String> {
+    let client = client_of(state)?;
+    let encryption = client.encryption();
+    let status = encryption.cross_signing_status().await;
+    let device_verified = match encryption.get_own_device().await {
+        Ok(Some(device)) => device.is_cross_signed_by_owner(),
+        _ => false,
+    };
+    // Asks the server; offline that is unknown, not "no backup".
+    let backup_on_server = encryption.backups().fetch_exists_on_server().await.ok();
+    Ok(EncryptionStatus {
+        cross_signing: status.as_ref().is_some_and(|s| s.has_master),
+        cross_signing_complete: status.is_some_and(|s| s.is_complete()),
+        backup: backup_label(encryption.backups().state()),
+        backup_on_server,
+        recovery: recovery_label(encryption.recovery().state()),
+        device_verified,
+    })
+}
+
+/// Unlocks secret storage with the recovery key or passphrase: imports the
+/// cross-signing keys and the backup key, so this (new) device can read the
+/// history the backup holds. The key itself is never logged or echoed.
+pub async fn backend_recover(state: &BackendState, key: &str) -> Result<(), String> {
+    let client = client_of(state)?;
+    client
+        .encryption()
+        .recovery()
+        .recover(key.trim())
+        .await
+        .map_err(|e| format!("recover: {}", redact_secret(&e.to_string(), key)))
+}
+
+/// Sets up recovery: secret storage, a server-side key backup and the
+/// cross-signing secrets in it. Waits until the room keys this device holds
+/// are uploaded, then returns the new recovery key, which the page shows once
+/// (an optional passphrase unlocks it as well).
+pub async fn backend_enable_recovery(state: &BackendState, passphrase: Option<&str>) -> Result<String, String> {
+    let client = client_of(state)?;
+    let recovery = client.encryption().recovery();
+    let enable = recovery.enable().wait_for_backups_to_upload();
+    let enable = match passphrase {
+        Some(passphrase) if !passphrase.is_empty() => enable.with_passphrase(passphrase),
+        _ => enable,
+    };
+    enable.await.map_err(|e| {
+        let message = e.to_string();
+        format!(
+            "enable recovery: {}",
+            passphrase.map_or(message.clone(), |secret| redact_secret(&message, secret))
+        )
+    })
+}
+
+/// Creates the cross-signing identity when the account has none yet. The
+/// server may require the password (user-interactive auth); without it the
+/// first attempt reports `M_FORBIDDEN`/`401` and the page asks for it.
+pub async fn backend_bootstrap_cross_signing(state: &BackendState, password: Option<&str>) -> Result<(), String> {
+    use matrix_sdk::ruma::api::client::uiaa::{AuthData, Password as UiaPassword};
+    let client = client_of(state)?;
+    let auth = match (password, client.user_id()) {
+        (Some(password), Some(user)) => Some(AuthData::Password(UiaPassword::new(
+            UserIdentifier::UserIdOrLocalpart(user.to_string()),
+            password.to_owned(),
+        ))),
+        _ => None,
+    };
+    client
+        .encryption()
+        .bootstrap_cross_signing_if_needed(auth)
+        .await
+        .map_err(|e| {
+            let message = e.to_string();
+            let message = match password {
+                Some(password) => redact_secret(&message, password),
+                None => message,
+            };
+            format!("cross-signing: {message}")
+        })
+}
+
+/// Removes a secret from an error text, in case a library quotes its input.
+fn redact_secret(message: &str, secret: &str) -> String {
+    let secret = secret.trim();
+    if secret.is_empty() {
+        message.to_owned()
+    } else {
+        message.replace(secret, "[redacted]")
+    }
 }
 
 /// Test seam for the protocol tests: installs a sync feed without a client,
@@ -2349,6 +2653,8 @@ mod tests {
     struct MockHomeserver {
         url: String,
         stop: Arc<AtomicBool>,
+        /// `METHOD path body` of every request, in order.
+        requests: Arc<Mutex<Vec<String>>>,
     }
 
     impl MockHomeserver {
@@ -2360,6 +2666,8 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let thread_stop = stop.clone();
             let thread_responses = responses;
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let thread_requests = requests.clone();
             std::thread::spawn(move || {
                 while !thread_stop.load(Ordering::SeqCst) {
                     match listener.accept() {
@@ -2367,7 +2675,7 @@ mod tests {
                             // macOS/BSD hand out accepted sockets with the listener's O_NONBLOCK;
                             // a read racing the request would then see WouldBlock and answer `{}`.
                             stream.set_nonblocking(false).ok();
-                            mock_serve_one(&mut stream, &thread_responses)
+                            mock_serve_one(&mut stream, &thread_responses, &thread_requests)
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(5));
@@ -2379,7 +2687,12 @@ mod tests {
             Self {
                 url: format!("http://127.0.0.1:{port}"),
                 stop,
+                requests,
             }
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }
     }
 
@@ -2389,7 +2702,11 @@ mod tests {
         }
     }
 
-    fn mock_serve_one(stream: &mut std::net::TcpStream, responses: &Mutex<VecDeque<serde_json::Value>>) {
+    fn mock_serve_one(
+        stream: &mut std::net::TcpStream,
+        responses: &Mutex<VecDeque<serde_json::Value>>,
+        requests: &Mutex<Vec<String>>,
+    ) {
         use std::io::{Read, Write};
         stream.set_read_timeout(Some(Duration::from_millis(500))).ok();
         // Read the request head, then its body if a Content-Length is set, so
@@ -2424,13 +2741,18 @@ mod tests {
                 .and_then(|line| line.split_once(':').map(|(_, value)| value.trim().to_owned()))
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0);
-            let mut body_len = head.len() - end;
-            while body_len < content_length {
+            let mut body = head[end..].to_vec();
+            while body.len() < content_length {
                 match stream.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => body_len += n,
+                    Ok(n) => body.extend_from_slice(&chunk[..n]),
                 }
             }
+            let method = head_str.split_whitespace().next().unwrap_or("?");
+            requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(format!("{method} {path} {}", String::from_utf8_lossy(&body)));
         }
         let body = if path.contains("/login") {
             responses
@@ -2465,6 +2787,112 @@ mod tests {
             "device_id": device_id,
             "refresh_token": format!("rft-{device_id}"),
         })
+    }
+
+    #[test]
+    fn a_token_login_sends_the_token_and_asks_for_a_refresh_token() {
+        let request = login_request(LoginMethod::Token { token: "sso-once" }, "Diddy");
+        assert!(request.refresh_token);
+        match &request.login_info {
+            LoginInfo::Token(token) => assert_eq!(token.token, "sso-once"),
+            other => panic!("expected a token login, got {other:?}"),
+        }
+        assert!(password_login_request("a", "pw", "d").refresh_token);
+    }
+
+    #[test]
+    fn login_flows_list_types_and_sso_providers() {
+        use matrix_sdk::ruma::api::client::session::get_login_types::v3::LoginType;
+        let types: Vec<LoginType> = serde_json::from_value(json!([
+            { "type": "m.login.password" },
+            { "type": "m.login.sso", "identity_providers": [
+                { "id": "oidc-github", "name": "GitHub" },
+                { "id": "oidc-google", "name": "Google" }
+            ]},
+            { "type": "m.login.token" }
+        ]))
+        .unwrap();
+        let flows = login_flows_of("https://hs.example".into(), &types);
+        assert_eq!(flows.flows, ["m.login.password", "m.login.sso", "m.login.token"]);
+        assert_eq!(
+            flows.identity_providers,
+            [
+                IdentityProvider { id: "oidc-github".into(), name: "GitHub".into() },
+                IdentityProvider { id: "oidc-google".into(), name: "Google".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn secrets_are_redacted_from_error_texts() {
+        assert_eq!(redact_secret("bad key EsTc abcd", " EsTc abcd "), "bad key [redacted]");
+        assert_eq!(redact_secret("nothing", ""), "nothing");
+    }
+
+    #[tokio::test]
+    async fn a_token_login_creates_the_session_like_a_password_login() {
+        let mock = MockHomeserver::start(vec![login_response("@alice:example.com", "DEV-T1")]);
+        let base = temp_dir("token-login");
+        let state = BackendState::default();
+        let info = backend_login_token(&state, &base, &mock.url, "loginToken123", "Diddy")
+            .await
+            .expect("token login");
+        assert_eq!(info.user_id, "@alice:example.com");
+        assert_eq!(info.session, 1);
+        let login = mock
+            .requests()
+            .into_iter()
+            .find(|r| r.starts_with("POST") && r.contains("/login"))
+            .expect("a login request");
+        assert!(login.contains("\"type\":\"m.login.token\""), "{login}");
+        assert!(login.contains("\"refresh_token\":true"), "{login}");
+        assert!(store_dir_at(&base, &mock.url, "@alice:example.com").unwrap().exists());
+        backend_logout(&state, true).await.expect("logout");
+    }
+
+    #[tokio::test]
+    async fn a_local_logout_deletes_the_store_without_asking_the_server() {
+        let mock = MockHomeserver::start(vec![
+            login_response("@alice:example.com", "DEV-L1"),
+            login_response("@alice:example.com", "DEV-L2"),
+        ]);
+        let base = temp_dir("local-logout");
+        let state = BackendState::default();
+        let dir = store_dir_at(&base, &mock.url, "@alice:example.com").unwrap();
+
+        run_login(&state, &base, &mock.url, "@alice:example.com", "pw", "d").await.expect("login");
+        backend_logout(&state, true).await.expect("local logout");
+        assert!(!dir.exists(), "the local store is gone");
+        assert!(
+            !mock.requests().iter().any(|r| r.contains("/logout")),
+            "a local logout never tells the server"
+        );
+
+        run_login(&state, &base, &mock.url, "@alice:example.com", "pw", "d").await.expect("login again");
+        backend_logout(&state, false).await.expect("server logout");
+        assert!(!dir.exists());
+        assert!(mock.requests().iter().any(|r| r.starts_with("POST") && r.contains("/logout")));
+    }
+
+    #[tokio::test]
+    async fn login_flows_resolve_the_homeserver_and_list_the_flows() {
+        let mock = MockHomeserver::start(vec![json!({
+            "flows": [{ "type": "m.login.password" }, { "type": "m.login.sso" }]
+        })]);
+        let flows = backend_login_flows(&mock.url).await.expect("flows");
+        assert_eq!(flows.homeserver, normalize_homeserver(&mock.url).unwrap());
+        assert_eq!(flows.flows, ["m.login.password", "m.login.sso"]);
+    }
+
+    #[tokio::test]
+    async fn encryption_and_recovery_need_a_session() {
+        let state = BackendState::default();
+        assert_eq!(backend_encryption_state(&state).await.unwrap_err(), "backend not started");
+        assert_eq!(backend_recover(&state, "key").await.unwrap_err(), "backend not started");
+        assert_eq!(
+            backend_bootstrap_cross_signing(&state, Some("pw")).await.unwrap_err(),
+            "backend not started"
+        );
     }
 
     #[tokio::test]
