@@ -2,6 +2,7 @@
 //! stdio protocol of the `diddy-backend` sidecar ([`protocol`]). No shell
 //! dependency — the Electron shell spawns the sidecar (docs/rust-backend.md).
 
+mod account;
 pub mod backend;
 mod diag;
 pub mod media;
