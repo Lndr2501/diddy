@@ -1,6 +1,6 @@
 import React from 'react';
 import { useParams } from 'react-router-dom';
-import { useNativeSession } from '../../../hooks/useNativeSession';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
 import { NativeRoomView } from './NativeRoomView';
 
 /**

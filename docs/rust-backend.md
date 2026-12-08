@@ -453,6 +453,35 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   (Startzeit, gleichzeitige Requests, Speicher) und das Nachladen älterer
   UTD-Seiten nach `room_keys` (bisher nur die neueste Seite).
 
+## Chatansicht auf der nativen Sitzung (Timeline und Composer)
+
+Mit `useNativeSession()` (nur auf dem Rust-Pfad) zeigt `NativeRoomView`
+(`cinny/src/app/features/room/native/`) den Raum; auf dem JS-Pfad bleibt `Room`/`RoomTimeline` unverändert.
+
+- **Entscheidung:** eine native Variante statt eines Adapters. `RoomTimeline.tsx` (2400 Zeilen) und
+  `RoomInput.tsx` hängen an `Room`, `MatrixEvent` und `useMatrixClient`; ein Adapter müsste beide
+  Objektmodelle nachbauen. Wiederverwendet werden die Darstellungsbausteine (`MessageBase`,
+  `ModernLayout`/`Compact`/`Bubble`, `RenderBody`, `Reaction`, `ReplyLayout`, `CustomEditor` samt
+  Markdown→HTML). Dafür wurden `getReactCustomHtmlParser` und `Reaction` so geöffnet, dass `mx` fehlen darf.
+- **Daten:** `nativeTimelineView.ts` faltet die flache Ereignisliste des Sidecars in Anzeigeobjekte:
+  Edits (letzte Fassung desselben Absenders), Reaktionen (je Schlüssel, entfernte weg), Redactions,
+  Antworten (Fallback-Zitat entfernt, Vorschau des Ziels), Medien-Quelle für `backend_media_download`,
+  „nicht entschlüsselbar“. Zustand, Paginierung, Local Echo und Raumwechsel-Schutz bleiben in
+  `nativeRoomTimeline.ts`, das sich pro Sitzung teilen lässt (`sharedNativeTimeline`).
+- **Senden:** `send` (Text), `sendContent` (HTML, Emote, Antwort; `backend_send_event` mit Transaktions-ID),
+  `edit`, `react`/`unreact`, `redact`. Hintergrundfehler (Sync-Refresh, Raumliste) landen in
+  `lastError`, Fehler von Sendungen am Echo (`error`), alle anderen weisen den Aufruf ab; die Ansicht zeigt sie.
+- **Composer** (`nativeComposer.ts`): `buildTextContent` (`/me`, `/notice`, `/shrug`, `/tableflip`, `/unflip`),
+  Tippen (`NativeTypingNotifier`, 5 s wie bisher, nicht bei `hideActivity`) und Lesebestätigung
+  (`NativeReceiptSender`, nur wenn das neueste Ereignis sichtbar und das Fenster aktiv ist;
+  `m.read.private` bei `hideActivity`).
+- **Routen:** `nativeRoomRoutes.tsx` hängt `/home/:room`, `/direct/:room` und `/:space/:room` vor die
+  Bereichs-Platzhalter in `nativeRoutes.tsx`.
+- **Offen:** Threads (Nachrichten im Thread stehen in der Hauptliste), Anhänge senden, Mentions,
+  Emoji-Board und Sticker im Composer, Anzeige fremder Tipp- und Lesezustände, Profilnamen und Avatare
+  (kommen mit den Mitgliedern), Löschen fremder Nachrichten (braucht Rechte), Raumalias in der URL,
+  Edits, die nur ein `m.new_content` ohne Präfix tragen (der Sidecar liefert nur `body`).
+
 ## Medien und Anhänge (#298)
 
 - **Transport:** Eine Datei passt nie in eine Protokollzeile (16 MiB). Der

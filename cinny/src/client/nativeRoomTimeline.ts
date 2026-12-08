@@ -59,7 +59,13 @@ export type LocalEcho = {
 };
 
 /** The last failure of a background read (sync refresh, room list), for the view to show. */
-export type TimelineFailure = { code: string; message: string; retryable: boolean };
+export type TimelineFailure = {
+  code: string;
+  message: string;
+  retryable: boolean;
+  /** Which read failed: the open room's messages or the room list. A success clears its own source only. */
+  source: 'messages' | 'rooms';
+};
 
 export type NativeRoomTimelineState = NativeTimelineState & {
   /** Token for the page before the oldest loaded message; `null` at the start of the room. */
@@ -139,7 +145,8 @@ export class NativeRoomTimeline {
 
   async loadRooms(): Promise<void> {
     const rooms = await this.session.call<BackendRoom[]>('backend_rooms');
-    this.set({ ...this.state, ...applyRoomList(this.state, rooms), lastError: null });
+    const cleared = this.state.lastError?.source === 'rooms' ? { lastError: null } : {};
+    this.set({ ...this.state, ...applyRoomList(this.state, rooms), ...cleared });
   }
 
   /** Opens a room: the newest page, unless it is loaded already. */
@@ -321,7 +328,7 @@ export class NativeRoomTimeline {
       const active = this.state.activeRoomId;
       if (active && event.roomIds.includes(active)) this.refreshNewest(active);
       if (event.roomIds.length || event.invitedRoomIds?.length || event.leftRoomIds?.length) {
-        this.loadRooms().catch((err) => this.fail(err));
+        this.loadRooms().catch((err) => this.fail(err, 'rooms'));
       }
     } else if (event.type === 'room_keys') {
       const active = this.state.activeRoomId;
@@ -331,16 +338,21 @@ export class NativeRoomTimeline {
   }
 
   private refreshNewest(roomId: string) {
-    this.fetchPage(roomId, null, false).catch((err) => this.fail(err));
+    this.fetchPage(roomId, null, false).catch((err) => this.fail(err, 'messages'));
   }
 
   /** A failed read nobody awaits: kept for the view. A replaced session's answer is not a failure. */
-  private fail(err: unknown) {
+  private fail(err: unknown, source: TimelineFailure['source']) {
     const error = asNativeError(err);
     if (error.code === 'stale_session') return;
     this.set({
       ...this.state,
-      lastError: { code: error.code, message: error.message, retryable: error.retryable },
+      lastError: {
+        code: error.code,
+        message: error.message,
+        retryable: error.retryable,
+        source,
+      },
     });
   }
 
@@ -367,7 +379,7 @@ export class NativeRoomTimeline {
         updatesHasMore: false,
       });
       if (merged === this.state) return false;
-      const recovered = this.state.lastError ? { lastError: null } : {};
+      const recovered = this.state.lastError?.source === 'messages' ? { lastError: null } : {};
       const hasCursor = Object.prototype.hasOwnProperty.call(this.state.prevBatchByRoom, roomId);
       const moveCursor = history || !hasCursor;
       this.set({
