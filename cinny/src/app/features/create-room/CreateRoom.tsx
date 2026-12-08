@@ -23,7 +23,9 @@ import {
   knockSupported,
   restrictedSupported,
 } from '../../utils/matrix';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { useNativeRoomListStore } from '../../hooks/useNativeRoomList';
 import { millisecondsToMinutes, replaceSpaceWithDash } from '../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useCapabilities } from '../../hooks/useCapabilities';
@@ -31,6 +33,7 @@ import { useAlive } from '../../hooks/useAlive';
 import { ErrorCode } from '../../cs-errorcode';
 import {
   AdditionalCreatorInput,
+  buildCreateRoomOptions,
   createRoom,
   CreateRoomAliasInput,
   CreateRoomData,
@@ -73,7 +76,9 @@ export function CreateRoomForm({
   onCreate,
 }: CreateRoomFormProps) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeStore = useNativeRoomListStore();
+  const mx = useMatrixClientOptional();
   const alive = useAlive();
 
   const capabilities = useCapabilities();
@@ -110,7 +115,24 @@ export function CreateRoomForm({
   };
 
   const [createState, create] = useAsyncCallback<string, Error | MatrixError, [CreateRoomData]>(
-    useCallback((data) => createRoom(mx, data), [mx])
+    useCallback(
+      (data) => {
+        if (nativeSession) {
+          if (!nativeStore) return Promise.reject(new Error('Native room list is not ready'));
+          const { room_version: _ignoredVersion, ...opts } = buildCreateRoomOptions(data, {
+            includeParentState: false,
+          });
+          // Only include room_version when the server actually announced capabilities.
+          const options = roomVersions?.default
+            ? { ...opts, room_version: data.version }
+            : opts;
+          return nativeStore.createRoom(options, data.parent?.roomId);
+        }
+        if (!mx) return Promise.reject(new Error('MatrixClient not initialized!'));
+        return createRoom(mx, data);
+      },
+      [nativeSession, nativeStore, mx, roomVersions?.default]
+    )
   );
   const loading = createState.status === AsyncStatus.Loading;
   const error = createState.status === AsyncStatus.Error ? createState.error : undefined;

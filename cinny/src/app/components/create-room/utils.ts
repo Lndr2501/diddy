@@ -111,14 +111,17 @@ export type CreateRoomData = {
   allowFederation: boolean;
   additionalCreators?: string[];
 };
-export const createRoom = async (mx: MatrixClient, data: CreateRoomData): Promise<string> => {
+export const buildCreateRoomOptions = (
+  data: CreateRoomData,
+  opts?: { includeParentState?: boolean }
+): ICreateRoomOpts => {
   const initialState: ICreateRoomStateEvent[] = [];
 
   if (data.encryption) {
     initialState.push(createRoomEncryptionState());
   }
 
-  if (data.parent) {
+  if (data.parent && opts?.includeParentState !== false) {
     initialState.push(createRoomParentState(data.parent));
   }
 
@@ -147,6 +150,11 @@ export const createRoom = async (mx: MatrixClient, data: CreateRoomData): Promis
     options.power_level_content_override = createSpacePowerLevelsOverride();
   }
 
+  return options;
+};
+
+export const createRoom = async (mx: MatrixClient, data: CreateRoomData): Promise<string> => {
+  const options = buildCreateRoomOptions(data);
   const result = await mx.createRoom(options);
 
   if (data.parent) {

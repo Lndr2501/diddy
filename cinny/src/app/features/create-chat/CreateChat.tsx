@@ -5,7 +5,9 @@ import { useNavigate } from 'react-router-dom';
 import { SettingTile } from '../../components/setting-tile';
 import { SequenceCard } from '../../components/sequence-card';
 import { addRoomIdToMDirect, isUserId } from '../../utils/matrix';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { useNativeRoomListStore } from '../../hooks/useNativeRoomList';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { ErrorCode } from '../../cs-errorcode';
 import { millisecondsToMinutes } from '../../utils/common';
@@ -19,7 +21,9 @@ type CreateChatProps = {
 };
 export function CreateChat({ defaultUserId }: CreateChatProps) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeStore = useNativeRoomListStore();
+  const mx = useMatrixClientOptional();
   const alive = useAlive();
   const navigate = useNavigate();
 
@@ -29,6 +33,11 @@ export function CreateChat({ defaultUserId }: CreateChatProps) {
   const [createState, create] = useAsyncCallback<string, Error | MatrixError, [string, boolean]>(
     useCallback(
       async (userId, encrypted) => {
+        if (nativeSession) {
+          if (!nativeStore) throw new Error('Native room list is not ready');
+          return nativeStore.createDirectRoom(userId, encrypted);
+        }
+        if (!mx) throw new Error('MatrixClient not initialized!');
         const initialState: ICreateRoomStateEvent[] = [];
 
         if (encrypted) initialState.push(createRoomEncryptionState());
@@ -45,7 +54,7 @@ export function CreateChat({ defaultUserId }: CreateChatProps) {
 
         return result.room_id;
       },
-      [mx]
+      [nativeSession, nativeStore, mx]
     )
   );
   const loading = createState.status === AsyncStatus.Loading;

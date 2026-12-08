@@ -1,8 +1,9 @@
-import { ReactNode, useCallback, useState } from 'react';
+import React, { ReactNode, useCallback, useState } from 'react';
 import { MatrixClient, Room } from 'matrix-js-sdk';
 import { useQuery } from '@tanstack/react-query';
 import { IHierarchyRoom } from 'matrix-js-sdk/lib/@types/spaces';
 import { useMatrixClient } from '../hooks/useMatrixClient';
+import { useNativeSession } from '../hooks/useMatrixSession';
 import { LocalRoomSummary, useLocalRoomSummary } from '../hooks/useLocalRoomSummary';
 import { AsyncState, AsyncStatus } from '../hooks/useAsyncCallback';
 
@@ -13,7 +14,7 @@ type RoomSummaryLoaderProps = {
   children: (roomSummary?: IRoomSummary) => ReactNode;
 };
 
-export function RoomSummaryLoader({ roomIdOrAlias, children }: RoomSummaryLoaderProps) {
+function JsRoomSummaryLoader({ roomIdOrAlias, children }: RoomSummaryLoaderProps) {
   const mx = useMatrixClient();
 
   const fetchSummary = useCallback(() => mx.getRoomSummary(roomIdOrAlias), [mx, roomIdOrAlias]);
@@ -24,6 +25,14 @@ export function RoomSummaryLoader({ roomIdOrAlias, children }: RoomSummaryLoader
   });
 
   return children(data);
+}
+
+export function RoomSummaryLoader(props: RoomSummaryLoaderProps) {
+  const nativeSession = useNativeSession();
+  if (nativeSession) {
+    return props.children(undefined);
+  }
+  return <JsRoomSummaryLoader {...props} />;
 }
 
 export function LocalRoomSummaryLoader({

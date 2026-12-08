@@ -3,7 +3,9 @@ import { useParams } from 'react-router-dom';
 import { useAtom, useAtomValue } from 'jotai';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { IsDirectRoomProvider, RoomProvider } from '../../../hooks/useRoom';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import { useNativeRoomAdapter } from '../../../hooks/useNativeRoomList';
 import { JoinBeforeNavigate } from '../../../features/join-before-navigate';
 import { useSpace } from '../../../hooks/useSpace';
 import { getAllParents, getSpaceChildren } from '../../../utils/room';
@@ -15,7 +17,9 @@ import { settingsAtom } from '../../../state/settings';
 import { useSetting } from '../../../state/hooks/settings';
 
 export function SpaceRouteRoomProvider({ children }: { children: ReactNode }) {
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const getNativeRoom = useNativeRoomAdapter();
+  const mx = useMatrixClientOptional();
   const space = useSpace();
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [directsInSpaces] = useSetting(settingsAtom, 'showDirectsInSpaces');
@@ -26,7 +30,7 @@ export function SpaceRouteRoomProvider({ children }: { children: ReactNode }) {
   const { roomIdOrAlias, eventId } = useParams();
   const viaServers = useSearchParamsViaServers();
   const roomId = useSelectedRoom();
-  const room = mx.getRoom(roomId);
+  const room = nativeSession ? getNativeRoom(roomId) : mx?.getRoom(roomId) ?? undefined;
 
   if (!room || !allRooms.includes(room.roomId)) {
     // room is not joined

@@ -454,6 +454,7 @@ export class NativeSession implements DesktopMatrixSession {
       roomIds: (delta.rooms ?? []).map((room) => room.roomId),
       ...(delta.invitedRoomIds?.length ? { invitedRoomIds: delta.invitedRoomIds } : {}),
       ...(delta.leftRoomIds?.length ? { leftRoomIds: delta.leftRoomIds } : {}),
+      ...(delta.ephemeral?.length ? { ephemeral: delta.ephemeral } : {}),
     });
   }
 

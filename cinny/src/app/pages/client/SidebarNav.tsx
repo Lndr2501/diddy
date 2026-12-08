@@ -18,9 +18,11 @@ import {
 } from './sidebar';
 import { CreateTab } from './sidebar/CreateTab';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { useNativeSession } from '../../hooks/useMatrixSession';
 
 export function SidebarNav() {
   const screenSize = useScreenSizeContext();
+  const nativeSession = useNativeSession();
   const scrollRef = useRef<HTMLDivElement>(null);
 
   return (
@@ -41,15 +43,17 @@ export function SidebarNav() {
           </Scroll>
         }
         sticky={
-          <>
-            <SidebarStackSeparator />
-            <SidebarStack>
-              <PluginsTab />
-              {/* on larger screens the search field in the header does the same */}
-              {screenSize === ScreenSize.Mobile && <SearchTab />}
-              <UnverifiedTab />
-            </SidebarStack>
-          </>
+          nativeSession ? undefined : (
+            <>
+              <SidebarStackSeparator />
+              <SidebarStack>
+                <PluginsTab />
+                {/* on larger screens the search field in the header does the same */}
+                {screenSize === ScreenSize.Mobile && <SearchTab />}
+                <UnverifiedTab />
+              </SidebarStack>
+            </>
+          )
         }
       />
     </Sidebar>

@@ -67,13 +67,27 @@ import { RoomAvatar } from '../../../components/room-avatar';
 import { nameInitials, randomStr } from '../../../utils/common';
 import {
   ISidebarFolder,
+  InCinnySpacesContent,
   SidebarItems,
   TSidebarItem,
   makeCinnySpacesContent,
+  parseNativeSidebar,
   parseSidebar,
   sidebarItemWithout,
   useSidebarItems,
 } from '../../../hooks/useSidebarItems';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import {
+  useNativeAvatarUrl,
+  useNativeRoomAdapter,
+  useNativeRoomListState,
+  useNativeRoomListStore,
+} from '../../../hooks/useNativeRoomList';
+import {
+  canonicalAliasOrRoomId,
+  getAllAncestors,
+  roomDisplayName,
+} from '../../../../client/nativeRoomListStore';
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
@@ -628,7 +642,7 @@ function ClosedSpaceFolder({
 type SpaceTabsProps = {
   scrollRef: RefObject<HTMLDivElement>;
 };
-export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
+function JsSpaceTabs({ scrollRef }: SpaceTabsProps) {
   const navigate = useNavigate();
   const mx = useMatrixClient();
   const screenSize = useScreenSizeContext();
@@ -887,4 +901,584 @@ export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
       </SidebarStack>
     </>
   );
+}
+
+const NativeSpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
+  ({ room, requestClose, onUnpin }, ref) => {
+    const { t } = useTranslation();
+    const store = useNativeRoomListStore();
+    const nativeState = useNativeRoomListState();
+    const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+    const [invitePrompt, setInvitePrompt] = useState(false);
+
+    const allChild = useMemo(() => {
+      if (!nativeState) return [];
+      const result: string[] = [];
+      Object.values(nativeState.roomsById).forEach((candidate) => {
+        if (candidate.isSpace) return;
+        if (getAllAncestors(nativeState.roomToParents, candidate.roomId).has(room.roomId)) {
+          result.push(candidate.roomId);
+        }
+      });
+      return result;
+    }, [nativeState, room.roomId]);
+
+    const unread = useRoomsUnread(allChild, roomToUnreadAtom);
+
+    const handleMarkAsRead = () => {
+      allChild.forEach((childRoomId) => {
+        store?.markAsRead(childRoomId, hideActivity).catch(() => undefined);
+      });
+      requestClose();
+    };
+
+    const handleUnpin = () => {
+      onUnpin?.(room.roomId);
+      requestClose();
+    };
+
+    const handleCopyLink = () => {
+      const roomIdOrAlias = nativeState
+        ? canonicalAliasOrRoomId(nativeState.roomsById, room.roomId)
+        : room.roomId;
+      copyToClipboard(getMatrixToRoom(roomIdOrAlias));
+      requestClose();
+    };
+
+    return (
+      <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
+        {invitePrompt && room && (
+          <InviteUserPrompt
+            room={room}
+            requestClose={() => {
+              setInvitePrompt(false);
+              requestClose();
+            }}
+          />
+        )}
+        <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+          <MenuItem
+            onClick={handleMarkAsRead}
+            size="300"
+            after={<Icon size="100" src={Icons.CheckTwice} />}
+            radii="300"
+            disabled={!unread}
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              {t('nav.spaceTabs.markAsRead')}
+            </Text>
+          </MenuItem>
+          {onUnpin && (
+            <MenuItem
+              size="300"
+              radii="300"
+              onClick={handleUnpin}
+              after={<Icon size="100" src={Icons.Pin} />}
+            >
+              <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                {t('nav.spaceTabs.unpin')}
+              </Text>
+            </MenuItem>
+          )}
+        </Box>
+        <Line variant="Surface" size="300" />
+        <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+          <MenuItem
+            onClick={() => setInvitePrompt(true)}
+            variant="Primary"
+            fill="None"
+            size="300"
+            after={<Icon size="100" src={Icons.UserPlus} />}
+            radii="300"
+            aria-pressed={invitePrompt}
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              {t('nav.spaceTabs.invite')}
+            </Text>
+          </MenuItem>
+          <MenuItem
+            onClick={handleCopyLink}
+            size="300"
+            after={<Icon size="100" src={Icons.Link} />}
+            radii="300"
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              {t('nav.spaceTabs.copyLink')}
+            </Text>
+          </MenuItem>
+        </Box>
+      </Menu>
+    );
+  }
+);
+
+function NativeSpaceAvatar({
+  roomId,
+  name,
+  mxcUrl,
+  folder,
+}: {
+  roomId: string;
+  name: string;
+  mxcUrl?: string | null;
+  folder?: boolean;
+}) {
+  const src = useNativeAvatarUrl(mxcUrl, 96);
+  return (
+    <RoomAvatar
+      roomId={roomId}
+      src={src}
+      alt={name}
+      renderFallback={() => <Text size={folder ? 'H6' : 'H4'}>{nameInitials(name, 2)}</Text>}
+    />
+  );
+}
+
+function NativeFolderSpaceAvatar({
+  roomId,
+  name,
+  mxcUrl,
+}: {
+  roomId: string;
+  name: string;
+  mxcUrl?: string | null;
+}) {
+  const src = useNativeAvatarUrl(mxcUrl, 96);
+  return (
+    <SidebarAvatar size="200" radii="300">
+      <RoomAvatar
+        roomId={roomId}
+        src={src}
+        alt={name}
+        renderFallback={() => (
+          <Text size="Inherit">
+            <b>{nameInitials(name, 2)}</b>
+          </Text>
+        )}
+      />
+    </SidebarAvatar>
+  );
+}
+
+function NativeSpaceTab({
+  space,
+  selected,
+  onClick,
+  folder,
+  onDragging,
+  disabled,
+  onUnpin,
+}: SpaceTabProps) {
+  const { t } = useTranslation();
+  const nativeState = useNativeRoomListState();
+  const targetRef = useRef<HTMLDivElement>(null);
+
+  const spaceDraggable: SidebarDraggable = useMemo(
+    () => (folder ? { folder, spaceId: space.roomId } : space.roomId),
+    [folder, space]
+  );
+
+  useDraggableItem(spaceDraggable, targetRef, onDragging);
+  const dropState = useDropTarget(spaceDraggable, targetRef);
+  const dropType = dropState?.type;
+  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+
+  const handleContextMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    evt.preventDefault();
+    const cords = evt.currentTarget.getBoundingClientRect();
+    setMenuAnchor((currentState) => (currentState ? undefined : cords));
+  };
+
+  return (
+    <RoomUnreadProvider roomId={space.roomId}>
+      {(unread) => {
+        let tooltip: string | undefined = space.name;
+        if (disabled) {
+          tooltip = undefined;
+        } else if (unread?.from?.size && nativeState) {
+          tooltip = t('nav.spaceTabs.unreadIn', {
+            channels: Array.from(unread.from)
+              .map((roomId) => {
+                const r = nativeState.roomsById[roomId];
+                return r ? roomDisplayName(r) : roomId;
+              })
+              .join(', '),
+          });
+        }
+        return (
+          <SidebarItem
+            active={selected}
+            ref={targetRef}
+            aria-disabled={disabled}
+            data-drop-child={dropType === 'make-child'}
+            data-drop-above={dropType === 'reorder-above'}
+            data-drop-below={dropType === 'reorder-below'}
+            data-inside-folder={!!folder}
+          >
+            <SidebarItemTooltip tooltip={tooltip}>
+              {(triggerRef) => (
+                <SidebarAvatar
+                  as="button"
+                  data-id={space.roomId}
+                  ref={triggerRef}
+                  size={folder ? '300' : '400'}
+                  onClick={onClick}
+                  onContextMenu={handleContextMenu}
+                >
+                  <NativeSpaceAvatar
+                    roomId={space.roomId}
+                    name={space.name}
+                    mxcUrl={space.getMxcAvatarUrl()}
+                    folder={!!folder}
+                  />
+                </SidebarAvatar>
+              )}
+            </SidebarItemTooltip>
+            {unread && (
+              <SidebarItemBadge hasCount={unread.total > 0}>
+                <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+              </SidebarItemBadge>
+            )}
+            {menuAnchor && (
+              <PopOut
+                anchor={menuAnchor}
+                position="Right"
+                align="Start"
+                content={
+                  <FocusTrap
+                    focusTrapOptions={{
+                      initialFocus: false,
+                      returnFocusOnDeactivate: false,
+                      onDeactivate: () => setMenuAnchor(undefined),
+                      clickOutsideDeactivates: true,
+                      isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                      isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                      escapeDeactivates: stopPropagation,
+                    }}
+                  >
+                    <NativeSpaceMenu
+                      room={space}
+                      requestClose={() => setMenuAnchor(undefined)}
+                      onUnpin={onUnpin}
+                    />
+                  </FocusTrap>
+                }
+              />
+            )}
+          </SidebarItem>
+        );
+      }}
+    </RoomUnreadProvider>
+  );
+}
+
+function NativeClosedSpaceFolder({
+  folder,
+  selected,
+  onOpen,
+  onDragging,
+  disabled,
+}: ClosedSpaceFolderProps) {
+  const { t } = useTranslation();
+  const nativeState = useNativeRoomListState();
+  const handlerRef = useRef<HTMLDivElement>(null);
+
+  const spaceDraggable: FolderDraggable = useMemo(() => ({ folder }), [folder]);
+  useDraggableItem(spaceDraggable, handlerRef, onDragging);
+  const dropState = useDropTarget(spaceDraggable, handlerRef);
+  const dropType = dropState?.type;
+
+  const tooltipName =
+    folder.name ??
+    folder.content
+      .map((id) => {
+        const room = nativeState?.roomsById[id];
+        return room ? roomDisplayName(room) : '';
+      })
+      .join(', ') ??
+    t('nav.spaceTabs.unnamed');
+
+  return (
+    <RoomsUnreadProvider rooms={folder.content}>
+      {(unread) => (
+        <SidebarItem
+          active={selected}
+          ref={handlerRef}
+          aria-disabled={disabled}
+          data-drop-child={dropType === 'make-child'}
+          data-drop-above={dropType === 'reorder-above'}
+          data-drop-below={dropType === 'reorder-below'}
+        >
+          <SidebarItemTooltip tooltip={disabled ? undefined : tooltipName}>
+            {(tooltipRef) => (
+              <SidebarFolder data-id={folder.id} as="button" ref={tooltipRef} onClick={onOpen}>
+                {folder.content.map((sId) => {
+                  const summary = nativeState?.roomsById[sId];
+                  if (!summary) return null;
+                  return (
+                    <NativeFolderSpaceAvatar
+                      key={sId}
+                      roomId={summary.roomId}
+                      name={roomDisplayName(summary)}
+                      mxcUrl={summary.avatarUrl}
+                    />
+                  );
+                })}
+              </SidebarFolder>
+            )}
+          </SidebarItemTooltip>
+          {unread && (
+            <SidebarItemBadge hasCount={unread.total > 0}>
+              <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+            </SidebarItemBadge>
+          )}
+        </SidebarItem>
+      )}
+    </RoomsUnreadProvider>
+  );
+}
+
+function NativeSpaceTabs({ scrollRef }: SpaceTabsProps) {
+  const navigate = useNavigate();
+  const store = useNativeRoomListStore();
+  const nativeState = useNativeRoomListState();
+  const getRoomAdapter = useNativeRoomAdapter();
+  const screenSize = useScreenSizeContext();
+  const navToActivePath = useAtomValue(useNavToActivePathAtom());
+  const [openedFolder, setOpenedFolder] = useAtom(useOpenedSidebarFolderAtom());
+  const [draggingItem, setDraggingItem] = useState<SidebarDraggable>();
+
+  const orphanSpaces = useMemo(
+    () => (nativeState ? [...nativeState.orphanSpaceIds] : []),
+    [nativeState]
+  );
+
+  const sidebarItems = useMemo(
+    () =>
+      nativeState
+        ? parseNativeSidebar(
+            nativeState.roomsById,
+            orphanSpaces,
+            nativeState.cinnySpacesContent as InCinnySpacesContent | null
+          )
+        : [],
+    [nativeState, orphanSpaces]
+  );
+
+  useDnDMonitor(
+    scrollRef,
+    setDraggingItem,
+    useCallback(
+      (item, containerItem, instructionType) => {
+        if (!store || !nativeState) return;
+        const newItems: SidebarItems = [];
+
+        const matchDest = (sI: TSidebarItem, dI: SidebarDraggable): boolean => {
+          if (typeof sI === 'string' && typeof dI === 'string') return sI === dI;
+          if (typeof sI === 'object' && typeof dI === 'object') return sI.id === dI.folder.id;
+          return false;
+        };
+        const itemAsFolderContent = (i: SidebarDraggable): string[] => {
+          if (typeof i === 'string') return [i];
+          if (i.spaceId) return [i.spaceId];
+          return [...i.folder.content];
+        };
+
+        sidebarItems.forEach((i) => {
+          const sameFolders =
+            typeof item === 'object' &&
+            typeof containerItem === 'object' &&
+            item.folder.id === containerItem.folder.id;
+
+          if (!sameFolders && matchDest(i, item)) {
+            if (typeof item === 'object' && item.spaceId) {
+              const folderContent = item.folder.content.filter((s) => s !== item.spaceId);
+              if (folderContent.length === 0) {
+                setOpenedFolder({ type: 'DELETE', id: item.folder.id });
+                return;
+              }
+              newItems.push({ ...item.folder, content: folderContent });
+            }
+            return;
+          }
+          if (matchDest(i, containerItem)) {
+            if (instructionType === 'make-child') {
+              const child: string[] = itemAsFolderContent(item);
+              if (typeof containerItem === 'string') {
+                newItems.push({ id: randomStr(), content: [containerItem].concat(child) });
+                return;
+              }
+              newItems.push({
+                ...containerItem.folder,
+                content: containerItem.folder.content.concat(child),
+              });
+              return;
+            }
+            if (typeof containerItem === 'object' && containerItem.spaceId) {
+              const child = itemAsFolderContent(item);
+              const newContent: string[] = [];
+              containerItem.folder.content
+                .filter((sId) => !child.includes(sId))
+                .forEach((sId) => {
+                  if (sId === containerItem.spaceId) {
+                    if (instructionType === 'reorder-below') newContent.push(sId, ...child);
+                    if (instructionType === 'reorder-above') newContent.push(...child, sId);
+                    return;
+                  }
+                  newContent.push(sId);
+                });
+              newItems.push({ ...containerItem.folder, content: newContent });
+              return;
+            }
+            if (typeof item === 'string') {
+              if (instructionType === 'reorder-below') newItems.push(i);
+              newItems.push(item);
+              if (instructionType === 'reorder-above') newItems.push(i);
+            } else if (item.spaceId) {
+              if (instructionType === 'reorder-above') newItems.push(item.spaceId);
+              if (sameFolders && typeof i === 'object') {
+                const newI = { ...i, content: i.content.filter((sId) => sId !== item.spaceId) };
+                if (newI.content.length > 0) newItems.push(newI);
+              } else {
+                newItems.push(i);
+              }
+              if (instructionType === 'reorder-below') newItems.push(item.spaceId);
+            } else {
+              if (instructionType === 'reorder-below') newItems.push(i);
+              newItems.push(item.folder);
+              if (instructionType === 'reorder-above') newItems.push(i);
+            }
+            return;
+          }
+          newItems.push(i);
+        });
+
+        const nextContent = {
+          ...(nativeState.cinnySpacesContent ?? {}),
+          sidebar: newItems,
+        };
+        store.saveSidebarSpaces(nextContent).catch(() => undefined);
+      },
+      [store, nativeState, sidebarItems, setOpenedFolder]
+    )
+  );
+
+  const selectedSpaceId = useSelectedSpace();
+
+  const handleSpaceClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    const targetSpaceId = evt.currentTarget.getAttribute('data-id');
+    if (!targetSpaceId || !nativeState) return;
+
+    const spacePath = getSpacePath(targetSpaceId);
+    if (screenSize === ScreenSize.Mobile) {
+      navigate(spacePath);
+      return;
+    }
+
+    const activePath = navToActivePath.get(targetSpaceId);
+    if (activePath && activePath.pathname.startsWith(spacePath)) {
+      navigate(joinPathComponent(activePath));
+      return;
+    }
+
+    navigate(getSpaceLobbyPath(targetSpaceId));
+  };
+
+  const handleFolderToggle: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    const targetFolderId = evt.currentTarget.getAttribute('data-id');
+    if (!targetFolderId) return;
+    setOpenedFolder({
+      type: openedFolder.has(targetFolderId) ? 'DELETE' : 'PUT',
+      id: targetFolderId,
+    });
+  };
+
+  const handleUnpin = useCallback(
+    (roomId: string) => {
+      if (!store || !nativeState || orphanSpaces.includes(roomId)) return;
+      const newItems = sidebarItemWithout(sidebarItems, roomId);
+      store
+        .saveSidebarSpaces({
+          ...(nativeState.cinnySpacesContent ?? {}),
+          sidebar: newItems,
+        })
+        .catch(() => undefined);
+    },
+    [store, nativeState, sidebarItems, orphanSpaces]
+  );
+
+  if (sidebarItems.length === 0) return null;
+  return (
+    <>
+      <SidebarStackSeparator />
+      <SidebarStack>
+        {sidebarItems.map((item) => {
+          if (typeof item === 'object') {
+            if (openedFolder.has(item.id)) {
+              return (
+                <OpenedSpaceFolder key={item.id} folder={item} onClose={handleFolderToggle}>
+                  {item.content.map((sId) => {
+                    const space = getRoomAdapter(sId);
+                    if (!space) return null;
+                    return (
+                      <NativeSpaceTab
+                        key={space.roomId}
+                        space={space}
+                        selected={space.roomId === selectedSpaceId}
+                        onClick={handleSpaceClick}
+                        folder={item}
+                        onDragging={setDraggingItem}
+                        disabled={
+                          typeof draggingItem === 'object'
+                            ? draggingItem.spaceId === space.roomId
+                            : false
+                        }
+                        onUnpin={orphanSpaces.includes(space.roomId) ? undefined : handleUnpin}
+                      />
+                    );
+                  })}
+                </OpenedSpaceFolder>
+              );
+            }
+
+            return (
+              <NativeClosedSpaceFolder
+                key={item.id}
+                folder={item}
+                selected={!!selectedSpaceId && item.content.includes(selectedSpaceId)}
+                onOpen={handleFolderToggle}
+                onDragging={setDraggingItem}
+                disabled={
+                  typeof draggingItem === 'object' ? draggingItem.folder.id === item.id : false
+                }
+              />
+            );
+          }
+
+          const space = getRoomAdapter(item);
+          if (!space) return null;
+
+          return (
+            <NativeSpaceTab
+              key={space.roomId}
+              space={space}
+              selected={space.roomId === selectedSpaceId}
+              onClick={handleSpaceClick}
+              onDragging={setDraggingItem}
+              disabled={typeof draggingItem === 'string' ? draggingItem === space.roomId : false}
+              onUnpin={orphanSpaces.includes(space.roomId) ? undefined : handleUnpin}
+            />
+          );
+        })}
+      </SidebarStack>
+    </>
+  );
+}
+
+export function SpaceTabs(props: SpaceTabsProps) {
+  const nativeSession = useNativeSession();
+  if (nativeSession) {
+    return <NativeSpaceTabs {...props} />;
+  }
+  return <JsSpaceTabs {...props} />;
 }

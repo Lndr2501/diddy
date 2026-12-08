@@ -37,7 +37,9 @@ import { Membership } from '../../../types/matrix/room';
 import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearch';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { useNativeRoomListStore } from '../../hooks/useNativeRoomList';
 import { BreakWord } from '../../styles/Text.css';
 import { useAlive } from '../../hooks/useAlive';
 import { useTranslation } from 'react-i18next';
@@ -56,7 +58,9 @@ type InviteUserProps = {
 };
 export function InviteUserPrompt({ room, requestClose }: InviteUserProps) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeStore = useNativeRoomListStore();
+  const mx = useMatrixClientOptional();
   const alive = useAlive();
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -83,9 +87,15 @@ export function InviteUserPrompt({ room, requestClose }: InviteUserProps) {
   const [inviteState, invite] = useAsyncCallback<void, Error, [string, string | undefined]>(
     useCallback(
       async (userId, reason) => {
+        if (nativeSession) {
+          if (!nativeStore) throw new Error('Native room list is not ready');
+          await nativeStore.inviteUser(room.roomId, userId);
+          return;
+        }
+        if (!mx) throw new Error('MatrixClient not initialized!');
         await mx.invite(room.roomId, userId, reason);
       },
-      [mx, room]
+      [nativeSession, nativeStore, mx, room]
     )
   );
 
