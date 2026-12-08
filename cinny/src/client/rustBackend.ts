@@ -12,10 +12,10 @@
  * commands are not implemented yet and reject (docs/rust-backend.md).
  */
 import { canInvoke, invoke } from '../app/plugins/tauri';
-import type { BackendSyncDelta } from './backendSyncLoop';
+import type { BackendReceiptType, BackendSyncDelta } from './backendSyncLoop';
 import { runBackendSyncLoop } from './backendSyncLoop';
 
-export type { BackendSyncDelta } from './backendSyncLoop';
+export type { BackendReceiptType, BackendRoomEphemeral, BackendSyncDelta } from './backendSyncLoop';
 
 export type BackendSession = {
   userId: string;
@@ -302,3 +302,28 @@ export const onBackendSync = (handler: (delta: BackendSyncDelta) => void): (() =
  * commands are not implemented there yet — see docs/rust-backend.md.
  */
 export const hasBackend = (): boolean => canInvoke();
+
+export type BackendRoomMember = {
+  userId: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  membership: string;
+  /** Room creators can have infinite power starting with room version 12. */
+  powerLevel: number | 'infinite';
+};
+
+export const backendSendReceipt = (
+  roomId: string,
+  eventId: string,
+  receiptType: BackendReceiptType
+): Promise<void> => invoke('backend_send_receipt', { roomId, eventId, receiptType });
+
+/** Starts typing for the given duration (default 4 s), or clears typing. */
+export const backendSetTyping = (
+  roomId: string,
+  typing: boolean,
+  timeoutMs?: number
+): Promise<void> => invoke('backend_set_typing', { roomId, typing, timeoutMs });
+
+export const backendRoomMembers = (roomId: string): Promise<BackendRoomMember[]> =>
+  invoke('backend_room_members', { roomId });

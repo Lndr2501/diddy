@@ -30,6 +30,22 @@ export type BackendToDeviceMessage = {
   content: Record<string, unknown>;
 };
 
+export type BackendReceiptType = 'm.read' | 'm.read.private';
+
+export type BackendRoomEphemeral = {
+  roomId: string;
+  /** Replaces the room's typing list. An empty list clears it. */
+  typingUserIds?: string[];
+  receipts?: Array<{
+    eventId: string;
+    userId: string;
+    receiptType: BackendReceiptType;
+    ts?: number;
+    /** Absent for unthreaded receipts. */
+    threadId?: string;
+  }>;
+};
+
 export type BackendSyncDelta = {
   nextBatch?: string;
   invites?: number;
@@ -48,6 +64,8 @@ export type BackendSyncDelta = {
   toDevice?: BackendToDeviceMessage[];
   /** MatrixRTC / Element Call room events of this sync. */
   rtcEvents?: Array<{ roomId: string; event: Record<string, unknown> }>;
+  /** Rooms with typing or receipt updates in this sync. */
+  ephemeral?: BackendRoomEphemeral[];
 };
 
 export type BackendSyncLoop = {
