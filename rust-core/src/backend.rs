@@ -621,7 +621,7 @@ fn store_is_unusable(error: &ClientBuildError) -> bool {
     )
 }
 
-fn client_of(state: &BackendState) -> Result<Client, String> {
+pub(crate) fn client_of(state: &BackendState) -> Result<Client, String> {
     let inner = inner_of(state)?;
     check_expected_session(&inner)?;
     inner.client.clone().ok_or_else(|| "backend not started".to_string())
@@ -857,13 +857,24 @@ async fn sync_loop(client: Client, feed: Arc<SyncFeed>) {
                             })
                         })
                         .collect();
-                    feed.push(serde_json::json!({
+                    let mut delta = serde_json::json!({
                         "nextBatch": response.next_batch,
                         "invites": response.rooms.invited.len(),
                         "rooms": rooms,
                         "invitedRoomIds": response.rooms.invited.keys().map(|id| id.as_str()).collect::<Vec<_>>(),
                         "leftRoomIds": response.rooms.left.keys().map(|id| id.as_str()).collect::<Vec<_>>(),
-                    }));
+                    });
+                    // Call traffic for the Element Call bridge (#299): to-device messages and
+                    // MatrixRTC room events of this sync.
+                    let to_device = crate::rtc::to_device_deltas(&response.to_device);
+                    if !to_device.is_empty() {
+                        delta["toDevice"] = serde_json::Value::Array(to_device);
+                    }
+                    let rtc = crate::rtc::rtc_room_events(&response.rooms.joined);
+                    if !rtc.is_empty() {
+                        delta["rtcEvents"] = serde_json::Value::Array(rtc);
+                    }
+                    feed.push(delta);
                 }
                 Err(error) => {
                     diag::diag_log(format!("backend: sync error: {}", summarize_sync_error(&error)));
@@ -1078,7 +1089,7 @@ fn chronological(mut summaries: Vec<MessageSummary>) -> Vec<MessageSummary> {
     summaries
 }
 
-fn room_of(state: &BackendState, room_id: &str) -> Result<matrix_sdk::Room, String> {
+pub(crate) fn room_of(state: &BackendState, room_id: &str) -> Result<matrix_sdk::Room, String> {
     let client = client_of(state)?;
     let id: matrix_sdk::ruma::OwnedRoomId = room_id
         .parse()

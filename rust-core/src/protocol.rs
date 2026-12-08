@@ -46,7 +46,7 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 26] = [
+pub const COMMANDS: [&str; 31] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -63,6 +63,11 @@ pub const COMMANDS: [&str; 26] = [
     "backend_media_upload_append",
     "backend_media_upload_finish",
     "backend_send_event",
+    "backend_room_state",
+    "backend_send_state",
+    "backend_redact",
+    "backend_send_to_device",
+    "backend_openid_token",
     "backend_login",
     "backend_restore",
     "backend_whoami",
@@ -236,6 +241,42 @@ struct SendEventArgs {
     content: Value,
     #[serde(default)]
     txn_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoomStateArgs {
+    room_id: String,
+    event_type: String,
+    #[serde(default)]
+    state_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendStateArgs {
+    room_id: String,
+    event_type: String,
+    state_key: String,
+    content: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RedactArgs {
+    room_id: String,
+    event_id: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToDeviceArgs {
+    event_type: String,
+    #[serde(default)]
+    encrypted: bool,
+    messages: crate::rtc::ToDeviceMessages,
 }
 
 #[derive(Deserialize)]
@@ -419,6 +460,24 @@ impl Backend {
                 let a: UploadFinishArgs = parse_args(cmd, args, false)?;
                 backend::backend_media_upload_finish(state, a.handle, a.encrypt).await
             }
+            "backend_room_state" => {
+                let a: RoomStateArgs = parse_args(cmd, args, false)?;
+                to_value(crate::rtc::backend_room_state(state, &a.room_id, &a.event_type, a.state_key.as_deref()).await?)
+            }
+            "backend_send_state" => {
+                let a: SendStateArgs = parse_args(cmd, args, true)?;
+                to_value(crate::rtc::backend_send_state(state, &a.room_id, &a.event_type, &a.state_key, a.content).await?)
+            }
+            "backend_redact" => {
+                let a: RedactArgs = parse_args(cmd, args, false)?;
+                to_value(crate::rtc::backend_redact(state, &a.room_id, &a.event_id, a.reason.as_deref()).await?)
+            }
+            "backend_send_to_device" => {
+                // The contents carry media keys: never quoted in an error.
+                let a: ToDeviceArgs = parse_args(cmd, args, true)?;
+                crate::rtc::backend_send_to_device(state, &a.event_type, a.encrypted, a.messages).await
+            }
+            "backend_openid_token" => crate::rtc::backend_openid_token(state).await,
             "backend_send_event" => {
                 let a: SendEventArgs = parse_args(cmd, args, true)?;
                 to_value(

@@ -175,6 +175,39 @@ export const backendMediaUploadFinish = (
   encrypt: boolean
 ): Promise<BackendMediaSource> => invoke('backend_media_upload_finish', { handle, encrypt });
 
+/** Current state events of a room (one state key, or all of the type). Sidecar only, #299. */
+export const backendRoomState = (
+  roomId: string,
+  eventType: string,
+  stateKey?: string
+): Promise<Array<Record<string, unknown>>> =>
+  invoke('backend_room_state', { roomId, eventType, stateKey });
+
+export const backendSendState = (
+  roomId: string,
+  eventType: string,
+  stateKey: string,
+  content: Record<string, unknown>
+): Promise<string> => invoke('backend_send_state', { roomId, eventType, stateKey, content });
+
+export const backendRedact = (roomId: string, eventId: string, reason?: string): Promise<string> =>
+  invoke('backend_redact', { roomId, eventId, reason });
+
+/** user id → device id (or `*`) → content. Encrypted ones go through Olm; unreachable devices come back. */
+export const backendSendToDevice = (
+  eventType: string,
+  encrypted: boolean,
+  messages: Record<string, Record<string, Record<string, unknown>>>
+): Promise<{ failures: Array<[string, string]> }> =>
+  invoke('backend_send_to_device', { eventType, encrypted, messages });
+
+export const backendOpenIdToken = (): Promise<{
+  access_token: string;
+  token_type: string;
+  matrix_server_name: string;
+  expires_in: number;
+}> => invoke('backend_openid_token');
+
 /** Sends a message-like event; `txnId` makes a retry the same send. */
 export const backendSendEvent = (
   roomId: string,

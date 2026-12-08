@@ -494,6 +494,49 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   Plattenplatz als eigener Fehlerfall und echte Streaming-Downloads ohne
   Pufferung im Sidecar für sehr große Dateien.
 
+## Element Call und MatrixRTC auf der nativen Sitzung (#299)
+
+Das Element-Call-Widget behält seinen eigenen Client. Der Eltern-Client
+liefert ihm über `CallWidgetDriver` Raumstatus, Events, To-Device und OpenID.
+Auf der nativen Sitzung kommen diese Operationen aus dem Sidecar
+(`rust-core/src/rtc.rs`, Seite: `cinny/src/client/nativeRtcTransport.ts`):
+
+| Widget-Operation | Sidecar |
+|---|---|
+| `readRoomState` | `backend_room_state { roomId, eventType, stateKey? }` |
+| `sendEvent` mit State-Key (MatrixRTC-Mitgliedschaft) | `backend_send_state` |
+| `sendEvent` `m.room.redaction` | `backend_redact` |
+| `sendEvent` sonst (z. B. `rtc.notification`) | `backend_send_event` mit Transaktions-ID |
+| `sendToDevice` (Klartext oder verschlüsselt) | `backend_send_to_device { eventType, encrypted, messages }`, Olm pro Inhalt, nicht erreichte Geräte als `failures` |
+| `askOpenID` | `backend_openid_token` |
+| Live-Ereignisse | Sync-Delta `rtcEvents` (Call-Namensräume) und `toDevice` |
+| Verzögerte Events (MSC4140) | noch nicht im Sidecar; der native Pfad meldet sie als nicht unterstützt |
+
+- **Absender:** Bei verschlüsselten To-Device-Nachrichten stammen Absender und
+  Gerät aus Olm, nicht aus dem ungeprüften Umschlag. Raumschlüssel, Secrets
+  und Verifikationsinterna verarbeitet das SDK selbst. Sie gehen nie an die
+  Seite.
+- **Medienschlüssel** (`io.element.call.encryption_keys`) zählen nur, wenn sie
+  verschlüsselt, für diesen Raum und vom beanspruchten Gerät kommen
+  (`member.claimed_device_id` = Olm-Absendergerät). Andere Nachrichten werden
+  verworfen und als Warnung gemeldet (`onWarning`).
+- **Pufferung:** Bis das Widget zuhört, warten To-Device-Nachrichten in einem
+  begrenzten Puffer (200; Überlauf wird gemeldet).
+- **Bindung:** Ein Sitzungswechsel beendet die Brücke. Der Puffer wird
+  geleert und Sendungen werden abgelehnt, sodass Schlüssel einer alten Sitzung
+  nie einen neuen Call erreichen. Eine Sendung, die Geräte nicht erreicht,
+  scheitert sichtbar (`RtcDeliveryError`).
+- **Abnahme Phase 7:** A und B teilen einen verschlüsselten Raum. A liest
+  Mitglieder und Create-Event und sendet eine MatrixRTC-Mitgliedschaft, die B
+  live bekommt. A schickt den Medienschlüssel Olm-verschlüsselt an B's Gerät,
+  und B sieht ihn verschlüsselt, von A's Gerät. A holt ein OpenID-Token.
+  Lokal auf macOS gegen Synapse 1.166.0 grün.
+- **Offen:** verzögerte Events, das Umschalten von `CallWidgetDriver` und
+  `CallEmbed` auf diesen Transport hinter dem Fähigkeitsschalter, die
+  Gerätelisten-Aktualisierung bei Mitgliederwechsel für die Schlüsselrotation
+  im nativen Pfad, ein Zwei-Desktop-Call und der Gegentest mit iOS/Android auf
+  echten Geräten.
+
 ## Element Call
 
 - `CallEmbed` (`cinny/src/app/plugins/call/`) nutzt den **Eltern**-MatrixClient

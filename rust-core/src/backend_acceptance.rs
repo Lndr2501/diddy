@@ -101,7 +101,7 @@ fn env_config() -> AcceptanceEnv {
         base: PathBuf::from(var("DIDDY_ACCEPTANCE_BASE")),
         phase: phase
             .parse()
-            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 6, got {phase:?}")),
+            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 7, got {phase:?}")),
         // The message text carries the git sha, so a CI log records which
         // commit was accepted; a local run stamps "local".
         sha: std::env::var("GITHUB_SHA").unwrap_or_else(|_| "local".to_owned()),
@@ -1417,6 +1417,190 @@ async fn phase_6(env: &AcceptanceEnv) {
     pass(6, "logout", "both sessions logged out");
 }
 
+/// Waits for a sync delta of `state` that `pick` accepts.
+async fn wait_delta<T>(
+    state: &BackendState,
+    timeout: Duration,
+    mut pick: impl FnMut(&serde_json::Value) -> Option<T>,
+) -> Result<T, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("no matching sync delta within {} s", timeout.as_secs()));
+        }
+        let feed = inner_of(state)?.sync_feed.clone().ok_or("no sync feed")?;
+        let delta = wait_sync(&feed, remaining.min(Duration::from_secs(5))).await?;
+        if let Some(found) = pick(&delta) {
+            return Ok(found);
+        }
+    }
+}
+
+/// Phase 7 — the call bridge (#299): A and B in an encrypted room; A reads
+/// the room state, sends a MatrixRTC membership that B receives live, sends
+/// the media key to B's device Olm-encrypted (B sees it as encrypted, from A's
+/// verified device, and no key material of the SDK) and gets an OpenID token.
+async fn phase_7(env: &AcceptanceEnv) {
+    let base = &env.base;
+    let a = BackendState::default();
+    let b = BackendState::default();
+    let hs = &env.homeserver;
+    let info_a = must(
+        1,
+        "login A",
+        run_login(&a, base, hs, &env.a_user, &env.a_pass, "call A").await,
+    );
+    let info_b = must(
+        1,
+        "login B",
+        run_login(&b, base, hs, &env.b_user, &env.b_pass, "call B").await,
+    );
+    let client_a = must(1, "A's client", client_of(&a));
+    let mut request = create_room_api::Request::new();
+    request.name = Some("Diddy acceptance call".to_owned());
+    request.preset = Some(RoomPreset::TrustedPrivateChat);
+    request.invite = vec![info_b.user_id.parse().expect("B's user id")];
+    request.initial_state =
+        vec![
+            InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults())
+                .to_raw_any(),
+        ];
+    let room = must(
+        1,
+        "create the room",
+        client_a.create_room(request).await.map_err(|e| e.to_string()),
+    );
+    let room_id = room.room_id().to_string();
+    must(
+        1,
+        "B joins",
+        poll(Duration::from_secs(30), || async {
+            Ok(backend_join(&b, &room_id).await.ok().map(|_| ()))
+        })
+        .await,
+    );
+    pass(1, "room", &format!("{room_id} with both"));
+
+    // Step 2 — room state as the widget reads it.
+    let members = must(
+        2,
+        "read member state",
+        poll(Duration::from_secs(30), || async {
+            let members = crate::rtc::backend_room_state(&a, &room_id, "m.room.member", None).await?;
+            Ok((members.len() >= 2).then_some(members))
+        })
+        .await,
+    );
+    let create = must(
+        2,
+        "read create state",
+        crate::rtc::backend_room_state(&a, &room_id, "m.room.create", Some("")).await,
+    );
+    check(
+        2,
+        "room state",
+        create.len() == 1 && create[0]["room_id"] == room_id.as_str(),
+        "the create event with its room id",
+    );
+    pass(
+        2,
+        "room state",
+        &format!("{} member events and the create event", members.len()),
+    );
+
+    // Step 3 — A's call membership reaches B live.
+    let state_key = format!("_{}_{}_m.call", info_a.user_id, info_a.device_id);
+    let member_content = serde_json::json!({
+        "application": "m.call", "call_id": "", "scope": "m.room", "device_id": info_a.device_id,
+        "expires": 14_400_000, "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
+        "foci_preferred": [{ "type": "livekit", "livekit_service_url": "https://livekit.invalid" }]
+    });
+    must(
+        3,
+        "send the membership",
+        crate::rtc::backend_send_state(
+            &a,
+            &room_id,
+            "org.matrix.msc3401.call.member",
+            &state_key,
+            member_content,
+        )
+        .await,
+    );
+    let seen = must(
+        3,
+        "B receives the membership",
+        wait_delta(&b, Duration::from_secs(30), |delta| {
+            delta["rtcEvents"]
+                .as_array()?
+                .iter()
+                .find(|e| {
+                    e["roomId"] == room_id.as_str()
+                        && e["event"]["type"] == "org.matrix.msc3401.call.member"
+                        && e["event"]["state_key"] == state_key.as_str()
+                })
+                .cloned()
+        })
+        .await,
+    );
+    pass(3, "membership", &format!("B got {} live", seen["event"]["type"]));
+
+    // Step 4 — the media key to B's device, Olm-encrypted.
+    let mut messages = crate::rtc::ToDeviceMessages::new();
+    messages.entry(info_b.user_id.clone()).or_default().insert(
+        info_b.device_id.clone(),
+        serde_json::json!({ "keys": { "index": 0, "key": "c2VjcmV0" }, "room_id": room_id, "member": { "claimed_device_id": info_a.device_id } }),
+    );
+    let sent = must(
+        4,
+        "send the key",
+        crate::rtc::backend_send_to_device(&a, "io.element.call.encryption_keys", true, messages).await,
+    );
+    check(
+        4,
+        "send the key",
+        sent["failures"].as_array().is_some_and(Vec::is_empty),
+        &format!("failures: {sent}"),
+    );
+    let received = must(
+        4,
+        "B receives the key",
+        wait_delta(&b, Duration::from_secs(30), |delta| {
+            delta["toDevice"]
+                .as_array()?
+                .iter()
+                .find(|m| m["type"] == "io.element.call.encryption_keys")
+                .cloned()
+        })
+        .await,
+    );
+    check(
+        4,
+        "B receives the key",
+        received["encrypted"] == true
+            && received["sender"] == info_a.user_id.as_str()
+            && received["senderDevice"] == info_a.device_id.as_str()
+            && received["content"]["keys"]["key"] == "c2VjcmV0",
+        &format!("received {received}"),
+    );
+    pass(4, "media key", "B got the key Olm-encrypted from A's device");
+
+    // Step 5 — the OpenID token for the call focus.
+    let token = must(5, "openid", crate::rtc::backend_openid_token(&a).await);
+    check(
+        5,
+        "openid",
+        token["access_token"].as_str().is_some_and(|t| !t.is_empty()) && token["matrix_server_name"].is_string(),
+        "an OpenID token with the server name",
+    );
+    pass(5, "openid", &format!("token for {}", token["matrix_server_name"]));
+
+    must(6, "logout B", backend_logout(&b, false).await);
+    must(6, "logout A", backend_logout(&a, false).await);
+    pass(6, "logout", "both sessions logged out");
+}
+
 /// The automated acceptance (docs/rust-backend.md, "Abnahme auf einem Mac —
 /// automatisiert"): one phase per `cargo test` process — that is what makes
 /// "the app restarts" a real restart. `DIDDY_ACCEPTANCE_PHASE` selects the
@@ -1440,6 +1624,7 @@ async fn acceptance() {
         4 => phase_4(&env).await,
         5 => phase_5(&env).await,
         6 => phase_6(&env).await,
-        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 6, got {other}"),
+        7 => phase_7(&env).await,
+        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 7, got {other}"),
     }
 }
