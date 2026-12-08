@@ -21,12 +21,12 @@ const load = (name, cache = new Map()) => {
   cache.set(name, exports);
   vm.runInNewContext(
     compiled,
-    { exports, require: (id) => load(path.basename(id), cache), URL, Math, Date },
+    { exports, require: (id) => load(path.basename(id), cache), URL, Math, Date, Map, Set, WeakMap },
     { filename }
   );
   return exports;
 };
-const { NativeRoomTimeline } = load('nativeRoomTimeline');
+const { NativeRoomTimeline, sharedNativeTimeline } = load('nativeRoomTimeline');
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const deferred = () => {
@@ -196,4 +196,139 @@ test('transaction ids differ per send', async () => {
     .filter((c) => c.cmd === 'backend_send_message')
     .map((c) => c.args.txnId);
   assert.equal(new Set(txns).size, 2);
+});
+
+test('a rich send goes out as an event with its content and txn id, and shows as an echo', async () => {
+  const session = fakeSession({ backend_send_event: (args) => `$sent-${args.txnId}` });
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  const sending = timeline.sendContent(
+    '!r:hs',
+    { msgtype: 'm.text', body: '**hi**', format: 'org.matrix.custom.html', formatted_body: '<b>hi</b>' },
+    { eventId: '$7' }
+  );
+  const echo = timeline.visibleMessages().at(-1);
+  assert.equal(echo.body, '**hi**');
+  assert.equal(echo.formattedBody, '<b>hi</b>');
+  assert.equal(echo.relation.inReplyTo, '$7');
+  await sending;
+  const [send] = session.calls.filter((c) => c.cmd === 'backend_send_event');
+  assert.equal(send.args.eventType, 'm.room.message');
+  assert.equal(send.args.content['m.relates_to']['m.in_reply_to'].event_id, '$7');
+  assert.ok(send.args.txnId);
+  assert.equal(Object.keys(timeline.getState().pending).length, 0);
+});
+
+test('a failed rich send keeps its error text and retries under the same txn id', async () => {
+  let attempts = 0;
+  const session = fakeSession({
+    backend_send_event: (args) => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('M_FORBIDDEN: you cannot post here');
+      return `$sent-${args.txnId}`;
+    },
+  });
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  await assert.rejects(timeline.sendContent('!r:hs', { msgtype: 'm.emote', body: 'waves' }));
+  const [echo] = Object.values(timeline.getState().pending);
+  assert.equal(echo.status, 'failed');
+  assert.match(echo.error, /cannot post here/);
+  await timeline.retry(echo.txnId);
+  const sends = session.calls.filter((c) => c.cmd === 'backend_send_event');
+  assert.equal(sends[0].args.txnId, sends[1].args.txnId);
+});
+
+test('a failed send can be discarded', async () => {
+  const session = fakeSession({
+    backend_send_message: () => {
+      throw new Error('network error');
+    },
+  });
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  await assert.rejects(timeline.send('!r:hs', 'x'));
+  const [echo] = Object.values(timeline.getState().pending);
+  timeline.discard(echo.txnId);
+  assert.equal(Object.keys(timeline.getState().pending).length, 0);
+});
+
+test('edit, reaction, undo and delete go through the sidecar and refresh the open room', async () => {
+  const session = fakeSession({
+    backend_send_event: (args) => `$${args.eventType}-${args.txnId}`,
+    backend_redact: () => '$redaction',
+  });
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  const reads = () => session.calls.filter((c) => c.cmd === 'backend_room_history').length;
+  const before = reads();
+  await timeline.edit('!r:hs', '$24', { msgtype: 'm.text', body: 'fixed' });
+  const reaction = await timeline.react('!r:hs', '$24', '👍');
+  await timeline.unreact('!r:hs', reaction);
+  await timeline.redact('!r:hs', '$23', 'oops');
+  await tick();
+  const [edit, react] = session.calls.filter((c) => c.cmd === 'backend_send_event');
+  assert.equal(edit.args.content['m.relates_to'].rel_type, 'm.replace');
+  assert.equal(edit.args.content['m.new_content'].body, 'fixed');
+  assert.equal(react.args.eventType, 'm.reaction');
+  assert.equal(react.args.content['m.relates_to'].key, '👍');
+  const redactions = session.calls.filter((c) => c.cmd === 'backend_redact');
+  assert.deepEqual(
+    redactions.map((c) => c.args.eventId),
+    [reaction, '$23']
+  );
+  assert.equal(redactions[1].args.reason, 'oops');
+  assert.ok(reads() > before, 'the open room is read again');
+});
+
+test('a failed action rejects to the caller', async () => {
+  const session = fakeSession({
+    backend_redact: () => {
+      throw new Error('M_FORBIDDEN: not allowed');
+    },
+  });
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  await assert.rejects(timeline.redact('!r:hs', '$1'), /not allowed/);
+});
+
+test('a failed background refresh is kept for the view and cleared by the next success', async () => {
+  const session = fakeSession();
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  const original = session.call.bind(session);
+  let down = true;
+  session.call = async (cmd, args) => {
+    if (down && cmd === 'backend_room_history') throw new Error('network error');
+    return original(cmd, args);
+  };
+  session.emit({ type: 'sync', roomIds: ['!r:hs'] });
+  await tick();
+  await tick();
+  assert.equal(timeline.getState().lastError.code, 'network');
+  assert.match(timeline.getState().lastError.message, /network error/);
+  down = false;
+  session.emit({ type: 'sync', roomIds: ['!r:hs'] });
+  await tick();
+  await tick();
+  assert.equal(timeline.getState().lastError, null);
+});
+
+test('the answer of a replaced session is not a failure', async () => {
+  const session = fakeSession();
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  session.call = async () => {
+    throw new Error('stale session: the answer belongs to a replaced session');
+  };
+  session.emit({ type: 'sync', roomIds: ['!r:hs'] });
+  await tick();
+  await tick();
+  assert.equal(timeline.getState().lastError, null);
+});
+
+test('a session has one shared timeline', () => {
+  const session = fakeSession();
+  assert.equal(sharedNativeTimeline(session), sharedNativeTimeline(session));
+  assert.notEqual(sharedNativeTimeline(session), sharedNativeTimeline(fakeSession()));
 });

@@ -12,6 +12,7 @@ import {
 import { NativeClientRoot } from './NativeClientRoot';
 import { NativeClientLayout } from './NativeClientLayout';
 import { NativeUnavailable } from './NativeUnavailable';
+import { nativeRoomRoutes } from '../../../features/room/native/nativeRoomRoutes';
 
 /**
  * The routes of the native shell (opt-in Rust backend). Every area starts as `NativeUnavailable`;
@@ -70,6 +71,9 @@ export const nativeRoutes = () =>
         </NativeClientRoot>
       }
     >
+      {nativeRoomRoutes.map((room) => (
+        <Route key={room.path} path={room.path} element={room.element} />
+      ))}
       {nativeAreaRoutes.map((area) => (
         <Route key={area.path} path={area.path} element={area.element} />
       ))}

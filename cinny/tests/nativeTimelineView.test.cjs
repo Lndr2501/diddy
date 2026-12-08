@@ -1,0 +1,249 @@
+/* eslint-disable @typescript-eslint/no-var-requires -- Node's test runner loads this CommonJS file. */
+// What the chat shows on the native session (src/client/nativeTimelineView.ts): edits, reactions,
+// redactions, replies, media and grouping folded from the flat event list of the sidecar.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+const ts = require('typescript');
+
+const srcDir = path.join(__dirname, '../src/client');
+const load = (name, cache = new Map()) => {
+  if (cache.has(name)) return cache.get(name);
+  const filename = path.join(srcDir, `${name}.ts`);
+  const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const exports = {};
+  cache.set(name, exports);
+  vm.runInNewContext(
+    compiled,
+    { exports, require: (id) => load(path.basename(id), cache), URL, Math, Date, Map, Set },
+    { filename }
+  );
+  return exports;
+};
+const { buildTimelineItems, stripReplyFallback, stripReplyFallbackHtml, stripEditMarker, receiptTarget } =
+  load('nativeTimelineView');
+
+// Objects from the vm realm have other prototypes; compare their JSON shape.
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const ME = '@me:hs';
+const msg = (id, ts, extra = {}) => ({
+  eventId: id,
+  sender: '@a:hs',
+  eventType: 'm.room.message',
+  msgtype: 'm.text',
+  body: id,
+  timestampMs: ts,
+  utd: false,
+  ...extra,
+});
+const build = (messages, extra = {}) => buildTimelineItems(messages, { userId: ME, ...extra });
+const ids = (items) => plain(items.map((i) => i.eventId));
+
+test('plain messages keep their kind, text and sender', () => {
+  const [text, notice, emote] = build([
+    msg('$1', 1, { body: 'hi', formattedBody: '<b>hi</b>' }),
+    msg('$2', 2, { msgtype: 'm.notice' }),
+    msg('$3', 3, { msgtype: 'm.emote' }),
+  ]);
+  assert.equal(text.kind, 'text');
+  assert.equal(text.body, 'hi');
+  assert.equal(text.formattedBody, '<b>hi</b>');
+  assert.equal(notice.kind, 'notice');
+  assert.equal(emote.kind, 'emote');
+  assert.equal(text.mine, false);
+});
+
+test('the latest edit of the same sender replaces the text and marks the message edited', () => {
+  const items = build([
+    msg('$1', 1, { body: 'first' }),
+    msg('$e1', 2, { body: '* second', relation: { relType: 'm.replace', eventId: '$1' } }),
+    msg('$e2', 3, {
+      body: '* third',
+      formattedBody: '* <i>third</i>',
+      relation: { relType: 'm.replace', eventId: '$1' },
+    }),
+  ]);
+  assert.deepEqual(ids(items), ['$1'], 'edit events are not items');
+  assert.equal(items[0].body, 'third');
+  assert.equal(items[0].formattedBody, '<i>third</i>');
+  assert.equal(items[0].edited, true);
+});
+
+test('an edit by someone else, a redacted edit or an edit of nothing changes nothing', () => {
+  const items = build([
+    msg('$1', 1, { body: 'mine' }),
+    msg('$bad', 2, {
+      sender: '@evil:hs',
+      body: '* hijacked',
+      relation: { relType: 'm.replace', eventId: '$1' },
+    }),
+    msg('$gone', 3, {
+      body: '* removed',
+      redacted: true,
+      relation: { relType: 'm.replace', eventId: '$1' },
+    }),
+    msg('$orphan', 4, { body: '* nothing', relation: { relType: 'm.replace', eventId: '$zzz' } }),
+  ]);
+  assert.deepEqual(ids(items), ['$1']);
+  assert.equal(items[0].body, 'mine');
+  assert.equal(items[0].edited, false);
+});
+
+test('reactions are counted per key, deduplicated, and a redacted one is gone', () => {
+  const reaction = (id, sender, key, extra = {}) =>
+    msg(id, 5, {
+      sender,
+      eventType: 'm.reaction',
+      msgtype: null,
+      body: null,
+      relation: { relType: 'm.annotation', eventId: '$1', key },
+      ...extra,
+    });
+  const [item] = build([
+    msg('$1', 1),
+    reaction('$r1', '@a:hs', '👍'),
+    reaction('$r2', '@b:hs', '👍'),
+    reaction('$r3', '@a:hs', '👍'),
+    reaction('$r4', ME, '🎉'),
+    reaction('$r5', '@b:hs', '😂', { redacted: true }),
+  ]);
+  assert.deepEqual(
+    plain(item.reactions.map((r) => [r.key, r.count, r.mine])),
+    [
+      ['👍', 2, false],
+      ['🎉', 1, true],
+    ]
+  );
+  assert.equal(item.reactions[1].mineEventId, '$r4');
+  assert.equal(item.reactions[0].mineEventId, undefined);
+});
+
+test('a redacted message shows as deleted without its text', () => {
+  const [item] = build([msg('$1', 1, { body: 'secret', formattedBody: '<b>x</b>', redacted: true })]);
+  assert.equal(item.kind, 'redacted');
+  assert.equal(item.body, '');
+  assert.equal(item.formattedBody, undefined);
+});
+
+test('an undecryptable message becomes the placeholder kind', () => {
+  const [item] = build([msg('$1', 1, { utd: true, body: null, msgtype: null })]);
+  assert.equal(item.kind, 'undecryptable');
+});
+
+test('state events, redaction events and unknown event types are left out', () => {
+  const items = build([
+    msg('$s', 1, { eventType: 'm.room.member', stateKey: '@a:hs', msgtype: null }),
+    msg('$d', 2, { eventType: 'm.room.redaction', msgtype: null }),
+    msg('$c', 3, { eventType: 'm.call.invite', msgtype: null }),
+    msg('$u', 4, { msgtype: 'm.location' }),
+    msg('$t', 5),
+  ]);
+  assert.deepEqual(ids(items), ['$u', '$t']);
+  assert.equal(items[0].kind, 'unsupported');
+});
+
+test('a reply carries its target and loses the fallback quote', () => {
+  const items = build([
+    msg('$1', 1, { sender: '@b:hs', body: 'original' }),
+    msg('$2', 2, {
+      body: '> <@b:hs> original\n\nanswer',
+      formattedBody: '<mx-reply><blockquote>original</blockquote></mx-reply>answer',
+      relation: { relType: null, eventId: null, key: null, inReplyTo: '$1' },
+    }),
+    msg('$3', 3, { relation: { relType: null, eventId: null, key: null, inReplyTo: '$gone' } }),
+  ]);
+  assert.equal(items[1].body, 'answer');
+  assert.equal(items[1].formattedBody, 'answer');
+  assert.deepEqual(plain(items[1].replyTo), { eventId: '$1', sender: '@b:hs', kind: 'text', body: 'original' });
+  assert.deepEqual(plain(items[2].replyTo), { eventId: '$gone' }, 'a target that is not loaded stays an id');
+});
+
+test('a reply preview follows the edit of the answered message', () => {
+  const items = build([
+    msg('$1', 1, { sender: '@b:hs', body: 'old' }),
+    msg('$e', 2, { sender: '@b:hs', body: '* new', relation: { relType: 'm.replace', eventId: '$1' } }),
+    msg('$2', 3, { relation: { relType: null, eventId: null, key: null, inReplyTo: '$1' } }),
+  ]);
+  assert.equal(items[1].replyTo.body, 'new');
+});
+
+test('attachments carry their source for the media download', () => {
+  const [image, file, encrypted, broken] = build([
+    msg('$i', 1, {
+      msgtype: 'm.image',
+      body: 'cat.png',
+      media: { url: 'mxc://hs/abc', info: { mimetype: 'image/png', size: 10, w: 40, h: 20 } },
+    }),
+    msg('$f', 2, {
+      msgtype: 'm.file',
+      body: 'doc.pdf',
+      media: { url: 'mxc://hs/def', filename: 'real.pdf', info: { mimetype: 'application/pdf' } },
+    }),
+    msg('$e', 3, {
+      eventType: 'm.sticker',
+      msgtype: null,
+      body: 'wave',
+      media: { file: { url: 'mxc://hs/ghi', key: {} }, info: { mimetype: 'image/webp' } },
+    }),
+    msg('$b', 4, { msgtype: 'm.image', media: { url: 'https://example.org/x.png' } }),
+  ]);
+  assert.equal(image.kind, 'image');
+  assert.deepEqual(plain(image.media), {
+    source: { url: 'mxc://hs/abc' },
+    mimetype: 'image/png',
+    filename: 'cat.png',
+    size: 10,
+    width: 40,
+    height: 20,
+  });
+  assert.equal(file.media.filename, 'real.pdf');
+  assert.equal(encrypted.kind, 'image');
+  assert.deepEqual(plain(encrypted.media.source), { file: { url: 'mxc://hs/ghi', key: {} } });
+  assert.equal(broken.media, undefined, 'only mxc urls are downloaded');
+});
+
+test('messages of one sender within five minutes collapse; a reply or a new sender does not', () => {
+  const items = build([
+    msg('$1', 1000),
+    msg('$2', 2000),
+    msg('$3', 2000 + 6 * 60 * 1000),
+    msg('$4', 2000 + 6 * 60 * 1000 + 1, { sender: '@b:hs' }),
+    msg('$5', 2000 + 6 * 60 * 1000 + 2, {
+      sender: '@b:hs',
+      relation: { relType: null, eventId: null, key: null, inReplyTo: '$1' },
+    }),
+  ]);
+  assert.deepEqual(
+    plain(items.map((i) => i.collapse)),
+    [false, true, false, false, false]
+  );
+});
+
+test('unconfirmed sends are ours and carry their status and error', () => {
+  const items = build(
+    [msg('$1', 1), { ...msg('local:t1', null), sender: '', txnId: 't1' }],
+    { pending: { t1: { txnId: 't1', roomId: '!r', body: 'x', status: 'failed', error: 'offline' } } }
+  );
+  assert.equal(items[1].mine, true);
+  assert.equal(items[1].sender, ME);
+  assert.equal(items[1].status, 'failed');
+  assert.equal(items[1].error, 'offline');
+});
+
+test('fallback stripping cuts only the leading quote', () => {
+  assert.equal(stripReplyFallback('> <@a:hs> hi\n> more\n\nreply'), 'reply');
+  assert.equal(stripReplyFallback('plain > text'), 'plain > text');
+  assert.equal(stripReplyFallbackHtml('<mx-reply>q</mx-reply>text'), 'text');
+  assert.equal(stripEditMarker('* a * b'), 'a * b');
+  assert.equal(stripEditMarker('no marker'), 'no marker');
+});
+
+test('the receipt goes to the newest confirmed event', () => {
+  assert.equal(receiptTarget([msg('$1', 1), msg('$2', 2), msg('local:x', null)]), '$2');
+  assert.equal(receiptTarget([msg('local:x', null)]), undefined);
+  assert.equal(receiptTarget([]), undefined);
+});
