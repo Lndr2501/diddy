@@ -68,6 +68,7 @@ test('classifyBackendError: authentication failures exclude room-level M_FORBIDD
   for (const message of [
     'send: M_FORBIDDEN: you are not allowed to post',
     'invite: [403 / M_FORBIDDEN] request timed out',
+    'send state: the server returned an error: [403 / M_FORBIDDEN] Insufficient power level',
   ]) {
     const roomDenied = classifyBackendError(message);
     assert.equal(roomDenied.code, 'forbidden');

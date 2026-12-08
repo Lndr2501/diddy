@@ -11,6 +11,9 @@ import { SpaceProvider } from '../hooks/useSpace';
 import { RoomProvider } from '../hooks/useRoom';
 import * as sheetCss from './sheet/Sheet.css';
 import { useMatrixClient } from '../hooks/useMatrixClient';
+import { useNativeSession } from '../hooks/useMatrixSession';
+import { NativeUserRoomProfile } from './user-profile/NativeUserRoomProfile';
+import type { NativeSession } from '../../client/nativeSession';
 import { useDiddyProfile } from '../plugins/diddy/profiles';
 import { ProfileCardShell } from './user-profile/ProfileCardView';
 import { useTranslation } from 'react-i18next';
@@ -93,9 +96,81 @@ function UserRoomProfileContextMenu({ state }: { state: UserRoomProfileState }) 
   );
 }
 
+function NativeUserRoomProfileContextMenu({
+  state,
+  session,
+}: {
+  state: UserRoomProfileState;
+  session: NativeSession;
+}) {
+  const { t } = useTranslation();
+  const { roomId, userId, cords, position } = state;
+  const setUserRoomProfile = useSetAtom(userRoomProfileAtom);
+  const close = useCallback(
+    () => setUserRoomProfile((current) => (current === state ? undefined : current)),
+    [setUserRoomProfile, state]
+  );
+
+  const profile = (
+    <NativeUserRoomProfile roomId={roomId} userId={userId} session={session} large={state.large} />
+  );
+
+  if (state.large) {
+    return (
+      <Overlay open backdrop={<OverlayBackdrop className={sheetCss.Backdrop} />}>
+        <OverlayCenter>
+          <FocusTrap
+            focusTrapOptions={{
+              initialFocus: false,
+              onDeactivate: close,
+              clickOutsideDeactivates: true,
+              escapeDeactivates: stopPropagation,
+            }}
+          >
+            <ProfileCardShell
+              frame={undefined}
+              large
+              menuProps={{
+                role: 'dialog',
+                'aria-label': t('common.userRoomProfileRenderer.profile'),
+              }}
+            >
+              {profile}
+            </ProfileCardShell>
+          </FocusTrap>
+        </OverlayCenter>
+      </Overlay>
+    );
+  }
+
+  return (
+    <PopOut
+      anchor={cords}
+      position={position ?? 'Top'}
+      align="Start"
+      content={
+        <FocusTrap
+          focusTrapOptions={{
+            initialFocus: false,
+            onDeactivate: close,
+            clickOutsideDeactivates: true,
+            escapeDeactivates: stopPropagation,
+          }}
+        >
+          <ProfileCardShell frame={undefined}>{profile}</ProfileCardShell>
+        </FocusTrap>
+      }
+    />
+  );
+}
+
 export function UserRoomProfileRenderer() {
   const state = useUserRoomProfileState();
+  const nativeSession = useNativeSession();
 
   if (!state) return null;
+  if (nativeSession) {
+    return <NativeUserRoomProfileContextMenu state={state} session={nativeSession} />;
+  }
   return <UserRoomProfileContextMenu state={state} />;
 }

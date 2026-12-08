@@ -59,7 +59,8 @@ import { WatchTogetherSettings } from './WatchTogetherSettings';
 import { CameraDeviceList } from '../../call/DevicePicker';
 import { AvatarSurface, setAvatarAnimation, useAvatarPrefs } from '../../../state/avatarPrefs';
 import { resetDiddyOnboarding } from '../../../plugins/diddy/onboarding';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
 import { canChangeAppIcon } from '../../../plugins/appIcon';
 import {
   InsetGroup,
@@ -845,7 +846,9 @@ function Messages() {
 
 export function WelcomeGuideSettings() {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const mx = useMatrixClientOptional();
+  const userId = nativeSession ? nativeSession.identity()?.userId : mx?.getSafeUserId();
   const [shown, setShown] = useState(false);
   const [syncSettings, setSyncSettings] = useSetting(settingsAtom, 'syncSettings');
 
@@ -866,8 +869,9 @@ export function WelcomeGuideSettings() {
               variant="Secondary"
               fill="Soft"
               radii="300"
+              disabled={!userId}
               onClick={() => {
-                resetDiddyOnboarding(mx.getSafeUserId());
+                if (userId) resetDiddyOnboarding(userId);
                 setShown(true);
               }}
             >

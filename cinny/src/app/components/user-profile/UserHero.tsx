@@ -25,7 +25,8 @@ import { ImageViewer } from '../image-viewer';
 import { stopPropagation } from '../../utils/keyboard';
 import { copyToClipboard } from '../../utils/dom';
 import { useTimeoutToggle } from '../../hooks/useTimeoutToggle';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import type { MatrixClient } from 'matrix-js-sdk';
 import { BadgeDef, CardStyle, DiddyProfile } from '../../plugins/diddy/types';
 import type { BigProfileAvatar, BigProfileBanner } from '../../plugins/diddy/profileExtras';
 import { useMxcUrl } from '../../plugins/diddy/media';
@@ -245,8 +246,17 @@ const BOT_BADGE = {
   },
 } as BadgeDef;
 
-function NameBadges({ userId, size, bot }: { userId: string; size: number; bot?: boolean }) {
-  const mx = useMatrixClient();
+function JsNameBadges({
+  mx,
+  userId,
+  size,
+  bot,
+}: {
+  mx: MatrixClient;
+  userId: string;
+  size: number;
+  bot?: boolean;
+}) {
   const badges = useShownBadges(mx, userId);
   if (badges.length === 0 && !bot) return null;
   return (
@@ -257,6 +267,19 @@ function NameBadges({ userId, size, bot }: { userId: string; size: number; bot?:
       ))}
     </span>
   );
+}
+
+function NameBadges({ userId, size, bot }: { userId: string; size: number; bot?: boolean }) {
+  const mx = useMatrixClientOptional();
+  if (!mx) {
+    if (!bot) return null;
+    return (
+      <span className={css.NameBadges}>
+        <BadgeChip badge={BOT_BADGE} size={size} />
+      </span>
+    );
+  }
+  return <JsNameBadges mx={mx} userId={userId} size={size} bot={bot} />;
 }
 
 type UserHeroNameProps = {

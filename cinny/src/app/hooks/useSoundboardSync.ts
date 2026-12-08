@@ -1,7 +1,9 @@
 import { useEffect } from 'react';
 import { MatrixClient, Method } from 'matrix-js-sdk';
-import { useMatrixClient } from './useMatrixClient';
+import { useMatrixClientOptional } from './useMatrixClient';
 import { useAccountData } from './useAccountData';
+import { useNativeSession } from './useMatrixSession';
+import { updateNativeSoundboardSync } from '../../client/nativeAccountData';
 import { soundboard, SoundboardUserChange } from '../plugins/call/soundboard';
 import { canImportFromMyInstants, downloadMyInstant } from '../plugins/myinstants';
 import { diag } from '../plugins/diagnostics';
@@ -77,27 +79,45 @@ const update = (
  * Desktop apps only (MyInstants downloads go through the shell).
  */
 export const useSoundboardSync = (): void => {
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const mx = useMatrixClientOptional();
   const event = useAccountData(SOUNDBOARD_SYNC_TYPE);
   const content = event?.getContent();
 
   // Your own changes go to the account.
   useEffect(() => {
     if (!canImportFromMyInstants()) return undefined;
+    if (!nativeSession && !mx) return undefined;
+    const applyChange = (
+      change: (state: SoundboardSyncState, now: number) => SoundboardSyncState
+    ) => {
+      if (nativeSession) {
+        updateNativeSoundboardSync(nativeSession, change).catch((error) => {
+          diag(
+            `soundboard sync: write failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          );
+        });
+      } else if (mx) {
+        update(mx, change);
+      }
+    };
     const onChange = (change: SoundboardUserChange) => {
       if (change.kind === 'added') {
-        update(mx, (base, now) => addSyncedSounds(base, [change], now));
+        applyChange((base, now) => addSyncedSounds(base, [change], now));
       } else {
-        update(mx, (base, now) => removeSyncedSound(base, change.path, now));
+        applyChange((base, now) => removeSyncedSound(base, change.path, now));
       }
     };
     soundboard.onUserChange(onChange);
     return () => soundboard.onUserChange(undefined);
-  }, [mx]);
+  }, [nativeSession, mx]);
 
   // The account's list comes to this device.
   useEffect(() => {
     if (!canImportFromMyInstants()) return undefined;
+    if (!nativeSession && !mx) return undefined;
     let cancelled = false;
     const failed = new Set<string>();
     const run = async () => {
@@ -111,7 +131,19 @@ export const useSoundboardSync = (): void => {
         await soundboard.removeClip(id, true);
       }
       if (plan.publish.length > 0) {
-        update(mx, (base, now) => addSyncedSounds(base, plan.publish, now));
+        if (nativeSession) {
+          updateNativeSoundboardSync(nativeSession, (base, now) =>
+            addSyncedSounds(base, plan.publish, now)
+          ).catch((error) => {
+            diag(
+              `soundboard sync: write failed: ${
+                error instanceof Error ? error.message : String(error)
+              }`
+            );
+          });
+        } else if (mx) {
+          update(mx, (base, now) => addSyncedSounds(base, plan.publish, now));
+        }
       }
       // eslint-disable-next-line no-restricted-syntax
       for (const item of plan.download.filter((sound) => !failed.has(sound.path))) {
@@ -139,5 +171,5 @@ export const useSoundboardSync = (): void => {
     return () => {
       cancelled = true;
     };
-  }, [mx, content]);
+  }, [nativeSession, mx, content]);
 };

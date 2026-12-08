@@ -2,10 +2,12 @@ import React, { useCallback, useEffect } from 'react';
 import { Text, Chip } from 'folds';
 import { InsetGroup, InsetRow, InsetSection } from '../inset-list';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { NATIVE_UNSUPPORTED_NOTES } from '../../../../client/nativeAccountData';
 import { useTranslation } from 'react-i18next';
 
-export function ContactInformation() {
+function JsContactInformation() {
   const { t } = useTranslation();
   const mx = useMatrixClient();
   const [threePIdsState, loadThreePIds] = useAsyncCallback(
@@ -43,4 +45,23 @@ export function ContactInformation() {
       </InsetGroup>
     </InsetSection>
   );
+}
+
+export function ContactInformation() {
+  const { t } = useTranslation();
+  const nativeSession = useNativeSession();
+
+  if (nativeSession) {
+    return (
+      <InsetSection title={t('settings.contactInfo.contactInformation')}>
+        <InsetGroup>
+          <InsetRow
+            title={t('settings.contactInfo.emailAddress')}
+            description={NATIVE_UNSUPPORTED_NOTES.contactInfo}
+          />
+        </InsetGroup>
+      </InsetSection>
+    );
+  }
+  return <JsContactInformation />;
 }

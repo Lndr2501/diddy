@@ -6,7 +6,7 @@ import { DEFAULT_UPDATE_REPO, isValidUpdateRepo } from '../../../utils/updateChe
 import { AppLogo } from '../../../components/app-logo/AppLogo';
 import { APP_NAME, APP_REPO_URL, APP_VERSION, UPSTREAM_NAME, UPSTREAM_URL } from '../../../appInfo';
 import { clearCacheAndReload } from '../../../../client/initMatrix';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../../hooks/useMatrixClient';
 import { InsetGroup, InsetItem, InsetRow, InsetSection, SettingsPage } from '../inset-list';
 import { WelcomeGuideSettings } from '../general/General';
 import * as sheetCss from '../../../components/sheet/Sheet.css';
@@ -19,7 +19,7 @@ type AboutProps = {
 };
 export function About({ requestClose }: AboutProps) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const mx = useMatrixClientOptional();
   const desktop = canInvoke();
   const [logPath, setLogPath] = useState<string>();
   const [copied, setCopied] = useState(false);
@@ -100,7 +100,10 @@ export function About({ requestClose }: AboutProps) {
             after={
               <Button
                 className={sheetCss.Pill}
-                onClick={() => clearCacheAndReload(mx)}
+                onClick={() => {
+                  if (mx) clearCacheAndReload(mx);
+                  else window.location.reload();
+                }}
                 variant="Secondary"
                 fill="Soft"
                 size="300"

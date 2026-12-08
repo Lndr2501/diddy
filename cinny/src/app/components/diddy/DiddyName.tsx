@@ -1,5 +1,5 @@
 import React, { CSSProperties, useMemo } from 'react';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClient, useMatrixClientOptional } from '../../hooks/useMatrixClient';
 import { useDiddyProfile, useShownBadges } from '../../plugins/diddy/profiles';
 import { NAME_FONTS, NameStyle } from '../../plugins/diddy/types';
 import { safeAngle, safeColor } from '../../plugins/diddy/sanitize';
@@ -95,7 +95,7 @@ type DiddyNameProps = {
   as?: 'span' | 'b';
 };
 
-export function DiddyName({
+function JsDiddyName({
   userId,
   name,
   className,
@@ -112,4 +112,13 @@ export function DiddyName({
       {showBadges && <DiddyBadges userId={userId} />}
     </>
   );
+}
+
+export function DiddyName(props: DiddyNameProps) {
+  const mx = useMatrixClientOptional();
+  if (!mx) {
+    const As = props.as ?? 'span';
+    return <As className={props.className}>{props.name}</As>;
+  }
+  return <JsDiddyName {...props} />;
 }
