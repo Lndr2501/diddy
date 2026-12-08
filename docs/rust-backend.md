@@ -45,8 +45,9 @@ und UI-Rendering bleiben unverändert.
 
 ## Was gebaut wurde (Stufe 1)
 
-- `src-tauri/src/backend.rs`: matrix-rust-sdk-Client mit SQLite-Store und
-  persistierter Session, Login/Wiederherstellung/Logout,
+- `rust-core/src/backend.rs` (Crate `diddy_core`; `src-tauri/src/backend.rs`
+  enthält nur die dünnen `#[tauri::command]`-Wrapper darüber):
+  matrix-rust-sdk-Client mit SQLite-Store und persistierter Session, Login/Wiederherstellung/Logout,
   Long-Polling-Sync-Loop (`sync_once`, 30 s) und Kommandos:
   `backend_login`, `backend_restore`, `backend_whoami`, `backend_rooms`,
   `backend_room_messages`, `backend_send_message`, `backend_join`,
@@ -262,9 +263,19 @@ und UI-Rendering bleiben unverändert.
 
 - Das Backend liegt als eigenständiges Crate in **`rust-core/`** (Bibliothek
   `diddy_core`, ohne Tauri-Abhängigkeit) mit dem Sidecar-Binary
-  **`diddy-backend`**. `src-tauri/src/backend.rs` bleibt bis zum Umstieg
-  (Stufe 3, `src-tauri/` fällt weg) als Kopie bestehen; Änderungen am Backend
-  gehören ab jetzt nach `rust-core/` (und bis dahin in beide).
+  **`diddy-backend`**. `src-tauri` bindet das Crate über
+  `diddy-core = { path = "../rust-core" }` ein (#307): `src-tauri/src/backend.rs`
+  hat nur noch die zehn `#[tauri::command]`-Wrapper (`backend_login` …
+  `backend_wait_sync`, Namen, Argumente und ACL unverändert) und verwaltet
+  den `BackendState` aus `diddy_core`. Es gibt keine zweite Kopie der
+  Geschäftslogik; Änderungen am Backend gehören ausschließlich nach
+  `rust-core/`. Die weiteren Sidecar-Kommandos (Einladungen, Verlauf, Medien,
+  Recovery, Anruf-Brücke …) sind in Tauri bewusst nicht angebunden. Das
+  Crate schreibt seine Log-Zeilen standardmäßig nach stderr; Tauri hängt
+  über `diddy_core::set_log_sink` die App-Logdatei ein und setzt mit
+  `set_app_version` den User-Agent. Die Keychain-Anbindung
+  (`cfg(target_os = "macos")`, Crate `keyring`) kommt aus `rust-core/`
+  und wird dort mitgebaut.
 - **Electron** (Linux/Windows, später auch macOS) bedient die zehn
   `backend_*`-Kommandos über das Sidecar: `electron/lib/rustBackend.cjs`
   startet `diddy-backend` **beim ersten** `backend_*`-Aufruf (ein normaler
@@ -576,9 +587,9 @@ gegen Synapse und nicht im Keychain gegengeprüft):
    angefasst haben.
 
 Diese Checkliste ist die automatisierte Abnahme
-`src-tauri/src/backend_acceptance.rs` (gleichlautend in
-`rust-core/src/backend_acceptance.rs`, dort ohne Platzhalter-Web-Build:
-`cargo test --locked --lib backend_acceptance` in `rust-core/`) (Workflow
+`rust-core/src/backend_acceptance.rs`
+(`cargo test --locked --lib backend_acceptance` in `rust-core/`; die frühere
+Kopie in `src-tauri/` ist weg, #307) (Workflow
 `.github/workflows/backend-acceptance.yml`): Sie läuft auf einem GitHub-
 `macos-latest`-Runner gegen ein echtes, Wegwerf-Synapse und die echte
 macOS-Keychain — und dieselben Schritte lassen sich auf einem
@@ -655,7 +666,7 @@ Umgebung):
    export DIDDY_ACCEPTANCE_B_USER=bob   DIDDY_ACCEPTANCE_B_PASS=…
    export DIDDY_ACCEPTANCE_BASE=/tmp/diddy-acceptance   # überlebt alle drei
    export DIDDY_ACCEPTANCE_PHASE=1
-   cd src-tauri && cargo test --locked --lib backend_acceptance \
+   cd rust-core && cargo test --locked --lib backend_acceptance \
        -- --ignored --nocapture --test-threads=1
    # dann DIDDY_ACCEPTANCE_PHASE=2 und =3, je ein neuer Aufruf (= Neustart)
    ```
@@ -678,7 +689,7 @@ Umgebung):
   `MockHomeserver`); `tsc` und `npm test` grün, `electron` `npm test` grün.
 - **Automatisierte Abnahme auf macOS — Ergebnis siehe CI-Lauf / Mac-Lauf**
   (Workflow `Backend acceptance`, `.github/workflows/backend-acceptance.yml`):
-  die Checkliste oben läuft als `src-tauri/src/backend_acceptance.rs`
+  die Checkliste oben läuft als `rust-core/src/backend_acceptance.rs`
   gegen ein echtes Synapse auf einem `macos-latest`-Runner, drei
   Phasen = drei Prozesse. Der Nicht-macOS-Zweig (Secrets-Datei mit
   Mode 0600) ist zusätzlich lokal gegen ein echtes Synapse durchgespielt

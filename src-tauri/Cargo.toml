@@ -17,9 +17,9 @@ tauri-build = { version = "2.6.2", features = [] }
 [dependencies]
 serde_json = "1.0.109"
 serde = { version = "1.0.193", features = ["derive"] }
-tokio = { version = "1", features = ["time", "sync", "macros", "rt"] }
-# Random store passphrase for the encrypted sqlite store (backend.rs).
-rand = "0.9"
+# The shared Rust core (matrix-rust-sdk backend, rust-core/): src/backend.rs holds only the
+# Tauri command wrappers over it. The SDK, its stores and the Keychain secrets live there.
+diddy-core = { path = "../rust-core" }
 tauri = { version = "2.11.2", features = [ "devtools", "image-png"] }
 tauri-plugin-localhost = "2.3.2"
 tauri-plugin-window-state = "2.4.1"
@@ -32,14 +32,6 @@ tauri-plugin-process = "2.3.1"
 tauri-plugin-os = "2.3.2"
 tauri-plugin-opener = "2.5.4"
 tauri-plugin-dialog = "2.7.1"
-matrix-sdk = "0.16.1"
-# Only for `OpenStoreError` (not re-exported by matrix-sdk); same version as its dependency.
-matrix-sdk-sqlite = "0.16.1"
-# Store directory keys (backend.rs): sha256 over the normalised homeserver URL
-# and the canonical user id, so two accounts never share a store directory or
-# a Keychain entry. Both crates are already in the dependency tree.
-sha2 = "0.10"
-url = "2.5.8"
 
 [features]
 # by default Tauri runs in production mode
@@ -62,10 +54,6 @@ webkit2gtk = { version = "2.0", features = ["v2_40"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-# Keychain storage for the backend session secrets (access token, store
-# passphrase); other targets fall back to a mode-0600 file (backend.rs,
-# docs/rust-backend.md).
-keyring = { version = "3.6", features = ["apple-native"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebViewConfiguration", "WKPreferences", "WKWebsiteDataStore", "block2"] }
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage", "NSResponder", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSDate", "NSDictionary", "NSObject", "NSSet", "NSString", "NSUUID", "NSValue"] }

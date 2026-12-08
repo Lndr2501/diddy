@@ -1267,17 +1267,13 @@ name = "diddy"
 version = "1.15.3"
 dependencies = [
  "block2",
- "keyring",
- "matrix-sdk",
- "matrix-sdk-sqlite",
+ "diddy-core",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
- "rand 0.9.5",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
@@ -1294,10 +1290,27 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
- "tokio",
  "tungstenite",
- "url",
  "webkit2gtk",
+]
+
+[[package]]
+name = "diddy-core"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "keyring",
+ "matrix-sdk",
+ "matrix-sdk-sqlite",
+ "mime",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -2525,6 +2538,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
+ "rustls-native-certs",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -3205,6 +3219,7 @@ version = "0.35.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "133c182a6a2c87864fe97778797e46c7e999672690dc9fa3ee8e241aa4a9c13f"
 dependencies = [
+ "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -5158,6 +5173,7 @@ dependencies = [
  "pin-project-lite",
  "quinn",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -7129,6 +7145,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

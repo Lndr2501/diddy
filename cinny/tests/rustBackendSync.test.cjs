@@ -1,4 +1,4 @@
-// The Rust backend sync wait loop (src-tauri/src/backend.rs `backend_wait_sync`
+// The Rust backend sync wait loop (rust-core/src/backend.rs `backend_wait_sync`
 // contract, bridged by src/client/rustBackend.ts): real deltas reach the
 // handler, `idle` answers (the backend's 60 s ceiling) are ignored and the
 // loop waits again, `stopped` ends the loop, a rejected wait ends it, and

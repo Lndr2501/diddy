@@ -7,3 +7,5 @@ mod diag;
 pub mod media;
 pub mod rtc;
 pub mod protocol;
+
+pub use diag::set_log_sink;

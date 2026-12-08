@@ -34,6 +34,8 @@ on:
     paths:
       - "src-tauri/Cargo.toml"
       - "src-tauri/Cargo.lock"
+      - "rust-core/Cargo.toml"
+      - "rust-core/Cargo.lock"
       - "package-lock.json"
       - "cinny/package-lock.json"
       - ".node-version"
