@@ -9,7 +9,16 @@ import { LINKIFY_OPTS, getReactCustomHtmlParser } from '../../../plugins/react-c
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useNativeTimeline, useNativeTimelineState } from '../../../hooks/useNativeTimeline';
-import { useNativeRoomMemberLookup } from '../../../hooks/useNativeRoomSettings';
+import {
+  useNativeRoomMemberLookup,
+  useNativeRoomSnapshot,
+} from '../../../hooks/useNativeRoomSettings';
+import {
+  useNativeActivity,
+  useNativeReceipts,
+  useNativeTyping,
+} from '../../../hooks/useNativeRoomActivity';
+import { getRoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
 import type { NativeSession } from '../../../../client/nativeSession';
 import { asNativeError } from '../../../../client/nativeBackendError';
 import {
@@ -24,7 +33,11 @@ import {
   buildTimelineItems,
   receiptTarget,
 } from '../../../../client/nativeTimelineView';
+import { creatorsFromMembers } from '../../../../client/nativeRoomSettings';
+import { canDeleteNativeMessage } from '../../../../client/nativeModeration';
+import { readersByMessage, typingNames } from '../../../../client/nativeRoomActivity';
 import { roomNeedsEncryption } from '../../../../client/nativeAttachments';
+import { NativeReaders, NativeTypingIndicator } from './NativeActivity';
 import { NativeCallBar } from './NativeCallBar';
 import { NativeComposer, PickedSticker } from './NativeComposer';
 import { NativeMessage, NativeMessageActions, localPartName } from './NativeMessage';
@@ -160,6 +173,36 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
   const nameOf = useCallback(
     (id: string) => displayNameOf(id, localPartName(id)),
     [displayNameOf]
+  );
+
+  // Others' messages can be deleted with the room's `redact` power level.
+  const { snapshot } = useNativeRoomSnapshot(session, roomId);
+  const canRedactOthers = useMemo(() => {
+    if (!userId) return false;
+    const creators = new Set<string>(snapshot?.creators ?? []);
+    creatorsFromMembers([...membersById.values()]).forEach((id) => creators.add(id));
+    return getRoomPermissionsAPI(creators, snapshot?.powerLevels ?? {}).action('redact', userId);
+  }, [snapshot, membersById, userId]);
+
+  // Other people's typing and read markers come from the ephemeral part of the sync deltas.
+  const activity = useNativeActivity(session);
+  const typingUserIds = useNativeTyping(activity, roomId);
+  const receiptsOfRoom = useNativeReceipts(activity, roomId);
+  const typingList = useMemo(
+    () => (hideActivity ? [] : typingNames(typingUserIds, userId, nameOf)),
+    [hideActivity, typingUserIds, userId, nameOf]
+  );
+  const readers = useMemo(
+    () =>
+      hideActivity
+        ? new Map<string, string[]>()
+        : readersByMessage(
+            messages ?? [],
+            new Set(items.map((item) => item.eventId)),
+            receiptsOfRoom,
+            userId
+          ),
+    [hideActivity, messages, items, receiptsOfRoom, userId]
   );
 
   const loadOlder = useCallback(async () => {
@@ -342,23 +385,35 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
             </Box>
           }
           renderItem={(item, jumpTo) => (
-            <NativeMessage
-              session={session}
-              item={item}
-              layout={layout}
-              spacing={spacing}
-              hour24Clock={hour24Clock}
-              dateFormatString={dateFormatString}
-              htmlReactParserOptions={htmlReactParserOptions}
-              linkifyOpts={linkifyOpts}
-              editing={editing?.eventId === item.eventId}
-              nameOf={nameOf}
-              avatarMxc={avatarMxcOf(item.sender)}
-              onJumpTo={jumpTo}
-              {...actions}
-            />
+            <>
+              <NativeMessage
+                session={session}
+                item={item}
+                layout={layout}
+                spacing={spacing}
+                hour24Clock={hour24Clock}
+                dateFormatString={dateFormatString}
+                htmlReactParserOptions={htmlReactParserOptions}
+                linkifyOpts={linkifyOpts}
+                editing={editing?.eventId === item.eventId}
+                nameOf={nameOf}
+                avatarMxc={avatarMxcOf(item.sender)}
+                canDelete={canDeleteNativeMessage(item.mine, canRedactOthers)}
+                onJumpTo={jumpTo}
+                {...actions}
+              />
+              {readers.get(item.eventId) && (
+                <NativeReaders
+                  session={session}
+                  userIds={readers.get(item.eventId) ?? []}
+                  nameOf={nameOf}
+                  avatarMxcOf={avatarMxcOf}
+                />
+              )}
+            </>
           )}
         />
+        <NativeTypingIndicator names={typingList} />
       </Box>
       <Box shrink="No" direction="Column">
         {failure && (

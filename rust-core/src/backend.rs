@@ -2459,6 +2459,10 @@ mod backend_acceptance;
 mod account_tests;
 
 #[cfg(test)]
+#[path = "moderation_tests.rs"]
+mod moderation_tests;
+
+#[cfg(test)]
 mod tests {
     mod presence;
     mod threads;

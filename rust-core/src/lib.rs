@@ -8,6 +8,7 @@ mod command_error;
 pub mod devices;
 mod diag;
 pub mod media;
+mod moderation;
 mod presence;
 pub mod rtc;
 pub mod protocol;

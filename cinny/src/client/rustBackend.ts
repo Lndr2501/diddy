@@ -455,3 +455,12 @@ export const backendReauthenticate = (
   user: string,
   credential: { password: string } | { token: string }
 ): Promise<BackendSession> => invoke('backend_reauthenticate', { homeserver, user, ...credential });
+/** Kicks a member from a room (sidecar only). A refusal rejects with `M_FORBIDDEN` in the text. */
+export const backendKick = (roomId: string, userId: string, reason?: string): Promise<void> =>
+  withNativeError(invoke('backend_kick', { roomId, userId, reason }));
+
+export const backendBan = (roomId: string, userId: string, reason?: string): Promise<void> =>
+  withNativeError(invoke('backend_ban', { roomId, userId, reason }));
+
+export const backendUnban = (roomId: string, userId: string, reason?: string): Promise<void> =>
+  withNativeError(invoke('backend_unban', { roomId, userId, reason }));

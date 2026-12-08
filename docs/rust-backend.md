@@ -532,8 +532,16 @@ Mit `useNativeSession()` (nur auf dem Rust-Pfad) zeigt `NativeRoomView`
   die Antwort zeigt auf die neueste Thread-Nachricht; wer eine Nachricht gezielt beantwortet, bekommt
   `is_falling_back: false`), mit Anhängen, Mentions, Emoji und Stickern wie im Raum. Neu im Vertrag:
   `message.thread` (Zählung der Wurzel) und `relation.isFallingBack`.
-- **Offen:** Anzeige fremder Tipp- und Lesezustände, Profilnamen und Avatare (kommen mit den Mitgliedern),
-  Löschen fremder Nachrichten (braucht Rechte), Raumalias in der URL, Edits, die nur ein `m.new_content` ohne Präfix
+- **Moderation und Aktivität:** `backend_kick`, `backend_ban`, `backend_unban` (`{ roomId, userId, reason? }`, leerer
+  Grund wird nicht gesendet) laufen direkt gegen die Matrix-Endpunkte; ein `M_FORBIDDEN` bleibt im Fehlertext und
+  kommt in der Oberfläche als typischer `forbidden`-Fehler an. Kick, Ban und Unban (mit optionalem Grund) stehen im
+  Profil eines Mitglieds (Mitgliederliste öffnet es; der Filter „Banned“ zeigt Verbannte), nur wenn Power-Level,
+  Rang und Mitgliedschaft es erlauben (`nativeModeration.ts`). Fremde Nachrichten löscht, wer das `redact`-Level
+  hat (`backend_redact`). „… tippt“ und Lesemarker („gelesen von“) kommen aus dem `ephemeral`-Teil der Sync-Deltas
+  (`nativeRoomActivity.ts`, nur öffentliche `m.read`-Quittungen des Haupt-Timelines; bei „Hide Activity“ ausgeblendet).
+  Ein `#alias:server` in der Raum-URL wird auf den beigetretenen Raum mit diesem kanonischen Alias aufgelöst; ein
+  Alias ohne beigetretenen Raum zeigt nichts.
+- **Offen:** Profilnamen und Avatare (kommen mit den Mitgliedern), Edits, die nur ein `m.new_content` ohne Präfix
   tragen (der Sidecar liefert nur `body`), Videovorschau beim Upload, Thread-Abos und Thread-Ungelesen-Zähler, Befehle
   (`/`) und Bot-Karten im nativen Composer, Entwürfe und „Später senden“.
 

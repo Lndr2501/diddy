@@ -48,7 +48,7 @@ pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 45] = [
+pub const COMMANDS: [&str; 48] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -94,6 +94,9 @@ pub const COMMANDS: [&str; 45] = [
     "backend_delete_devices",
     "backend_room_thread",
     "backend_reauthenticate",
+    "backend_kick",
+    "backend_ban",
+    "backend_unban",
 ];
 
 /// Size and concurrency bounds of one [`serve_with`] loop.
@@ -395,6 +398,15 @@ struct CreateRoomArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct MemberActionArgs {
+    room_id: matrix_sdk::ruma::OwnedRoomId,
+    user_id: matrix_sdk::ruma::OwnedUserId,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct InviteArgs {
     room_id: matrix_sdk::ruma::OwnedRoomId,
     user_id: matrix_sdk::ruma::OwnedUserId,
@@ -656,6 +668,18 @@ impl Backend {
                 to_value(backend::backend_reauthenticate(
                     state, &self.data_dir, &a.homeserver, &a.user, a.password.as_deref(), a.token.as_deref(),
                 ).await?)
+            }
+            "backend_kick" => {
+                let a: MemberActionArgs = parse_args(cmd, args, false)?;
+                to_value(crate::moderation::backend_kick(state, a.room_id, a.user_id, a.reason).await?)
+            }
+            "backend_ban" => {
+                let a: MemberActionArgs = parse_args(cmd, args, false)?;
+                to_value(crate::moderation::backend_ban(state, a.room_id, a.user_id, a.reason).await?)
+            }
+            "backend_unban" => {
+                let a: MemberActionArgs = parse_args(cmd, args, false)?;
+                to_value(crate::moderation::backend_unban(state, a.room_id, a.user_id, a.reason).await?)
             }
             _ => Err(format!("unknown command: {cmd}").into()),
         }
