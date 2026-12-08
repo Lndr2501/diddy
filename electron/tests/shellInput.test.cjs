@@ -93,35 +93,49 @@ const key = (overrides) => ({
 });
 
 test('Ctrl+Q quits, with or without caps lock', () => {
-  assert.equal(shortcutFor(key({ key: 'q', control: true })), 'quit');
-  assert.equal(shortcutFor(key({ key: 'Q', control: true })), 'quit');
+  assert.equal(shortcutFor(key({ key: 'q', control: true }), 'linux'), 'quit');
+  assert.equal(shortcutFor(key({ key: 'Q', control: true }), 'linux'), 'quit');
 });
 
 test('Ctrl+Shift+Q, Alt+Ctrl+Q and a bare Q are left to the page', () => {
-  assert.equal(shortcutFor(key({ key: 'Q', control: true, shift: true })), undefined);
-  assert.equal(shortcutFor(key({ key: 'q', control: true, alt: true })), undefined);
-  assert.equal(shortcutFor(key({ key: 'q' })), undefined);
-  assert.equal(shortcutFor(key({ key: 'q', meta: true })), undefined);
+  assert.equal(shortcutFor(key({ key: 'Q', control: true, shift: true }), 'linux'), undefined);
+  assert.equal(shortcutFor(key({ key: 'q', control: true, alt: true }), 'linux'), undefined);
+  assert.equal(shortcutFor(key({ key: 'q' }), 'linux'), undefined);
+  assert.equal(shortcutFor(key({ key: 'q', meta: true }), 'linux'), undefined);
 });
 
 test('F11 toggles full screen, with modifiers it does not', () => {
-  assert.equal(shortcutFor(key({ key: 'F11' })), 'fullscreen');
-  assert.equal(shortcutFor(key({ key: 'F11', shift: true })), undefined);
-  assert.equal(shortcutFor(key({ key: 'F11', control: true })), undefined);
+  assert.equal(shortcutFor(key({ key: 'F11' }), 'linux'), 'fullscreen');
+  assert.equal(shortcutFor(key({ key: 'F11', shift: true }), 'linux'), undefined);
+  assert.equal(shortcutFor(key({ key: 'F11', control: true }), 'linux'), undefined);
 });
 
 test('Alt+Left / Alt+Right go back / forward, other combinations do not', () => {
-  assert.equal(shortcutFor(key({ key: 'ArrowLeft', alt: true })), 'back');
-  assert.equal(shortcutFor(key({ key: 'ArrowRight', alt: true })), 'forward');
-  assert.equal(shortcutFor(key({ key: 'ArrowLeft' })), undefined);
-  assert.equal(shortcutFor(key({ key: 'ArrowLeft', alt: true, shift: true })), undefined);
-  assert.equal(shortcutFor(key({ key: 'ArrowLeft', alt: true, control: true })), undefined);
+  assert.equal(shortcutFor(key({ key: 'ArrowLeft', alt: true }), 'linux'), 'back');
+  assert.equal(shortcutFor(key({ key: 'ArrowRight', alt: true }), 'linux'), 'forward');
+  assert.equal(shortcutFor(key({ key: 'ArrowLeft' }), 'linux'), undefined);
+  assert.equal(shortcutFor(key({ key: 'ArrowLeft', alt: true, shift: true }), 'linux'), undefined);
+  assert.equal(shortcutFor(key({ key: 'ArrowLeft', alt: true, control: true }), 'linux'), undefined);
 });
 
 test('key up, auto-repeat and IME composition never trigger a shortcut', () => {
-  assert.equal(shortcutFor(key({ type: 'keyUp', key: 'F11' })), undefined);
-  assert.equal(shortcutFor(key({ key: 'F11', isAutoRepeat: true })), undefined);
-  assert.equal(shortcutFor(key({ key: 'q', control: true, isAutoRepeat: true })), undefined);
-  assert.equal(shortcutFor(key({ key: 'ArrowLeft', alt: true, isComposing: true })), undefined);
+  assert.equal(shortcutFor(key({ type: 'keyUp', key: 'F11' }), 'linux'), undefined);
+  assert.equal(shortcutFor(key({ key: 'F11', isAutoRepeat: true }), 'linux'), undefined);
+  assert.equal(shortcutFor(key({ key: 'q', control: true, isAutoRepeat: true }), 'linux'), undefined);
+  assert.equal(shortcutFor(key({ key: 'ArrowLeft', alt: true, isComposing: true }), 'linux'), undefined);
   assert.equal(shortcutFor(undefined), undefined);
+});
+
+test('macOS leaves Option+arrows, Ctrl+Q and F11 to the page and the app menu', () => {
+  assert.equal(shortcutFor(key({ key: 'ArrowLeft', alt: true }), 'darwin'), undefined);
+  assert.equal(shortcutFor(key({ key: 'ArrowRight', alt: true }), 'darwin'), undefined);
+  assert.equal(shortcutFor(key({ key: 'q', control: true }), 'darwin'), undefined);
+  assert.equal(shortcutFor(key({ key: 'F11' }), 'darwin'), undefined);
+});
+
+test('macOS uses Cmd+[ / Cmd+] for back / forward', () => {
+  assert.equal(shortcutFor(key({ key: '[', meta: true }), 'darwin'), 'back');
+  assert.equal(shortcutFor(key({ key: ']', meta: true }), 'darwin'), 'forward');
+  assert.equal(shortcutFor(key({ key: '[', meta: true, shift: true }), 'darwin'), undefined);
+  assert.equal(shortcutFor(key({ key: '[', meta: true }), 'linux'), undefined);
 });

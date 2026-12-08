@@ -619,8 +619,8 @@ if (!app.requestSingleInstanceLock()) {
     // during startup cannot race `startStaticServer()` or open a duplicate main window.
     app.on('activate', () => {
       if (quitting) return;
-      if (BrowserWindow.getAllWindows().length === 0) focusOrReopenMain();
-      else if (windows.has('main')) focusWindow(windows.get('main'));
+      // Dock click: bring back the main window even when only a second-account window is open.
+      focusOrReopenMain();
     });
     handleLaunch(process.argv);
     launches.open();

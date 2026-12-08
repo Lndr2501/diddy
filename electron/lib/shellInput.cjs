@@ -1,6 +1,6 @@
-// Right-click menu and keyboard/mouse shortcuts of the Linux shell. Electron has no default context
-// menu and Diddy hides the application menu, so what macOS gets from WebKit and the menu bar
-// (Cut/Copy/Paste, spelling, Cmd+Q, full screen, Back/Forward) is done here.
+// Right-click menu and keyboard/mouse shortcuts of the Electron shell. Electron has no default
+// context menu and Diddy hides the application menu on Linux/Windows, so Cut/Copy/Paste, spelling,
+// Ctrl+Q, full screen and Back/Forward are done here (on macOS the app menu covers quit and full screen).
 // The pure parts (template building, key matching) are exported for tests/shellInput.test.cjs.
 
 const { uiText } = require('./uiStrings.cjs');
@@ -54,10 +54,19 @@ const buildContextMenuTemplate = (params, actions) => {
 /**
  * Which shell shortcut a key press is, if any. Only plain key downs count (no auto-repeat, no IME
  * composition), and extra modifiers disqualify (Ctrl+Shift+Q stays free for the page).
+ * On macOS the app menu already owns Cmd+Q and full screen, and Option+Left/Right moves by word in
+ * text fields, so only Cmd+[ / Cmd+] (Safari's back/forward) is handled here.
  */
-const shortcutFor = (input) => {
+const shortcutFor = (input, platform = process.platform) => {
   if (!input || input.type !== 'keyDown' || input.isAutoRepeat || input.isComposing) return undefined;
   const { control, alt, shift, meta } = input;
+  if (platform === 'darwin') {
+    if (meta && !control && !alt && !shift) {
+      if (input.key === '[') return 'back';
+      if (input.key === ']') return 'forward';
+    }
+    return undefined;
+  }
   if (control && !alt && !shift && !meta && String(input.key).toLowerCase() === 'q') return 'quit';
   if (!control && !alt && !shift && !meta && input.key === 'F11') return 'fullscreen';
   if (alt && !control && !shift && !meta) {

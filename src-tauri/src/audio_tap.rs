@@ -476,8 +476,25 @@ extern "C" fn io_proc(
         // one buffer: interleaved (stereo, or mono that is doubled)
         [only] => match only.number_channels {
             2 => bytes(only).to_vec(),
-            1 => bytes(only).chunks_exact(4).flat_map(|s| [s, s].concat()).collect(),
-            n if n > 2 => bytes(only).chunks_exact(4 * n as usize).flat_map(|f| f[..8].to_vec()).collect(),
+            // One allocation per callback; the real-time thread must not allocate per sample.
+            1 => {
+                let data = bytes(only);
+                let mut out = Vec::with_capacity(data.len() / 4 * 8);
+                for sample in data.chunks_exact(4) {
+                    out.extend_from_slice(sample);
+                    out.extend_from_slice(sample);
+                }
+                out
+            }
+            n if n > 2 => {
+                let data = bytes(only);
+                let frame = 4 * n as usize;
+                let mut out = Vec::with_capacity(data.len() / frame * 8);
+                for f in data.chunks_exact(frame) {
+                    out.extend_from_slice(&f[..8]);
+                }
+                out
+            }
             _ => return 0,
         },
         // one buffer per channel: interleave the first two
@@ -506,10 +523,14 @@ impl TapCapture {
         crate::system_audio::log(&format!("tap excludes {} of our processes", excluded.len()));
         let excluded_list = process_array(&excluded);
 
+        // init… may return nil; a non-optional Retained would abort the app on nil.
         let description: Retained<AnyObject> = unsafe {
             let allocated: Allocated<AnyObject> = msg_send![class, alloc];
-            msg_send![allocated, initStereoGlobalTapButExcludeProcesses: &*excluded_list]
-        };
+            let description: Option<Retained<AnyObject>> =
+                msg_send![allocated, initStereoGlobalTapButExcludeProcesses: &*excluded_list];
+            description
+        }
+        .ok_or("could not create the tap description")?;
         // An unknown selector raises an Objective-C exception, which aborts this process (that
         // happened with a wrong setter name). So every optional setter is checked first.
         let responds = |selector: Sel| description.class().responds_to(selector);
@@ -528,9 +549,12 @@ impl TapCapture {
             return Err("tap description has no UUID".into());
         }
         let tap_uid: Retained<NSString> = unsafe {
-            let uuid: Retained<AnyObject> = msg_send![&*description, UUID];
-            msg_send![&*uuid, UUIDString]
-        };
+            let uuid: Option<Retained<AnyObject>> = msg_send![&*description, UUID];
+            let uuid = uuid.ok_or("tap description has no UUID")?;
+            let uid: Option<Retained<NSString>> = msg_send![&*uuid, UUIDString];
+            uid
+        }
+        .ok_or("tap UUID has no string form")?;
 
         let mut tap: AudioObjectID = 0;
         check(

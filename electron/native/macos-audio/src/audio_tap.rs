@@ -259,14 +259,21 @@ impl PropertyWatch {
         PropertyWatch { id, registered: Vec::new() }
     }
 
-    /// Listens to `selector` (global scope) of `object`. A failure is logged, the capture runs on.
-    fn add(&mut self, object: AudioObjectID, selector: u32, what: &str) {
+    /// Listens to `selector` (global scope) of `object`. A failure is logged and returned; most
+    /// callers let the capture run on without that listener.
+    fn add(&mut self, object: AudioObjectID, selector: u32, what: &str) -> Result<(), String> {
         let status = unsafe {
             AudioObjectAddPropertyListener(object, &address(selector), property_listener, self.id as *mut c_void)
         };
         match check(status, what) {
-            Ok(()) => self.registered.push((object, selector)),
-            Err(e) => log(&format!("listener: {e}")),
+            Ok(()) => {
+                self.registered.push((object, selector));
+                Ok(())
+            }
+            Err(e) => {
+                log(&format!("listener: {e}"));
+                Err(e)
+            }
         }
     }
 }
@@ -469,8 +476,25 @@ extern "C" fn io_proc(
         // one buffer: interleaved (stereo, or mono that is doubled)
         [only] => match only.number_channels {
             2 => bytes(only).to_vec(),
-            1 => bytes(only).chunks_exact(4).flat_map(|s| [s, s].concat()).collect(),
-            n if n > 2 => bytes(only).chunks_exact(4 * n as usize).flat_map(|f| f[..8].to_vec()).collect(),
+            // One allocation per callback; the real-time thread must not allocate per sample.
+            1 => {
+                let data = bytes(only);
+                let mut out = Vec::with_capacity(data.len() / 4 * 8);
+                for sample in data.chunks_exact(4) {
+                    out.extend_from_slice(sample);
+                    out.extend_from_slice(sample);
+                }
+                out
+            }
+            n if n > 2 => {
+                let data = bytes(only);
+                let frame = 4 * n as usize;
+                let mut out = Vec::with_capacity(data.len() / frame * 8);
+                for f in data.chunks_exact(frame) {
+                    out.extend_from_slice(&f[..8]);
+                }
+                out
+            }
             _ => return 0,
         },
         // one buffer per channel: interleave the first two
@@ -499,10 +523,14 @@ impl TapCapture {
         log(&format!("tap excludes {} of our processes", excluded.len()));
         let excluded_list = process_array(&excluded);
 
+        // init… may return nil; a non-optional Retained would abort the helper on nil.
         let description: Retained<AnyObject> = unsafe {
             let allocated: Allocated<AnyObject> = msg_send![class, alloc];
-            msg_send![allocated, initStereoGlobalTapButExcludeProcesses: &*excluded_list]
-        };
+            let description: Option<Retained<AnyObject>> =
+                msg_send![allocated, initStereoGlobalTapButExcludeProcesses: &*excluded_list];
+            description
+        }
+        .ok_or("could not create the tap description")?;
         // An unknown selector raises an Objective-C exception, which aborts this process (that
         // happened with a wrong setter name). So every optional setter is checked first.
         let responds = |selector: Sel| description.class().responds_to(selector);
@@ -521,9 +549,12 @@ impl TapCapture {
             return Err("tap description has no UUID".into());
         }
         let tap_uid: Retained<NSString> = unsafe {
-            let uuid: Retained<AnyObject> = msg_send![&*description, UUID];
-            msg_send![&*uuid, UUIDString]
-        };
+            let uuid: Option<Retained<AnyObject>> = msg_send![&*description, UUID];
+            let uuid = uuid.ok_or("tap description has no UUID")?;
+            let uid: Option<Retained<NSString>> = msg_send![&*uuid, UUIDString];
+            uid
+        }
+        .ok_or("tap UUID has no string form")?;
 
         let mut tap: AudioObjectID = 0;
         check(
@@ -580,7 +611,18 @@ impl TapCapture {
             return Err(format!("create io proc failed ({status})"));
         }
         let changes = Arc::new(TapChanges::default());
-        let watch = watch_tap(&changes, tap, output_device);
+        let watch = match watch_tap(&changes, tap, output_device) {
+            Ok(watch) => watch,
+            Err(e) => {
+                unsafe {
+                    AudioDeviceDestroyIOProcID(device, proc_id);
+                    AudioHardwareDestroyAggregateDevice(device);
+                    drop(Box::from_raw(state));
+                }
+                cleanup_tap(tap);
+                return Err(e);
+            }
+        };
         // A change between the snapshots above and the listeners would otherwise go unnoticed
         // until the next one: compare again now that the listeners run, and hand any difference
         // to the helper's loop like a notification.
@@ -708,7 +750,15 @@ fn process_array(objects: &[AudioObjectID]) -> Retained<NSArray<NSNumber>> {
 
 /// Listens for new audio processes, default output changes, and rate changes of the output
 /// device and the tap. The callbacks only set flags; the helper's loop does the work.
-fn watch_tap(changes: &Arc<TapChanges>, tap: AudioObjectID, output_device: AudioObjectID) -> PropertyWatch {
+///
+/// Without the process list listener, Diddy helpers started later (the call's renderer, a new
+/// audio process) would never be excluded and the share would echo the call back, so that one
+/// failing aborts the capture. The others only cost a rebuild on output changes.
+fn watch_tap(
+    changes: &Arc<TapChanges>,
+    tap: AudioObjectID,
+    output_device: AudioObjectID,
+) -> Result<PropertyWatch, String> {
     let flags = changes.clone();
     let mut watch = PropertyWatch::new(Arc::new(move |_object, selector| {
         if selector == PROCESS_OBJECT_LIST {
@@ -717,12 +767,12 @@ fn watch_tap(changes: &Arc<TapChanges>, tap: AudioObjectID, output_device: Audio
             flags.output.store(true, Ordering::SeqCst);
         }
     }));
-    watch.add(SYSTEM_OBJECT, PROCESS_OBJECT_LIST, "process list listener");
-    watch.add(SYSTEM_OBJECT, DEFAULT_OUTPUT_DEVICE, "default output listener");
-    watch.add(output_device, NOMINAL_SAMPLE_RATE, "output rate listener");
-    watch.add(output_device, DEVICE_IS_ALIVE, "output alive listener");
-    watch.add(tap, TAP_FORMAT, "tap format listener");
-    watch
+    watch.add(SYSTEM_OBJECT, PROCESS_OBJECT_LIST, "process list listener")?;
+    let _ = watch.add(SYSTEM_OBJECT, DEFAULT_OUTPUT_DEVICE, "default output listener");
+    let _ = watch.add(output_device, NOMINAL_SAMPLE_RATE, "output rate listener");
+    let _ = watch.add(output_device, DEVICE_IS_ALIVE, "output alive listener");
+    let _ = watch.add(tap, TAP_FORMAT, "tap format listener");
+    Ok(watch)
 }
 
 /// Builds a tap-only private aggregate device (no physical subdevices). Including the default
