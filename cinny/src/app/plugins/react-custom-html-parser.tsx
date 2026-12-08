@@ -350,7 +350,8 @@ export function CodeBlock({
 }
 
 export const getReactCustomHtmlParser = (
-  mx: MatrixClient,
+  /** Absent on the native session: matrix.to mentions then stay links, `mxc://` images show their text. */
+  mx: MatrixClient | undefined,
   roomId: string | undefined,
   params: {
     linkifyOpts: LinkifyOpts;
@@ -480,7 +481,7 @@ export const getReactCustomHtmlParser = (
           }
         }
 
-        if (name === 'a' && testMatrixTo(tryDecodeURIComponent(props.href))) {
+        if (name === 'a' && mx && testMatrixTo(tryDecodeURIComponent(props.href))) {
           const content = children.find((child) => !(child instanceof DOMText))
             ? undefined
             : children.map((c) => (c instanceof DOMText ? c.data : '')).join();
@@ -513,7 +514,10 @@ export const getReactCustomHtmlParser = (
         }
 
         if (name === 'img') {
-          const htmlSrc = mxcUrlToHttp(mx, props.src, params.useAuthentication);
+          if (!mx && String(props.src).startsWith('mxc://')) {
+            return <>{props.alt || props.title || ''}</>;
+          }
+          const htmlSrc = mx ? mxcUrlToHttp(mx, props.src, params.useAuthentication) : props.src;
           if (htmlSrc && props.src.startsWith('mxc://') === false) {
             return (
               <a href={htmlSrc} target="_blank" rel="noreferrer noopener">

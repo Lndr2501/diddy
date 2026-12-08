@@ -20,6 +20,14 @@
  */
 import type { MatrixBackendEvent } from './matrixBackendContract';
 import type { BackendHistoryPage, BackendMessage, BackendRoom } from './rustBackend';
+import { asNativeError } from './nativeBackendError';
+import {
+  RelationMessageContent,
+  ReplyTarget,
+  buildReplyContent,
+  sendEdit,
+  sendReaction,
+} from './nativeRelations';
 import {
   NativeTimelineState,
   applyRoomList,
@@ -40,17 +48,33 @@ export type LocalEcho = {
   txnId: string;
   roomId: string;
   body: string;
+  /**
+   * The full message content of a rich send (HTML, reply, emote). Without it the echo is plain
+   * text and goes out through `backend_send_message`.
+   */
+  content?: Record<string, unknown>;
   status: 'sending' | 'failed';
+  /** The text of the failure, kept with the echo so the view can show why it did not go out. */
+  error?: string;
 };
+
+/** The last failure of a background read (sync refresh, room list), for the view to show. */
+export type TimelineFailure = { code: string; message: string; retryable: boolean };
 
 export type NativeRoomTimelineState = NativeTimelineState & {
   /** Token for the page before the oldest loaded message; `null` at the start of the room. */
   prevBatchByRoom: Record<string, string | null>;
   /** Sends that are not confirmed yet, by transaction id. */
   pending: Record<string, LocalEcho>;
+  /**
+   * The newest failure of a read nobody awaits (sync refresh, room list). `null` after the next
+   * success. Failures of awaited calls reject to the caller instead.
+   */
+  lastError: TimelineFailure | null;
 };
 
-const LOCAL_PREFIX = 'local:';
+/** Event id prefix of an unconfirmed send; the rest is its transaction id. */
+export const LOCAL_PREFIX = 'local:';
 
 let txnCounter = 0;
 /** A transaction id unique for this page: time, a counter and randomness. */
@@ -77,6 +101,7 @@ export class NativeRoomTimeline {
     ...createNativeTimelineState(),
     prevBatchByRoom: Object.create(null),
     pending: Object.create(null),
+    lastError: null,
   };
 
   private readonly session: TimelineSession;
@@ -114,7 +139,7 @@ export class NativeRoomTimeline {
 
   async loadRooms(): Promise<void> {
     const rooms = await this.session.call<BackendRoom[]>('backend_rooms');
-    this.set({ ...this.state, ...applyRoomList(this.state, rooms) });
+    this.set({ ...this.state, ...applyRoomList(this.state, rooms), lastError: null });
   }
 
   /** Opens a room: the newest page, unless it is loaded already. */
@@ -144,6 +169,59 @@ export class NativeRoomTimeline {
     return this.deliver(echo);
   }
 
+  /**
+   * Sends a message with its full content (HTML, emote, reply) under a transaction id and a local
+   * echo, like `send`. A reply goes out with `m.in_reply_to` (or the thread relation).
+   */
+  sendContent(
+    roomId: string,
+    content: RelationMessageContent,
+    reply?: ReplyTarget
+  ): Promise<string> {
+    const txnId = newTxnId();
+    const built = reply ? buildReplyContent(content, reply) : { ...content };
+    const echo: LocalEcho = {
+      txnId,
+      roomId,
+      body: content.body,
+      content: built,
+      status: 'sending',
+    };
+    this.set({ ...this.state, pending: withKey(this.state.pending, txnId, echo) });
+    return this.deliver(echo);
+  }
+
+  /** Replaces the text of one of our messages (`m.replace`); the new content shows with the next read. */
+  async edit(roomId: string, eventId: string, content: RelationMessageContent): Promise<string> {
+    const id = await sendEdit(this.session, roomId, eventId, content, newTxnId());
+    if (roomId === this.state.activeRoomId) this.refreshNewest(roomId);
+    return id;
+  }
+
+  /** Reacts to an event; resolves to the reaction's event id (what `unreact` removes). */
+  async react(roomId: string, eventId: string, key: string): Promise<string> {
+    const id = await sendReaction(this.session, roomId, eventId, key, undefined, newTxnId());
+    if (roomId === this.state.activeRoomId) this.refreshNewest(roomId);
+    return id;
+  }
+
+  /** Deletes an event of ours or, with the power to, of someone else (`backend_redact`). */
+  async redact(roomId: string, eventId: string, reason?: string): Promise<void> {
+    await this.session.call<string>('backend_redact', { roomId, eventId, reason });
+    if (roomId === this.state.activeRoomId) this.refreshNewest(roomId);
+  }
+
+  /** Takes a reaction back: the redaction of the reaction event. */
+  unreact(roomId: string, reactionEventId: string): Promise<void> {
+    return this.redact(roomId, reactionEventId);
+  }
+
+  /** Forgets a failed send the user gave up on. */
+  discard(txnId: string): void {
+    if (!this.state.pending[txnId]) return;
+    this.set({ ...this.state, pending: withoutKey(this.state.pending, txnId) });
+  }
+
   /** Sends a failed message again under its transaction id. */
   retry(txnId: string): Promise<string> {
     const echo = this.state.pending[txnId];
@@ -160,34 +238,62 @@ export class NativeRoomTimeline {
     const loaded = this.state.messagesByRoom[roomId] ?? [];
     const echoes = Object.values(this.state.pending)
       .filter((echo) => echo.roomId === roomId)
-      .map(
-        (echo): BackendMessage => ({
+      .map((echo): BackendMessage => {
+        const content = echo.content ?? {};
+        const relates = content['m.relates_to'] as Record<string, unknown> | undefined;
+        const inReplyTo = (relates?.['m.in_reply_to'] as { event_id?: string } | undefined)
+          ?.event_id;
+        return {
           eventId: `${LOCAL_PREFIX}${echo.txnId}`,
           sender: '',
           eventType: 'm.room.message',
-          msgtype: 'm.text',
+          msgtype: typeof content.msgtype === 'string' ? content.msgtype : 'm.text',
           body: echo.body,
           timestampMs: null,
           utd: false,
           txnId: echo.txnId,
-        })
-      );
+          ...(typeof content.formatted_body === 'string'
+            ? { formattedBody: content.formatted_body }
+            : {}),
+          ...(inReplyTo
+            ? {
+                relation: {
+                  relType: typeof relates?.rel_type === 'string' ? relates.rel_type : null,
+                  eventId: typeof relates?.event_id === 'string' ? relates.event_id : null,
+                  key: null,
+                  inReplyTo,
+                },
+              }
+            : {}),
+        };
+      });
     return [...loaded, ...echoes];
   }
 
   private async deliver(echo: LocalEcho): Promise<string> {
     let eventId: string;
     try {
-      eventId = await this.session.call<string>('backend_send_message', {
-        roomId: echo.roomId,
-        body: echo.body,
-        txnId: echo.txnId,
-      });
+      eventId = echo.content
+        ? await this.session.call<string>('backend_send_event', {
+            roomId: echo.roomId,
+            eventType: 'm.room.message',
+            content: echo.content,
+            txnId: echo.txnId,
+          })
+        : await this.session.call<string>('backend_send_message', {
+            roomId: echo.roomId,
+            body: echo.body,
+            txnId: echo.txnId,
+          });
     } catch (err) {
       if (this.state.pending[echo.txnId]) {
         this.set({
           ...this.state,
-          pending: withKey(this.state.pending, echo.txnId, { ...echo, status: 'failed' }),
+          pending: withKey(this.state.pending, echo.txnId, {
+            ...echo,
+            status: 'failed',
+            error: asNativeError(err).message,
+          }),
         });
       }
       throw err;
@@ -215,7 +321,7 @@ export class NativeRoomTimeline {
       const active = this.state.activeRoomId;
       if (active && event.roomIds.includes(active)) this.refreshNewest(active);
       if (event.roomIds.length || event.invitedRoomIds?.length || event.leftRoomIds?.length) {
-        this.loadRooms().catch(() => undefined);
+        this.loadRooms().catch((err) => this.fail(err));
       }
     } else if (event.type === 'room_keys') {
       const active = this.state.activeRoomId;
@@ -225,7 +331,17 @@ export class NativeRoomTimeline {
   }
 
   private refreshNewest(roomId: string) {
-    this.fetchPage(roomId, null, false).catch(() => undefined);
+    this.fetchPage(roomId, null, false).catch((err) => this.fail(err));
+  }
+
+  /** A failed read nobody awaits: kept for the view. A replaced session's answer is not a failure. */
+  private fail(err: unknown) {
+    const error = asNativeError(err);
+    if (error.code === 'stale_session') return;
+    this.set({
+      ...this.state,
+      lastError: { code: error.code, message: error.message, retryable: error.retryable },
+    });
   }
 
   /**
@@ -251,11 +367,13 @@ export class NativeRoomTimeline {
         updatesHasMore: false,
       });
       if (merged === this.state) return false;
+      const recovered = this.state.lastError ? { lastError: null } : {};
       const hasCursor = Object.prototype.hasOwnProperty.call(this.state.prevBatchByRoom, roomId);
       const moveCursor = history || !hasCursor;
       this.set({
         ...this.state,
         ...merged,
+        ...recovered,
         prevBatchByRoom: moveCursor
           ? withKey(this.state.prevBatchByRoom, roomId, page.prevBatch)
           : this.state.prevBatchByRoom,
@@ -280,3 +398,18 @@ export class NativeRoomTimeline {
     });
   }
 }
+
+const shared = new WeakMap<object, NativeRoomTimeline>();
+
+/**
+ * The one timeline of a session. The chat view, the room list and anything else that reads rooms
+ * share it, so a room is fetched once and a sync delta is handled once.
+ */
+export const sharedNativeTimeline = (session: TimelineSession & object): NativeRoomTimeline => {
+  let timeline = shared.get(session);
+  if (!timeline) {
+    timeline = new NativeRoomTimeline(session);
+    shared.set(session, timeline);
+  }
+  return timeline;
+};

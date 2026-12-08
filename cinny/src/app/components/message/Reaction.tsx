@@ -11,7 +11,8 @@ import { eventWithShortcode, getMxIdLocalPart, mxcUrlToHttp } from '../../utils/
 export const Reaction = as<
   'button',
   {
-    mx: MatrixClient;
+    /** Absent on the native session: a custom (`mxc://`) reaction then shows its key as text. */
+    mx?: MatrixClient;
     count: number;
     reaction: string;
     useAuthentication?: boolean;
@@ -27,7 +28,7 @@ export const Reaction = as<
     ref={ref}
   >
     <Text className={css.ReactionText} as="span" size="T400">
-      {reaction.startsWith('mxc://') ? (
+      {mx && reaction.startsWith('mxc://') ? (
         <img
           className={css.ReactionImg}
           src={mxcUrlToHttp(mx, reaction, useAuthentication) ?? reaction
