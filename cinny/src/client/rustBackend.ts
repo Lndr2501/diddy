@@ -7,9 +7,8 @@
  *
  * Everything goes through `invoke` — the same bridge the Electron shell
  * emulates (electron/preload.cjs) — so the contract is identical on both
- * shells and no Tauri event plugin is involved. The Rust backend itself only
- * ships with the Tauri app (macOS) for now; on Electron the backend_*
- * commands are not implemented yet and reject (docs/rust-backend.md).
+ * shells and no Tauri event plugin is involved. Tauri runs the backend
+ * in-process. Electron starts the packaged sidecar on the first command.
  */
 import type { ICreateRoomOpts, IPushRules } from 'matrix-js-sdk';
 import { canInvoke, invoke } from '../app/plugins/tauri';
@@ -299,9 +298,8 @@ export const onBackendSync = (handler: (delta: BackendSyncDelta) => void): (() =
 };
 
 /**
- * True when the desktop shell with the Rust backend is present. Note: on
- * Electron (Linux/Windows) the shell answers `invoke`, but the backend_*
- * commands are not implemented there yet — see docs/rust-backend.md.
+ * True when the desktop invoke bridge is present. A development Electron
+ * build also needs a locally built sidecar to answer backend commands.
  */
 export const hasBackend = (): boolean => canInvoke();
 

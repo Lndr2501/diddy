@@ -593,6 +593,18 @@ test('the page bridge only invokes these commands', { skip: !bridgeTs && 'cinny/
 
 // --- the real sidecar, when a build of it is around -----------------------------------------------
 
+test('all Electron installers build and include the platform sidecar', () => {
+  const { build, scripts } = require('../package.json');
+  assert.equal(scripts['build:backend'], 'node native/build-backend.cjs');
+  for (const [platform, target] of [['linux', 'linux'], ['darwin', 'mac'], ['win32', 'win']]) {
+    const binary = backendBinaryName(platform);
+    assert.match(scripts[`dist:${target}`], /^npm run build:backend && /);
+    assert.ok(build[target].extraResources.some(({ from, to }) => (
+      from === `native/bin/${binary}` && to === binary
+    )), `${target} ships ${binary}`);
+  }
+});
+
 const realBinary = [
   process.env.DIDDY_BACKEND_HELPER,
   path.join(__dirname, '..', 'native', 'bin', backendBinaryName()),

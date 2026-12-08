@@ -6,6 +6,7 @@
   glib,
   buildNpmPackage,
   importNpmLock,
+  rustPlatform,
   nodejs_24,
   electron,
   alsa-lib,
@@ -17,7 +18,7 @@
 # Diddy on Linux: the Cinny-based frontend in Electron (Chromium). The Tauri build uses the system
 # web engine, which on Linux is WebKitGTK; its GStreamer WebRTC cannot run Element Call (no frame
 # encryption, so no encrypted calls at all). Chromium brings libwebrtc, like WKWebView on macOS.
-# Nothing big is compiled here: Electron comes from the binary cache, only the frontend is built.
+# Electron comes from the binary cache. Cinny and the Rust backend build separately.
 let
   version = (lib.importJSON ../src-tauri/tauri.conf.json).version;
 
@@ -48,6 +49,15 @@ let
     "src-tauri/tauri.conf.json"
     "LICENSE"
   ];
+
+  backend = rustPlatform.buildRustPackage {
+    pname = "diddy-backend";
+    inherit version;
+    src = sourceFor "diddy-backend-source" [ "rust-core" ];
+    sourceRoot = "diddy-backend-source/rust-core";
+    cargoLock.lockFile = ../rust-core/Cargo.lock;
+    meta.mainProgram = "diddy-backend";
+  };
 
   frontend = (buildNpmPackage.override { nodejs = nodejs_24; }) {
     pname = "diddy-frontend";
@@ -142,6 +152,7 @@ stdenv.mkDerivation {
     cp -r electron/lib electron/main.cjs electron/preload.cjs electron/pickerPreload.cjs electron/picker.html $share/electron/
     install -Dm755 diddy-system-audio $out/libexec/diddy-system-audio
     install -Dm755 diddy-global-shortcut $out/libexec/diddy-global-shortcut
+    ln -s ${lib.getExe backend} $out/libexec/diddy-backend
     jq --arg version "${version}" '.version = $version | del(.scripts)' electron/package.json \
       > $share/electron/package.json
     ln -s ${frontend} $share/frontend
@@ -158,6 +169,7 @@ stdenv.mkDerivation {
       --add-flags $share/electron \
       --set DIDDY_AUDIO_HELPER $out/libexec/diddy-system-audio \
       --set DIDDY_SHORTCUT_HELPER $out/libexec/diddy-global-shortcut \
+      --set DIDDY_BACKEND_HELPER $out/libexec/diddy-backend \
       --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ alsa-lib ]}
 
     runHook postInstall
