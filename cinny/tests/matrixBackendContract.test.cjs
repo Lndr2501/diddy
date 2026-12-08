@@ -22,8 +22,8 @@ const mod = {};
 vm.runInNewContext(compiled, { exports: mod, URL }, { filename });
 const { classifyBackendError, probeRustBackendSupport, canonicalSessionKey, RUST_STAGE1_CAPABILITIES } = mod;
 
-test('classifyBackendError: missing Tauri helper / unknown command', () => {
-  const viaError = classifyBackendError(new Error('diddy_backend_whoami: helper is not installed'));
+test('classifyBackendError: missing sidecar helper / unknown command', () => {
+  const viaError = classifyBackendError(new Error('Rust backend helper is not installed'));
   assert.equal(viaError.code, 'not_installed');
   assert.equal(viaError.retryable, false);
   const viaString = classifyBackendError('unknown command: backend_whoami');
@@ -33,7 +33,7 @@ test('classifyBackendError: missing Tauri helper / unknown command', () => {
 
 test('classifyBackendError: command outside the main window', () => {
   const classified = classifyBackendError(
-    new Error('invoke("backend_whoami") is only available in the main window'),
+    new Error('Rust backend is only available in the main window'),
   );
   assert.equal(classified.code, 'main_window_only');
   assert.equal(classified.retryable, false);
@@ -45,17 +45,20 @@ test('classifyBackendError: backend not started', () => {
   assert.equal(classified.retryable, false);
 });
 
-test('classifyBackendError: authentication failures', () => {
+test('classifyBackendError: authentication failures exclude room-level M_FORBIDDEN', () => {
   for (const message of [
     'M_UNKNOWN_TOKEN: the token was sent but not found',
     'M_MISSING_TOKEN',
-    'M_FORBIDDEN',
-    'authentication_required for this room',
+    'login: M_FORBIDDEN: invalid password',
+    'authentication_required',
   ]) {
     const classified = classifyBackendError(message);
     assert.equal(classified.code, 'auth_failed', message);
     assert.equal(classified.retryable, false, message);
   }
+  const roomDenied = classifyBackendError('send: M_FORBIDDEN: you are not allowed to post');
+  assert.equal(roomDenied.code, 'unknown');
+  assert.equal(roomDenied.retryable, false);
 });
 
 test('classifyBackendError: stored session unusable', () => {
@@ -64,9 +67,10 @@ test('classifyBackendError: stored session unusable', () => {
   assert.equal(classified.retryable, false);
 });
 
-test('classifyBackendError: timeouts are retryable', () => {
+test('classifyBackendError: both Electron start and request timeouts are retryable', () => {
   for (const message of [
-    'backend_whoami did not answer the probe in time',
+    'Rust backend did not start in time',
+    'Rust backend did not answer backend_whoami in time',
     'the request timed out',
   ]) {
     const classified = classifyBackendError(message);
@@ -75,10 +79,11 @@ test('classifyBackendError: timeouts are retryable', () => {
   }
 });
 
-test('classifyBackendError: network failures are retryable', () => {
+test('classifyBackendError: network failures are retryable without matching hostnames', () => {
   for (const message of [
-    'homeserver not reachable',
-    'the backend stopped',
+    'Rust backend is not reachable',
+    'Rust backend stopped (exited)',
+    'Rust backend could not start (ENOENT)',
     'network error while syncing',
     'connect ECONNREFUSED 127.0.0.1:61616',
     'getaddrinfo ENOTFOUND matrix.example.org',
@@ -88,6 +93,21 @@ test('classifyBackendError: network failures are retryable', () => {
     assert.equal(classified.code, 'network', message);
     assert.equal(classified.retryable, true, message);
   }
+  const badUrl = classifyBackendError('invalid homeserver URL "http://network.example:bad"');
+  assert.equal(badUrl.code, 'unknown');
+  assert.equal(badUrl.retryable, false);
+});
+
+test('classifyBackendError: ignores inherited prototype messages and throwing getters', () => {
+  const inherited = Object.create({ message: 'backend not started' });
+  assert.equal(classifyBackendError(inherited).code, 'unknown');
+  const throwingGetter = {};
+  Object.defineProperty(throwingGetter, 'message', {
+    get() {
+      throw new Error('boom');
+    },
+  });
+  assert.equal(classifyBackendError(throwingGetter).code, 'unknown');
 });
 
 test('classifyBackendError: everything else is unknown and not retryable', () => {
@@ -143,17 +163,36 @@ test('probeRustBackendSupport: "backend not started" still means available', asy
 });
 
 test('probeRustBackendSupport: a missing helper rejects with not_installed', async () => {
-  const { deps } = probeDeps(true, () => Promise.reject(new Error('helper is not installed')));
+  const { deps } = probeDeps(true, () =>
+    Promise.reject(new Error('Rust backend helper is not installed')),
+  );
   const probe = await probeRustBackendSupport(deps);
   assertProbe(probe, false, 'not_installed');
 });
 
 test('probeRustBackendSupport: main-window-only rejects as unavailable', async () => {
   const { deps } = probeDeps(true, () =>
-    Promise.reject(new Error('only available in the main window')),
+    Promise.reject(new Error('Rust backend is only available in the main window')),
   );
   const probe = await probeRustBackendSupport(deps);
   assertProbe(probe, false, 'main_window_only');
+});
+
+test('probeRustBackendSupport: a throwing canInvoke or inherited error never rejects or spoofs availability', async () => {
+  const probe1 = await probeRustBackendSupport({
+    canInvoke: () => {
+      throw new Error('bridge broken');
+    },
+    whoami: () => Promise.resolve({}),
+  });
+  assertProbe(probe1, false, 'unknown');
+
+  const spoofed = Object.create({ message: 'backend not started' });
+  const probe2 = await probeRustBackendSupport({
+    canInvoke: () => true,
+    whoami: () => Promise.reject(spoofed),
+  });
+  assertProbe(probe2, false, 'unknown');
 });
 
 test('probeRustBackendSupport: a dead token rejects as auth_failed', async () => {
@@ -189,16 +228,32 @@ test('canonicalSessionKey: trailing slashes and surrounding whitespace are strip
   assert.equal(canonicalSessionKey('  https://HS.Example  ', '@a:HS.Example'), expected);
 });
 
+test('canonicalSessionKey: matches Rust normalize_homeserver and supports ports/IPv6 in user IDs', () => {
+  assert.equal(
+    canonicalSessionKey('matrix.org', '@alice:example.org:8448'),
+    'https://matrix.org\n@alice:example.org:8448',
+  );
+  assert.equal(
+    canonicalSessionKey('https://matrix.org/app?x=1#top', '@Alice:[2001:DB8::1]:8448'),
+    'https://matrix.org\n@Alice:[2001:db8::1]:8448',
+  );
+  assert.equal(
+    canonicalSessionKey('https://user:pass@hs.example:443/sub', '@a:hs.example'),
+    'https://hs.example\n@a:hs.example',
+  );
+});
+
 test('canonicalSessionKey: invalid inputs throw', () => {
   for (const [server, user] of [
+    ['', '@a:hs.example'], // empty homeserver
     ['ftp://hs.example', '@a:hs.example'], // wrong scheme
     ['not a url', '@a:hs.example'], // unparsable
     ['https://', '@a:hs.example'], // no host
-    ['https://hs.example/app', '@a:hs.example'], // carries a path
     ['https://hs.example', 'alice'], // bare localpart
     ['https://hs.example', '@:hs.example'], // empty localpart
     ['https://hs.example', '@alice:'], // empty server
-    ['https://hs.example', '@alice:hs:example'], // extra colon
+    ['https://hs.example', 'alice:hs.example'], // missing leading @
+    ['https://hs.example', '@al ice:hs.example'], // whitespace
   ]) {
     assert.throws(() => canonicalSessionKey(server, user), undefined, `${server} / ${user}`);
   }

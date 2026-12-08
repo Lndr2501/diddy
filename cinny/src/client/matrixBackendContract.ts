@@ -73,29 +73,57 @@ export type MatrixBackendEvent =
 
 type ErrorPattern = { pattern: RegExp; code: BackendErrorCode; retryable: boolean };
 
-// First match wins; the order encodes the classification priority.
+// First match wins; explicit backend/sidecar prefixes take precedence over free-form patterns so
+// a room-level `send: ... M_FORBIDDEN` is not misclassified as an expired session, and a hostname
+// containing "network" is not misclassified as a network failure.
 const ERROR_PATTERNS: ErrorPattern[] = [
-  { pattern: /helper is not installed|unknown command/i, code: 'not_installed', retryable: false },
-  { pattern: /only available in the main window/i, code: 'main_window_only', retryable: false },
-  { pattern: /backend not started/i, code: 'not_started', retryable: false },
-  { pattern: /M_UNKNOWN_TOKEN|M_MISSING_TOKEN|M_FORBIDDEN|authentication_required/i, code: 'auth_failed', retryable: false },
-  { pattern: /stored session unusable/i, code: 'store_unusable', retryable: false },
-  { pattern: /did not answer .* in time|timed out/i, code: 'timeout', retryable: true },
-  { pattern: /not reachable|stopped|network|ECONNREFUSED|ENOTFOUND|fetch failed/i, code: 'network', retryable: true },
+  {
+    pattern: /^(?:Rust backend helper is not installed|unknown command:)/i,
+    code: 'not_installed',
+    retryable: false,
+  },
+  {
+    pattern: /^Rust backend is only available in the main window$/i,
+    code: 'main_window_only',
+    retryable: false,
+  },
+  { pattern: /^backend not started$/i, code: 'not_started', retryable: false },
+  { pattern: /^stored session unusable/i, code: 'store_unusable', retryable: false },
+  {
+    pattern: /^Rust backend did not (?:start|answer .+) in time$|\btimed out\b/i,
+    code: 'timeout',
+    retryable: true,
+  },
+  {
+    pattern:
+      /^(?:M_UNKNOWN_TOKEN|M_MISSING_TOKEN|authentication_required)\b|\b(?:M_UNKNOWN_TOKEN|M_MISSING_TOKEN)\b|^login:.*\bM_FORBIDDEN\b/i,
+    code: 'auth_failed',
+    retryable: false,
+  },
+  {
+    pattern:
+      /^Rust backend (?:is not reachable|stopped\b|could not start\b)|\b(?:ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT)\b|\bfetch failed\b|\bnetwork error\b/i,
+    code: 'network',
+    retryable: true,
+  },
 ];
+
+/** Extracts an own string `message` property without invoking throwing getters or inherited props. */
+const extractErrorMessage = (err: unknown): string => {
+  if (typeof err === 'string') return err;
+  if (err !== null && typeof err === 'object') {
+    const desc = Object.getOwnPropertyDescriptor(err, 'message');
+    if (desc && 'value' in desc && typeof desc.value === 'string') return desc.value;
+  }
+  return '';
+};
 
 /**
  * Maps a raw rejection (`Error`, a plain string or anything else) to a typed
  * `BackendError`. The original message is kept for logs and diagnostics.
  */
 export const classifyBackendError = (err: unknown): BackendError => {
-  let message = '';
-  if (typeof err === 'string') {
-    message = err;
-  } else if (err !== null && typeof err === 'object') {
-    const candidate = (err as { message?: unknown }).message;
-    if (typeof candidate === 'string') message = candidate;
-  }
+  const message = extractErrorMessage(err);
   const match = ERROR_PATTERNS.find(({ pattern }) => pattern.test(message));
   if (match) return { code: match.code, message, retryable: match.retryable };
   return { code: 'unknown', message, retryable: false };
@@ -119,8 +147,8 @@ export const probeRustBackendSupport = async (deps: {
   canInvoke: () => boolean;
   whoami: () => Promise<unknown>;
 }): Promise<RustBackendProbe> => {
-  if (!deps.canInvoke()) return { available: false, reason: 'not_installed' };
   try {
+    if (!deps.canInvoke()) return { available: false, reason: 'not_installed' };
     await deps.whoami();
     return { available: true };
   } catch (err) {
@@ -132,21 +160,23 @@ export const probeRustBackendSupport = async (deps: {
   }
 };
 
-const USER_ID_PATTERN = /^@([^:@\s]+):([^:@\s]+)$/;
-
 /**
- * Builds the canonical key a stored session is filed under: the normalized
- * homeserver URL (lowercased scheme and host, no default port `:80`/`:443`,
- * no trailing slash) and the Matrix user ID (`@localpart:server`, localpart
- * case preserved, server lowercased), joined by a newline. Throws on an
- * unparsable homeserver or a malformed user ID.
+ * Builds the canonical key a stored session is filed under, matching `normalize_homeserver` and
+ * `canonical_user_id` in `rust-core/src/backend.rs`:
+ * - bare hostnames default to `https://`; scheme and host are lowercased; default ports `:80` /
+ *   `:443`, paths, queries, fragments and userinfo are dropped; non-default ports are kept;
+ * - full Matrix user ID `@localpart:server` splits at the first `:` so ports (`:8448`) and IPv6
+ *   literals (`@[2001:db8::1]:8448`) in the server name are preserved, keeping localpart case
+ *   verbatim and lowercasing the server part.
  */
 export const canonicalSessionKey = (homeserver: string, userId: string): string => {
   const rawServer = homeserver.trim();
   const rawUser = userId.trim();
+  if (!rawServer) throw new Error('Invalid homeserver URL: empty');
+  const withScheme = rawServer.includes('://') ? rawServer : `https://${rawServer}`;
   let parsed: URL;
   try {
-    parsed = new URL(rawServer);
+    parsed = new URL(withScheme);
   } catch {
     throw new Error(`Invalid homeserver URL: ${rawServer}`);
   }
@@ -154,18 +184,29 @@ export const canonicalSessionKey = (homeserver: string, userId: string): string 
     throw new Error(`Homeserver must be an http(s) URL: ${rawServer}`);
   }
   if (!parsed.hostname) throw new Error(`Homeserver has no host: ${rawServer}`);
-  if (parsed.pathname.replace(/\/+$/, '') !== '') {
-    throw new Error(`Homeserver must not carry a path: ${rawServer}`);
-  }
   // The URL parser already lowercases the host and drops the default port.
   const scheme = parsed.protocol.slice(0, -1);
   const host = parsed.hostname.toLowerCase();
   const port = parsed.port ? `:${parsed.port}` : '';
   const normalizedHomeserver = `${scheme}://${host}${port}`;
 
-  const match = USER_ID_PATTERN.exec(rawUser);
-  if (!match) throw new Error(`Invalid Matrix user ID: ${rawUser}`);
-  const [, localpart, server] = match;
+  const hasControlChar = Array.from(rawUser).some((ch) => {
+    const code = ch.charCodeAt(0);
+    return code <= 0x20 || code === 0x7f;
+  });
+  if (!rawUser.startsWith('@') || hasControlChar || /\s/.test(rawUser)) {
+    throw new Error(`Invalid Matrix user ID: ${rawUser}`);
+  }
+  const withoutAt = rawUser.slice(1);
+  const colon = withoutAt.indexOf(':');
+  if (colon <= 0 || colon === withoutAt.length - 1) {
+    throw new Error(`Invalid Matrix user ID: ${rawUser}`);
+  }
+  const localpart = withoutAt.slice(0, colon);
+  const server = withoutAt.slice(colon + 1);
+  if (localpart.includes('@') || server.includes('@')) {
+    throw new Error(`Invalid Matrix user ID: ${rawUser}`);
+  }
   const canonicalUserId = `@${localpart}:${server.toLowerCase()}`;
   return `${normalizedHomeserver}\n${canonicalUserId}`;
 };
