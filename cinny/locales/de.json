@@ -3318,5 +3318,50 @@
       "savedLimit_other": "Du kannst höchstens {{count}} Nachrichten speichern. Entferne zuerst eine aus „Gespeichert“.",
       "serverUnreachable": "Der Server ist nicht erreichbar: {{error}}"
     }
+  },
+  "nativeBackend": {
+    "setting": {
+      "title": "Rust-Backend (experimentell)",
+      "description": "Betreibt Matrix über den nativen Rust-Client statt über den Web-Client. Viele Bereiche sind noch nicht verfügbar.",
+      "restartHint": "Gilt nach einem Neustart.",
+      "restartNow": "Jetzt neu starten"
+    },
+    "switchBack": "Zurück zum Standard-Backend",
+    "boot": {
+      "probing": "Rust-Backend wird gestartet…",
+      "restoring": "Sitzung wird wiederhergestellt…",
+      "unavailableTitle": "Das Rust-Backend ist nicht verfügbar",
+      "unavailableText": "Der Helfer des Rust-Backends ist nicht erreichbar ({{reason}}). Wechsle zurück zum Standard-Backend, um Diddy weiter zu nutzen.",
+      "restoreFailedTitle": "Die Sitzung konnte nicht wiederhergestellt werden",
+      "retry": "Erneut versuchen",
+      "loginAgain": "Neu anmelden"
+    },
+    "login": {
+      "title": "Mit dem Rust-Backend anmelden",
+      "hint": "Melde dich mit deinem Kontopasswort an. Single Sign-on wird mit dem Rust-Backend noch nicht unterstützt.",
+      "newDevice": "Das legt ein neues Gerät neben deiner aktuellen Sitzung an. Deine Standard-Sitzung bleibt unverändert.",
+      "homeserver": "Homeserver",
+      "username": "Benutzername",
+      "password": "Passwort",
+      "submit": "Anmelden",
+      "working": "Anmeldung läuft…"
+    },
+    "bar": {
+      "badge": "Rust-Backend (experimentell)",
+      "signedInAs": "Angemeldet als {{userId}}",
+      "logout": "Abmelden"
+    },
+    "unavailable": {
+      "title": "{{area}} ist mit dem Rust-Backend noch nicht verfügbar",
+      "text": "Dieser Teil braucht noch das Standard-Backend. Beim Zurückwechseln bleiben deine Sitzungen erhalten."
+    },
+    "area": {
+      "home": "Start",
+      "direct": "Direktnachrichten",
+      "space": "Spaces",
+      "explore": "Entdecken",
+      "inbox": "Eingang",
+      "create": "Erstellen"
+    }
   }
 }

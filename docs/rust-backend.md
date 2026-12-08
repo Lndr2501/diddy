@@ -667,6 +667,59 @@ Umgebung):
    greift der `secrets.json`-Fallback (Mode 0600), den die Abnahme
    entsprechend prüft.
 
+## Opt-in: Start auf der nativen Sitzung (#317, #302)
+
+Der Desktop-Client startet standardmäßig unverändert mit matrix-js-sdk. Ein
+ausdrücklicher Schalter bootet stattdessen die native Sitzung (`NativeSession`).
+
+**Einschalten:** `Einstellungen → Entwickler-Werkzeuge → Rust-Backend
+(experimentell)`. Der Schalter erscheint nur dort, wo es einen Sidecar gibt
+(`hasBackend()`: Electron auf macOS/Linux/Windows und die Tauri-Shell). Er wird
+in `localStorage` (`diddy_rust_backend`) gespeichert und gilt **nach einem
+Neustart**; die Einstellung zeigt den Hinweis und einen Knopf „Jetzt neu
+starten“ (Neuladen des Fensters genügt, der Router liest den Wert beim Aufbau).
+Ohne Sidecar bootet immer das JS-SDK, was auch gespeichert ist.
+
+**Was beim Start passiert** (`cinny/src/client/nativeBoot.ts`,
+`app/pages/client/native/`):
+
+- `createRouter` fragt zuerst `isNativeBackend()` (`client/nativeBackend.ts`).
+  Bei „nativ“ gibt es eigene Routen und `NativeClientRoot` statt `ClientRoot`:
+  der matrix-js-sdk-Client wird nie angelegt, es startet kein JS-Sync.
+- `NativeClientRoot` fragt den Sidecar (`probe()`), liest die gespeicherte native
+  Identität (`diddy_rust_backend_identity`: Homeserver + Benutzer-ID, keine
+  Geheimnisse) und folgt `planNativeMigration`: Identität da → `restore`; nur eine
+  JS-Sitzung da → Passwort-Anmeldung als **neues Gerät** (Formular mit Konto
+  vorbelegt, die JS-Sitzung bleibt unberührt); nichts da → leeres Formular.
+  Single Sign-on und die Schlüsselwiederherstellung des neuen Geräts
+  (`recoveryStep`) sind in dieser Stufe nicht verdrahtet.
+- Danach liefert `MatrixSessionProvider` die native Sitzung:
+  `useMatrixSession()?.kind === 'rust'`, und `useNativeSession()` (in
+  `app/hooks/useMatrixSession.ts`) gibt sie zurück — nur bei `kind === 'rust'`,
+  sonst `undefined`. Es gibt keinen `MatrixClientProvider`; Code mit nativem Pfad
+  fragt `useNativeSession()`.
+- Fehlt der Sidecar oder lässt sich die Sitzung nicht wiederherstellen, zeigt die
+  Startseite den Grund und bietet „Erneut versuchen“, „Neu anmelden“ und den Weg
+  zurück.
+
+**Bereiche ohne native Version:** `nativeRoutes.tsx` hat je Bereich (Start,
+Direktnachrichten, Spaces, Entdecken, Eingang, Erstellen) einen Eintrag mit dem
+Platzhalter `NativeUnavailable` („… ist mit dem Rust-Backend noch nicht
+verfügbar“). Wer einen Bereich nativ macht, ersetzt nur dessen `element`. Die
+Leiste oben zeigt „Rust-Backend (experimentell)“, die Benutzer-ID, Abmelden und
+**„Zurück zum Standard-Backend“**: das schaltet den Schalter aus und startet
+neu; die gespeicherte native Sitzung bleibt für einen späteren Versuch.
+
+**Was heute geht:** Start, Anmeldung per Passwort, Wiederherstellung nach
+Neustart, Abmelden und der Rückweg — mit der echten nativen Sitzung. Die
+Raumliste, Zeitleiste, Medien und Calls sind als Bausteine da
+(`nativeRoomTimeline.ts`, `nativeMedia.ts`, `nativeRtcTransport.ts`), aber noch
+nicht in den Bereichen verdrahtet. Die Einstellungsseiten brauchen den JS-Client
+und sind im nativen Modus nicht erreichbar (nur über den Rückweg).
+
+Tests: `cinny/tests/nativeBoot.test.cjs` (Einstellung, Auswahl, Rückfall ohne
+Sidecar, Identität, Startplan, `useNativeSession`, Platzhalter ohne JS-Client).
+
 ## Status und Offene Punkte
 
 - `cargo check --lib --tests` und `cargo test --lib backend::` grün (33

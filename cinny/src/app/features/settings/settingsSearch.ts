@@ -225,10 +225,11 @@ export const SETTINGS_SEARCH_INDEX: Record<string, SettingsSearchEntry> = {
   },
   developerTools: {
     name: 'Developer Tools',
-    keywords: 'debug account data developer',
+    keywords: 'debug account data developer native rust sidecar',
     titles: [
       'Developer Tools',
       'Enable Developer Tools',
+      'Rust backend (experimental)',
       'Access Token',
       'Account Data',
       'Global',
