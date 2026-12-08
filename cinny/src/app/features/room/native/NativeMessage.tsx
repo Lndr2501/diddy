@@ -24,6 +24,7 @@ import {
 import { Reaction } from '../../../components/message/Reaction';
 import { ReplyLayout } from '../../../components/message/Reply';
 import { UserAvatar } from '../../../components/user-avatar';
+import { useNativeMediaUrl } from '../../../hooks/useNativeMediaUrl';
 import { MessageLayout, MessageSpacing } from '../../../state/settings';
 import { getMxIdLocalPart } from '../../../utils/matrix';
 import { replyPreviewText } from '../../../utils/replyPreview';
@@ -60,6 +61,8 @@ type NativeMessageProps = NativeMessageActions & {
   editing?: boolean;
   /** Name of a user id, when known; the local part otherwise. */
   nameOf: (userId: string) => string;
+  /** Sender avatar MXC URI from room members, when known. */
+  avatarMxc?: string;
   /** Scrolls to the answered event if it is loaded. */
   onJumpTo?: (eventId: string) => void;
 };
@@ -142,6 +145,7 @@ export function NativeMessage({
   linkifyOpts,
   editing,
   nameOf,
+  avatarMxc,
   onJumpTo,
   onReply,
   onEdit,
@@ -217,12 +221,19 @@ export function NativeMessage({
     </Box>
   );
 
-  const avatarJSX = !item.collapse && layout !== MessageLayout.Compact && (
+  const showAvatar = !item.collapse && layout !== MessageLayout.Compact;
+  const avatarUrl = useNativeMediaUrl(session, showAvatar ? avatarMxc : undefined, {
+    width: 96,
+    height: 96,
+    method: 'crop',
+  });
+  const avatarJSX = showAvatar && (
     <AvatarBase className={layout === MessageLayout.Bubble ? css.BubbleAvatarBase : undefined}>
       <Avatar className={css.MessageAvatar} size="400" radii="Pill">
         <UserAvatar
           surface="chat"
           userId={item.sender}
+          src={avatarUrl}
           alt={name}
           renderFallback={() => <Icon size="200" src={Icons.User} filled />}
         />

@@ -124,7 +124,7 @@ const ERROR_PATTERNS: ErrorPattern[] = [
   { pattern: /^stale session\b/i, code: 'stale_session', retryable: false },
   { pattern: /^stored session unusable/i, code: 'store_unusable', retryable: false },
   {
-    pattern: /^(?!login:)(?:[a-z ]+: )?(?:\[\d{3} \/ M_FORBIDDEN\]|M_FORBIDDEN\b)/i,
+    pattern: /^(?!login:)(?:[a-z ]+: )*(?:\[\d{3} \/ M_FORBIDDEN\]|M_FORBIDDEN\b)/i,
     code: 'forbidden',
     retryable: false,
   },

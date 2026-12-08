@@ -3,6 +3,8 @@ import { Box } from 'folds';
 import { InsetGroup, InsetItem, InsetRow, InsetSection, SettingsPage } from '../inset-list';
 import { useDeviceIds, useDeviceList, useSplitCurrentDevice } from '../../../hooks/useDeviceList';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import { NativeDevices } from './NativeDevices';
 import { LocalBackup } from './LocalBackup';
 import { DeviceLogoutBtn, DeviceKeyDetails, DeviceTile, DeviceTilePlaceholder } from './DeviceTile';
 import { OtherDevices } from './OtherDevices';
@@ -37,7 +39,7 @@ function DevicesPlaceholder() {
 type DevicesProps = {
   requestClose: () => void;
 };
-export function Devices({ requestClose }: DevicesProps) {
+function JsDevices({ requestClose }: DevicesProps) {
   const { t } = useTranslation();
   const mx = useMatrixClient();
   const crypto = mx.getCrypto();
@@ -133,4 +135,12 @@ export function Devices({ requestClose }: DevicesProps) {
       <LocalBackup />
     </SettingsPage>
   );
+}
+
+export function Devices(props: DevicesProps) {
+  const nativeSession = useNativeSession();
+  if (nativeSession) {
+    return <NativeDevices session={nativeSession} requestClose={props.requestClose} />;
+  }
+  return <JsDevices {...props} />;
 }

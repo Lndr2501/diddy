@@ -5,6 +5,7 @@ import { LINKIFY_OPTS, getReactCustomHtmlParser } from '../../../plugins/react-c
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useNativeTimeline, useNativeTimelineState } from '../../../hooks/useNativeTimeline';
+import { useNativeRoomMemberLookup } from '../../../hooks/useNativeRoomSettings';
 import type { NativeSession } from '../../../../client/nativeSession';
 import { asNativeError } from '../../../../client/nativeBackendError';
 import {
@@ -130,7 +131,11 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
     [roomId, linkifyOpts]
   );
 
-  const nameOf = useCallback((id: string) => localPartName(id), []);
+  const { displayNameOf, avatarMxcOf } = useNativeRoomMemberLookup(session, roomId);
+  const nameOf = useCallback(
+    (id: string) => displayNameOf(id, localPartName(id)),
+    [displayNameOf]
+  );
 
   const loadOlder = useCallback(async () => {
     try {
@@ -262,6 +267,7 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
               linkifyOpts={linkifyOpts}
               editing={editing?.eventId === item.eventId}
               nameOf={nameOf}
+              avatarMxc={avatarMxcOf(item.sender)}
               onJumpTo={jumpTo}
               {...actions}
             />

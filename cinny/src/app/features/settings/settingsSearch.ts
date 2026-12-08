@@ -142,6 +142,9 @@ export const SETTINGS_SEARCH_INDEX: Record<string, SettingsSearchEntry> = {
       'Keywords',
       'Add Keyword',
       'Block Messages',
+      'Push Rules (Native Backend)',
+      'Global push rules',
+      'Per-room overrides',
     ],
   },
   profile: {
@@ -211,6 +214,10 @@ export const SETTINGS_SEARCH_INDEX: Record<string, SettingsSearchEntry> = {
       'Local Backup',
       'Export Messages Data',
       'Import Messages Data',
+      'Encryption & Recovery',
+      'Cross-signing',
+      'Key backup',
+      'Recovery (Secret Storage)',
     ],
   },
   emojisStickers: {
