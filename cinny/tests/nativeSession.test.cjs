@@ -27,7 +27,7 @@ const load = (name) => {
   );
   return exports;
 };
-const { NativeSession, STAGE1_COMMANDS } = load('nativeSession');
+const { NativeSession, STAGE1_COMMANDS, NATIVE_RENDERER_COMMANDS } = load('nativeSession');
 
 // Objects from the vm realm have other prototypes; compare their JSON shape.
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -86,7 +86,7 @@ test('capabilities come from the commands the backend announces', async () => {
     backend_info: () => ({
       kind: 'rust',
       protocol: 2,
-      commands: [...STAGE1_COMMANDS, 'backend_info', 'backend_media_download'],
+      commands: [...new Set([...STAGE1_COMMANDS, ...NATIVE_RENDERER_COMMANDS, 'backend_info', 'backend_media_download'])],
       session: 0,
       active: false,
     }),
@@ -101,7 +101,7 @@ test('capabilities come from the commands the backend announces', async () => {
   assert.equal(support.capabilities.calls, false);
 });
 
-test('a backend without backend_info is a stage-1 backend (Tauri)', async () => {
+test('the stage-1 Tauri bridge does not qualify for the renderer opt-in', async () => {
   const sidecar = fakeSidecar({
     backend_info: () => {
       throw new Error('Command backend_info not found');
@@ -111,9 +111,19 @@ test('a backend without backend_info is a stage-1 backend (Tauri)', async () => 
     },
   });
   const support = await sessionWith(sidecar).probe();
-  assert.equal(support.available, true);
+  assert.equal(support.available, false);
   assert.equal(support.protocol, 1);
   assert.deepEqual([...support.commands].sort(), [...STAGE1_COMMANDS].sort());
+});
+
+test('an advertised command list must include room history to offer the renderer', async () => {
+  const support = await sessionWith(fakeSidecar({
+    backend_info: () => ({
+      protocol: 2,
+      commands: NATIVE_RENDERER_COMMANDS.filter((cmd) => cmd !== 'backend_room_history'),
+    }),
+  })).probe();
+  assert.equal(support.available, false);
 });
 
 test('no bridge, or a bridge without the helper, is unavailable with the reason', async () => {
@@ -217,7 +227,15 @@ test('sync deltas become events, idle answers are skipped, stopped ends the sess
   await tick();
   sidecar.waits
     .shift()
-    .resolve({ nextBatch: 's2', rooms: [{ roomId: '!r:hs', newEvents: 2, limited: false }] });
+    .resolve({
+      nextBatch: 's2',
+      rooms: [
+        { roomId: '!r:hs', newEvents: 2, limited: false },
+        { roomId: '!typing:hs', newEvents: 0, limited: false },
+      ],
+      accountData: ['m.direct'],
+      ephemeral: [{ roomId: '!typing:hs', typingUserIds: ['@a:hs'] }],
+    });
   await tick();
   sidecar.waits.shift().resolve({ error: 'http 502' });
   await tick();
@@ -228,7 +246,10 @@ test('sync deltas become events, idle answers are skipped, stopped ends the sess
   assert.deepEqual(plain(events.find((e) => e.type === 'sync')), {
     type: 'sync',
     nextBatch: 's2',
-    roomIds: ['!r:hs'],
+    roomIds: ['!r:hs', '!typing:hs'],
+    activityRoomIds: ['!r:hs'],
+    accountData: ['m.direct'],
+    ephemeral: [{ roomId: '!typing:hs', typingUserIds: ['@a:hs'] }],
   });
   assert.equal(events.find((e) => e.type === 'error').error.retryable, true);
   assert.equal(kinds[kinds.length - 1], 'stopped');
@@ -358,6 +379,7 @@ test('#296: token login, local logout, recovery calls and soft logout', async ()
   const identity = await session.loginWithToken('https://hs', 'tok', 'Diddy');
   assert.equal(identity.deviceId, 'SSO');
   await session.recover('EsT0 key');
+  assert.ok(events.some((event) => event.type === 'recovery_unlocked'));
   assert.deepEqual(plain(sidecar.calls.find((c) => c.cmd === 'backend_recover').args), {
     key: 'EsT0 key',
     session: 3,
@@ -375,4 +397,38 @@ test('#296: token login, local logout, recovery calls and soft logout', async ()
   assert.deepEqual(plain(sidecar.calls.filter((c) => c.cmd === 'backend_logout').pop().args), {
     localOnly: true,
   });
+});
+
+test('private inputs never reach rejected login or recovery messages or session events', async () => {
+  const password = 'fixture-password';
+  const token = 'fixture-login-token';
+  const key = '  fixture-recovery-passphrase  ';
+  const sidecar = fakeSidecar({
+    backend_info: () => ({
+      protocol: 2,
+      commands: [...STAGE1_COMMANDS, 'backend_login_token', 'backend_recover'],
+      session: 0,
+      active: false,
+    }),
+    backend_login: () => { throw new Error(`login: M_FORBIDDEN: ${password}`); },
+    backend_login_token: () => { throw new Error(`login: M_FORBIDDEN: ${token}`); },
+    backend_recover: ({ key: value }) => { throw new Error(`bad recovery key ${value.trim()}`); },
+  });
+  const session = sessionWith(sidecar);
+  const events = [];
+  session.subscribe((event) => events.push(event));
+  await assert.rejects(session.login('https://hs', 'a', password, 'D'), {
+    code: 'auth_failed',
+    message: 'Could not log in',
+  });
+  await assert.rejects(session.loginWithToken('https://hs', token, 'D'), {
+    code: 'auth_failed',
+    message: 'Could not log in',
+  });
+  await session.restore('https://hs', '@a:hs');
+  await assert.rejects(session.recover(key), { message: 'Could not unlock secret storage' });
+  assert.equal(sidecar.calls.find((call) => call.cmd === 'backend_recover').args.key, key);
+  assert.ok(events.every((event) => !JSON.stringify(event).includes('fixture-')));
+  assert.ok(!events.some((event) => event.type === 'recovery_unlocked'));
+  await session.stop();
 });

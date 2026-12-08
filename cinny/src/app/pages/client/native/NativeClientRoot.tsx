@@ -1,4 +1,5 @@
-import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Provider as JotaiProvider } from 'jotai';
 import { Box, Button, Spinner, Text, config } from 'folds';
 import { useTranslation } from 'react-i18next';
 import { SplashScreen } from '../../../components/splash-screen';
@@ -16,6 +17,8 @@ import {
 } from '../../../../client/nativeBoot';
 import { asNativeError } from '../../../../client/nativeBackendError';
 import { NativeLoginForm, NativeLoginValues } from './NativeLoginForm';
+import { NativeClientLayout } from './NativeClientLayout';
+import type { SessionIdentity } from '../../../../client/matrixSession';
 
 type Phase =
   | { name: 'probing' }
@@ -23,7 +26,7 @@ type Phase =
   | { name: 'restoring' }
   | { name: 'restore_failed'; message: string; homeserver: string; userId: string }
   | { name: 'login'; homeserver: string; userId: string; keepJs: boolean; error?: string }
-  | { name: 'ready' };
+  | { name: 'ready'; freshLogin: boolean };
 
 function Centered({ children }: { children: ReactNode }) {
   return (
@@ -52,9 +55,15 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const clientConfig = useClientConfig();
   const session = getNativeSession();
+  const subscribe = useCallback((notify: () => void) => session.subscribe(notify), [session]);
+  const currentSession = useSyncExternalStore(
+    subscribe,
+    () => session.activeGeneration() ?? session.getState()
+  );
   const [phase, setPhase] = useState<Phase>({ name: 'probing' });
   const [busy, setBusy] = useState(false);
   const started = useRef(false);
+  const busyRef = useRef(false);
 
   const loginPhase = useCallback(
     (step: Extract<NativeBootStep, { screen: 'login' }>, error?: string): Phase => ({
@@ -73,7 +82,7 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
       try {
         const identity = await session.restore(homeserver, userId);
         writeNativeIdentity(window.localStorage, identity);
-        setPhase({ name: 'ready' });
+        setPhase({ name: 'ready', freshLogin: false });
       } catch (err) {
         setPhase({
           name: 'restore_failed',
@@ -113,7 +122,7 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
   useEffect(
     () =>
       session.subscribe((event) => {
-        if (event.type !== 'state' || event.state !== 'signed_out') return;
+        if (event.type !== 'state' || event.state !== 'signed_out' || busyRef.current) return;
         clearNativeIdentity(window.localStorage);
         setPhase(
           loginPhase({
@@ -127,25 +136,30 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
     [session, loginPhase]
   );
 
-  const login = async (values: NativeLoginValues) => {
+  const completeLogin = async (startLogin: () => Promise<SessionIdentity>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
+    setPhase((prev) => (prev.name === 'login' ? { ...prev, error: undefined } : prev));
     try {
-      const identity = await session.login(
-        values.homeserver,
-        values.user,
-        values.password,
-        'Diddy'
-      );
+      const identity = await startLogin();
       writeNativeIdentity(window.localStorage, identity);
-      setPhase({ name: 'ready' });
+      setPhase({ name: 'ready', freshLogin: true });
     } catch (err) {
-      setPhase((prev) =>
-        prev.name === 'login' ? { ...prev, error: asNativeError(err).message } : prev
+      const error = t(
+        asNativeError(err).code === 'auth_failed'
+          ? 'nativeBackend.login.rejected'
+          : 'nativeBackend.login.failed'
       );
+      setPhase((prev) => (prev.name === 'login' ? { ...prev, error } : prev));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
+
+  const login = ({ homeserver, user, password }: NativeLoginValues) =>
+    completeLogin(() => session.login(homeserver, user, password, 'Diddy'));
 
   const back = (
     <Button variant="Secondary" fill="Soft" onClick={leaveNativeBackend}>
@@ -154,18 +168,50 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
   );
 
   switch (phase.name) {
-    case 'ready':
-      return <MatrixSessionProvider value={session}>{children}</MatrixSessionProvider>;
+    case 'ready': {
+      if (typeof currentSession !== 'number') {
+        const identity = session.identity();
+        return (
+          <Centered>
+            {currentSession === 'starting' ? (
+              <>
+                <Spinner variant="Secondary" size="600" />
+                <Text>{t('nativeBackend.boot.restoring')}</Text>
+              </>
+            ) : (
+              <Text>{t('nativeBackend.boot.restoreFailedTitle')}</Text>
+            )}
+            {identity && currentSession !== 'starting' && (
+              <Button variant="Primary" onClick={() => restore(identity.homeserver, identity.userId)}>
+                <Text size="B400">{t('nativeBackend.boot.retry')}</Text>
+              </Button>
+            )}
+            {back}
+          </Centered>
+        );
+      }
+      return (
+        <MatrixSessionProvider value={session}>
+          <JotaiProvider key={currentSession}>
+            <NativeClientLayout freshLogin={phase.freshLogin}>{children}</NativeClientLayout>
+          </JotaiProvider>
+        </MatrixSessionProvider>
+      );
+    }
     case 'login':
       return (
         <Centered>
           <NativeLoginForm
+            session={session}
             homeserver={phase.homeserver}
             user={phase.userId}
             keepJs={phase.keepJs}
             error={phase.error}
             busy={busy}
             onSubmit={login}
+            onSsoLogin={(homeserver, token) =>
+              completeLogin(() => session.loginWithToken(homeserver, token, 'Diddy'))
+            }
             onUseStandard={leaveNativeBackend}
           />
         </Centered>

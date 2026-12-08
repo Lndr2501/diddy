@@ -82,6 +82,7 @@ const fakeSession = (config = {}) => {
 
   const session = {
     calls,
+    setAccountData: (type, content) => accountData.set(type, content),
     setRooms: (next) => {
       rooms = [...next];
     },
@@ -285,6 +286,7 @@ test('orders DMs by activity on sync deltas and updates ephemeral typing & read 
   session.emit({
     type: 'sync',
     roomIds: ['!dmB:hs'],
+    activityRoomIds: ['!dmB:hs'],
     ephemeral: [{ roomId: '!dmB:hs', typingUserIds: ['@bob:hs'] }],
   });
   await tick();
@@ -294,7 +296,32 @@ test('orders DMs by activity on sync deltas and updates ephemeral typing & read 
   assert.deepEqual(Array.from(store.getState().typingByRoom['!dmB:hs'] ?? []), ['@bob:hs']);
   assert.equal(store.getState().unreadByRoom.get('!dmB:hs')?.total, 1);
 
-  // Own read receipt arrives in ephemeral -> clears unread immediately and clears typing
+  session.emit({
+    type: 'sync',
+    roomIds: ['!dmA:hs'],
+    activityRoomIds: [],
+    ephemeral: [{ roomId: '!dmA:hs', typingUserIds: ['@alice:hs'] }],
+  });
+  await tick();
+  assert.deepEqual(Array.from(store.getState().directIds), ['!dmB:hs', '!dmA:hs']);
+
+  session.emit({
+    type: 'sync',
+    roomIds: ['!dmA:hs'],
+    activityRoomIds: [],
+    ephemeral: [{
+      roomId: '!dmA:hs',
+      receipts: [{ eventId: '$thread', userId: '@me:hs', receiptType: 'm.read', threadId: '$root' }],
+    }],
+  });
+  await tick();
+  assert.equal(store.getState().unreadByRoom.get('!dmA:hs')?.total, 2);
+
+  // The main-timeline receipt refreshes the sidecar's unread count.
+  session.setRooms([
+    makeRoom('!dmA:hs', { name: 'Alice', isDirect: true, notifications: 0, highlights: 0 }),
+    makeRoom('!dmB:hs', { name: 'Bob', isDirect: true, notifications: 1, highlights: 0 }),
+  ]);
   session.emit({
     type: 'sync',
     roomIds: [],
@@ -311,6 +338,22 @@ test('orders DMs by activity on sync deltas and updates ephemeral typing & read 
   assert.equal(store.getState().unreadByRoom.has('!dmA:hs'), false);
   assert.equal(store.getState().typingByRoom['!dmB:hs'], undefined);
 
+  store.dispose();
+});
+
+test('an m.direct-only sync refreshes the DM classification', async () => {
+  const session = fakeSession({ rooms: [makeRoom('!r:hs', { name: 'Room' })] });
+  const store = new NativeRoomListStore(session);
+  await store.load();
+  assert.deepEqual(Array.from(store.getState().directIds), []);
+  session.setAccountData('m.direct', { '@a:hs': ['!r:hs'] });
+  session.emit({ type: 'sync', roomIds: [], accountData: ['m.direct'] });
+  await tick();
+  assert.deepEqual(Array.from(store.getState().directIds), ['!r:hs']);
+  session.setAccountData('m.direct', {});
+  session.emit({ type: 'sync', roomIds: [], accountData: ['m.direct'] });
+  await tick();
+  assert.deepEqual(Array.from(store.getState().directIds), []);
   store.dispose();
 });
 

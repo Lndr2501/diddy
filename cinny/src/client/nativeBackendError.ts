@@ -20,6 +20,12 @@ export class NativeBackendError extends Error {
 export const asNativeError = (err: unknown): NativeBackendError =>
   err instanceof NativeBackendError ? err : new NativeBackendError(classifyBackendError(err));
 
+/** Keep the error classification while dropping free-form text from a secret-bearing command. */
+export const asPrivateNativeError = (err: unknown, message: string): NativeBackendError => {
+  const { code, retryable } = asNativeError(err);
+  return new NativeBackendError({ code, retryable, message });
+};
+
 /** An answer (or failure) that came back after a lifecycle step replaced its session. */
 export const staleError = (): BackendError => ({
   code: 'stale_session',

@@ -83,6 +83,9 @@ export type MatrixBackendEvent =
       type: 'sync';
       nextBatch?: string;
       roomIds: string[];
+      /** Rooms with new timeline events. Ephemeral and state-only updates do not count. */
+      activityRoomIds?: string[];
+      accountData?: string[];
       /** Rooms that got an invite / that were left in this sync (sidecar). */
       invitedRoomIds?: string[];
       leftRoomIds?: string[];
@@ -91,6 +94,9 @@ export type MatrixBackendEvent =
     }
   /** New room keys arrived: undecryptable messages in these rooms may decrypt now. */
   | { type: 'room_keys'; roomIds: string[] }
+  /** Recovery unlocked the backup, so failed decryptions can now request room keys. */
+  | { type: 'recovery_unlocked' }
+  | { type: 'recovery_enabled' }
   /** To-device messages for the call bridge (sender and device from Olm when encrypted). */
   | {
       type: 'to_device';

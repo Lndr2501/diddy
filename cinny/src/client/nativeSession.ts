@@ -29,7 +29,7 @@ import {
   classifyBackendError,
 } from './matrixBackendContract';
 import { BackendSyncDelta, runBackendSyncLoop } from './backendSyncLoop';
-import { NativeBackendError, asNativeError, staleError } from './nativeBackendError';
+import { NativeBackendError, asNativeError, asPrivateNativeError, staleError } from './nativeBackendError';
 import type { DesktopMatrixSession, SessionIdentity } from './matrixSession';
 import type { BackendEncryptionState, BackendLoginFlows } from './rustBackend';
 
@@ -95,6 +95,20 @@ export type NativeSupport = {
   capabilities: BackendCapabilities;
 };
 
+// Commands used by the renderer's login, room list, timeline and composer.
+export const NATIVE_RENDERER_COMMANDS = [
+  ...CAPABILITY_COMMANDS.login,
+  ...CAPABILITY_COMMANDS.restore,
+  ...CAPABILITY_COMMANDS.rooms,
+  ...CAPABILITY_COMMANDS.sync,
+  ...CAPABILITY_COMMANDS.history,
+  'backend_logout',
+  'backend_room_state',
+  'backend_get_account_data',
+  'backend_send_message',
+  'backend_send_event',
+] as const;
+
 type BackendInfo = { protocol: number; commands: string[]; session: number; active: boolean };
 type SessionAnswer = SessionIdentity & { session?: number };
 
@@ -157,6 +171,11 @@ export class NativeSession implements DesktopMatrixSession {
     return this.state;
   }
 
+  /** A renderer may keep account data only while this generation is active. */
+  activeGeneration(): number | undefined {
+    return this.state === 'syncing' ? this.epoch : undefined;
+  }
+
   identity(): SessionIdentity | undefined {
     if (!this.current) return undefined;
     const { userId, deviceId, homeserver } = this.current;
@@ -189,9 +208,12 @@ export class NativeSession implements DesktopMatrixSession {
     try {
       const info = await this.deps.invoke<BackendInfo>('backend_info');
       const commands = new Set(Array.isArray(info?.commands) ? info.commands : []);
+      const protocol = typeof info?.protocol === 'number' ? info.protocol : 1;
+      const available = protocol >= 2 && NATIVE_RENDERER_COMMANDS.every((cmd) => commands.has(cmd));
       this.support = {
-        available: true,
-        protocol: typeof info?.protocol === 'number' ? info.protocol : 1,
+        available,
+        ...(!available ? { reason: 'not_installed' as const } : {}),
+        protocol,
         commands,
         capabilities: capabilitiesOf(commands),
       };
@@ -203,7 +225,7 @@ export class NativeSession implements DesktopMatrixSession {
         return this.support;
       }
     }
-    // No `backend_info`: a stage-1 backend (the Tauri shell). Usable when whoami answers.
+    // Stage 1 remains callable through the bridge but cannot back the native renderer.
     try {
       await this.deps.invoke('backend_whoami');
     } catch (err) {
@@ -215,7 +237,8 @@ export class NativeSession implements DesktopMatrixSession {
     }
     const commands = new Set(STAGE1_COMMANDS);
     this.support = {
-      available: true,
+      available: false,
+      reason: 'not_installed',
       protocol: 1,
       commands,
       capabilities: capabilitiesOf(commands),
@@ -255,8 +278,11 @@ export class NativeSession implements DesktopMatrixSession {
   }
 
   /** Unlocks the key backup of the account with the recovery key or passphrase. */
-  recover(key: string): Promise<void> {
-    return this.call('backend_recover', { key });
+  async recover(key: string): Promise<void> {
+    await this.call('backend_recover', { key }).catch((err) => {
+      throw asPrivateNativeError(err, 'Could not unlock secret storage');
+    });
+    this.emit({ type: 'recovery_unlocked' });
   }
 
   /** Sets up recovery and the key backup; resolves to the recovery key to show once. */
@@ -264,12 +290,19 @@ export class NativeSession implements DesktopMatrixSession {
     const answer = await this.call<{ recoveryKey: string }>(
       'backend_enable_recovery',
       passphrase ? { passphrase } : {}
-    );
+    ).catch((err) => {
+      throw asPrivateNativeError(err, 'Could not set up secret storage and backup');
+    });
+    this.emit({ type: 'recovery_enabled' });
     return answer.recoveryKey;
   }
 
   bootstrapCrossSigning(password?: string): Promise<void> {
-    return this.call('backend_bootstrap_cross_signing', password ? { password } : {});
+    return this.call<void>('backend_bootstrap_cross_signing', password ? { password } : {}).catch(
+      (err) => {
+        throw asPrivateNativeError(err, 'Could not set up cross-signing');
+      }
+    );
   }
 
   /**
@@ -321,7 +354,8 @@ export class NativeSession implements DesktopMatrixSession {
    * session while the call was out.
    */
   async call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
-    const { epoch } = this;
+    const epoch = this.activeGeneration();
+    if (epoch === undefined) throw new NativeBackendError(staleError());
     if (this.support && !this.support.commands.has(cmd)) {
       throw new NativeBackendError({
         code: 'not_installed',
@@ -333,10 +367,10 @@ export class NativeSession implements DesktopMatrixSession {
     try {
       value = await this.deps.invoke<T>(cmd, this.bound(args));
     } catch (err) {
-      if (this.epoch !== epoch) throw new NativeBackendError(staleError());
+      if (this.activeGeneration() !== epoch) throw new NativeBackendError(staleError());
       throw asNativeError(err);
     }
-    if (this.epoch !== epoch) throw new NativeBackendError(staleError());
+    if (this.activeGeneration() !== epoch) throw new NativeBackendError(staleError());
     return value;
   }
 
@@ -368,7 +402,10 @@ export class NativeSession implements DesktopMatrixSession {
         if (!this.support) await this.probe();
         answer = await this.deps.invoke<SessionAnswer>(cmd, args);
       } catch (err) {
-        const error = asNativeError(err);
+        const error =
+          cmd === 'backend_restore'
+            ? asNativeError(err)
+            : asPrivateNativeError(err, 'Could not log in');
         if (this.epoch === epoch) {
           this.setState(this.current ? 'error' : 'signed_out');
           this.emit({
@@ -452,6 +489,8 @@ export class NativeSession implements DesktopMatrixSession {
       type: 'sync',
       nextBatch: delta.nextBatch,
       roomIds: (delta.rooms ?? []).map((room) => room.roomId),
+      activityRoomIds: (delta.rooms ?? []).filter((room) => room.newEvents > 0).map((room) => room.roomId),
+      ...(delta.accountData?.length ? { accountData: delta.accountData } : {}),
       ...(delta.invitedRoomIds?.length ? { invitedRoomIds: delta.invitedRoomIds } : {}),
       ...(delta.leftRoomIds?.length ? { leftRoomIds: delta.leftRoomIds } : {}),
       ...(delta.ephemeral?.length ? { ephemeral: delta.ephemeral } : {}),

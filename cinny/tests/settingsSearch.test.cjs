@@ -96,3 +96,15 @@ test('the search works in the UI language and still finds the English words', ()
   assert.ok(pagesFor('language').includes('appearance'));
   assert.ok(pagesFor('sprache').includes('appearance'));
 });
+
+test('native-only titles and localized keywords are excluded from standard-mode search', () => {
+  const localize = (entry, native) =>
+    mod.localizeEntry(mod.settingsEntryForBackend(entry, native), (text) => `localized ${text}`);
+  const nativeNotifications = localize(index.notifications, true);
+  const jsNotifications = localize(index.notifications, false);
+  assert.equal(mod.entryMatches(nativeNotifications, 'global push rules'), true);
+  assert.equal(mod.entryMatches(jsNotifications, 'global push rules'), false);
+  assert.equal(mod.entryMatches(localize(index.devices, false), 'secret storage'), false);
+  assert.equal(mod.entryMatches(localize(index.devices, true), 'secret storage'), true);
+  assert.equal(mod.entryMatches(localize(index.developerTools, false), 'rust backend'), true);
+});

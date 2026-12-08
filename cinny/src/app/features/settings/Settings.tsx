@@ -40,9 +40,11 @@ import {
   entryMatches,
   localizeEntry,
   matchingTitles,
+  settingsEntryForBackend,
 } from './settingsSearch';
 import { SettingsPages } from './settingsPages';
 import { useTranslation } from 'react-i18next';
+import { useNativeSession } from '../../hooks/useMatrixSession';
 import { translate, translateEnglish } from '../../i18n';
 
 type SettingsMenuItem = {
@@ -174,16 +176,13 @@ const SETTINGS_MENU: SettingsMenuGroup[] = [
 ];
 
 // the search entry in the UI language; extra words per page come from `settings.search.<page>`
-const localSearch = (item: SettingsMenuItem): SettingsSearchEntry => {
+const localSearch = (item: SettingsMenuItem, native: boolean): SettingsSearchEntry => {
   const page = Object.keys(SETTINGS_SEARCH_INDEX).find(
     (name) => SETTINGS_SEARCH_INDEX[name] === item.search
   );
   const extra = page ? translate(`settings.search.${page}`, { defaultValue: '' }) : '';
-  return localizeEntry(item.search, translateEnglish, extra);
+  return localizeEntry(settingsEntryForBackend(item.search, native), translateEnglish, extra);
 };
-
-const matchesQuery = (item: SettingsMenuItem, query: string): boolean =>
-  entryMatches(localSearch(item), query);
 
 function LogoutRow() {
   const { t } = useTranslation();
@@ -235,15 +234,16 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
     return isMobile ? undefined : SettingsPages.AppearancePage;
   });
   const [query, setQuery] = useState('');
+  const native = Boolean(useNativeSession());
 
   const groups = useMemo(
     () =>
       SETTINGS_MENU.map((group) => ({
         ...group,
-        items: group.items.filter((item) => matchesQuery(item, query)),
+        items: group.items.filter((item) => entryMatches(localSearch(item, native), query)),
       })).filter((group) => group.items.length > 0),
     // t: the names and the search follow the UI language
-    [query, t]
+    [query, t, native]
   );
 
   // "/" jumps to the search field, like in T3 Code and many web apps
@@ -380,7 +380,7 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
                           <Text as="span" size="T300" truncate>
                             {item.name}
                           </Text>
-                          {matchingTitles(localSearch(item), query).map((title) => (
+                          {matchingTitles(localSearch(item, native), query).map((title) => (
                             <Text
                               key={title}
                               as="span"

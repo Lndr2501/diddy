@@ -1,9 +1,8 @@
 /**
- * A small memory cache of downloaded media for the chat on the native session. Keyed per account
- * (`accountMediaCacheKey`), so one account never gets bytes fetched with another's token, and
- * bounded, so scrolling a long room does not keep every picture. Tested in
+ * A bounded memory cache of downloaded media for one active native session generation. Tested in
  * cinny/tests/nativeMediaCache.test.cjs.
  */
+import type { NativeSession } from './nativeSession';
 import { accountMediaCacheKey } from './nativeMediaContract';
 import type { BackendMediaSource, BackendThumbnail } from './rustBackend';
 
@@ -65,5 +64,23 @@ export class MediaBlobCache {
   }
 }
 
-/** The page's cache; dropped when the session changes. */
-export const mediaBlobCache = new MediaBlobCache();
+type MediaSession = Pick<NativeSession, 'activeGeneration' | 'subscribe'>;
+
+const caches = new WeakMap<MediaSession, { generation: number; cache: MediaBlobCache }>();
+
+/** One shared cache for the active session, cleared synchronously on logout or replacement. */
+export const sessionMediaCache = (session: MediaSession): MediaBlobCache | undefined => {
+  const generation = session.activeGeneration();
+  if (generation === undefined) return undefined;
+  const existing = caches.get(session);
+  if (existing?.generation === generation) return existing.cache;
+  const cache = new MediaBlobCache();
+  caches.set(session, { generation, cache });
+  const unsubscribe = session.subscribe((event) => {
+    if (event.type !== 'state' || session.activeGeneration() === generation) return;
+    cache.clear();
+    if (caches.get(session)?.cache === cache) caches.delete(session);
+    unsubscribe();
+  });
+  return cache;
+};

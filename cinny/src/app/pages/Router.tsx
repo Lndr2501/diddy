@@ -64,8 +64,6 @@ import { Create } from './client/create';
 import { getFallbackSession } from '../state/sessions';
 import { CallStatusRenderer } from './CallStatusRenderer';
 import { CallEmbedProvider } from '../components/CallEmbedProvider';
-import { isNativeBackend } from '../../client/nativeBackend';
-import { createNativeRouter } from './client/native/nativeRouter';
 
 // Screens most starts never show are fetched when first needed (smaller start bundle).
 const AuthLayout = lazyNamed(() => import('./auth'), 'AuthLayout');
@@ -103,9 +101,6 @@ const SearchModalRenderer = lazyNamed(
 );
 
 export const createRouter = (clientConfig: ClientConfig, screenSize: ScreenSize) => {
-  // Opt-in "Rust backend": the native shell has its own routes and never starts the JS client.
-  if (isNativeBackend()) return createNativeRouter(clientConfig);
-
   const { hashRouter } = clientConfig;
   const mobile = screenSize === ScreenSize.Mobile;
 

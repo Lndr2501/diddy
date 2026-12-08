@@ -90,6 +90,10 @@ export type BackendMessage = {
   media?: Record<string, unknown>;
   /** On a thread root: the reply count and last reply. */
   thread?: BackendThreadSummary;
+  /** Authoritative replacement content of an edit. */
+  newContent?: Record<string, unknown>;
+  /** Target of an m.room.redaction event. */
+  redacts?: string;
 };
 
 /** One history page: oldest first, and the token for the page before it (`null` at the start). */

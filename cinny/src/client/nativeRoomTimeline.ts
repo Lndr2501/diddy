@@ -6,14 +6,10 @@
  * `nativeTimelineStore.ts`; tested against a fake session in
  * cinny/tests/nativeRoomTimeline.test.cjs.
  *
- * - Every answer is tagged with the epoch of the room it was requested for
- *   (`switchActiveRoom`), so a slow page of the previous room never lands in
- *   the new one.
- * - `prevBatch` is the backend's token for the page before the oldest loaded
- *   one; `null` means the start of the room. A page request for a token that
- *   is already loading is not sent twice.
- * - Sync refreshes only re-read the newest page (`updatesHasMore: false`), so
- *   they never end the pagination of a room early.
+ * - Reads belong to one room view in one session generation. On open, a
+ *   successful history read confirms access before any cached data is shown.
+ * - Refreshes follow the server's cursors back to the loaded history, so a
+ *   sync larger than one page cannot leave a gap.
  * - A send gets a transaction id first. A retry reuses it, so the server
  *   treats it as the same send and the message is never posted twice; the
  *   local echo is replaced by the confirmed event (`reconcileLocalEcho`).
@@ -32,7 +28,7 @@ import {
 import {
   NativeTimelineState,
   applyRoomList,
-  applyRoomMessages,
+  mergeChronologicalMessages,
   clampRoomMessagesLimit,
   createNativeTimelineState,
   reconcileLocalEcho,
@@ -105,22 +101,33 @@ const withoutKey = <T>(record: Record<string, T>, key: string): Record<string, T
   return copy;
 };
 
+type RoomView = {
+  roomId: string;
+  refreshing: boolean;
+  refreshAgain?: boolean;
+  loadingOlder: boolean;
+  retryOlderDecryption?: boolean;
+};
+
+const emptyTimeline = (): NativeRoomTimelineState => ({
+  ...createNativeTimelineState(),
+  prevBatchByRoom: Object.create(null),
+  pending: Object.create(null),
+  lastError: null,
+});
+
 export class NativeRoomTimeline {
-  private state: NativeRoomTimelineState = {
-    ...createNativeTimelineState(),
-    prevBatchByRoom: Object.create(null),
-    pending: Object.create(null),
-    lastError: null,
-  };
+  private state = emptyTimeline();
+
+  private view: RoomView | undefined;
+
+  private generation = 0;
 
   private readonly session: TimelineSession;
 
   private readonly pageSize: number;
 
   private readonly listeners = new Set<(state: NativeRoomTimelineState) => void>();
-
-  /** `roomId\u0000token` of page requests in flight. */
-  private readonly loading = new Set<string>();
 
   private readonly unsubscribe: () => void;
 
@@ -144,28 +151,55 @@ export class NativeRoomTimeline {
   dispose(): void {
     this.unsubscribe();
     this.listeners.clear();
+    this.reset();
   }
 
   async loadRooms(): Promise<void> {
+    const { generation } = this;
     const rooms = await this.session.call<BackendRoom[]>('backend_rooms');
+    if (generation !== this.generation) return;
     const cleared = this.state.lastError?.source === 'rooms' ? { lastError: null } : {};
     this.set({ ...this.state, ...applyRoomList(this.state, rooms), ...cleared });
   }
 
-  /** Opens a room: the newest page, unless it is loaded already. */
+  /** Validates access and refreshes the newest history before showing a room. */
   async open(roomId: string): Promise<void> {
-    this.set({ ...this.state, ...switchActiveRoom(this.state, roomId) });
-    if (Object.prototype.hasOwnProperty.call(this.state.messagesByRoom, roomId)) return;
-    await this.fetchPage(roomId, null, true);
+    const view: RoomView = { roomId, refreshing: false, loadingOlder: false };
+    this.view = view;
+    this.set({ ...this.state, ...switchActiveRoom(this.state, null), lastError: null });
+    await this.refresh(view, true);
+  }
+
+  close(roomId: string): void {
+    if (this.view?.roomId !== roomId) return;
+    this.view = undefined;
+    this.set({ ...this.state, ...switchActiveRoom(this.state, null) });
   }
 
   /** Loads the page before the oldest loaded message of the open room. False at the start. */
   async loadOlder(): Promise<boolean> {
-    const roomId = this.state.activeRoomId;
-    if (!roomId) return false;
-    const token = this.state.prevBatchByRoom[roomId];
+    const { view } = this;
+    if (!view || view.roomId !== this.state.activeRoomId || view.loadingOlder) return false;
+    const token = this.state.prevBatchByRoom[view.roomId];
     if (token === null || token === undefined) return false;
-    return this.fetchPage(roomId, token, true);
+    view.loadingOlder = true;
+    try {
+      const page = await this.readPage(view.roomId, token);
+      if (view !== this.view) return false;
+      if (page.prevBatch === token) throw new Error('Room history cursor did not advance');
+      this.publishHistory(view.roomId, page.messages, page.prevBatch);
+      return true;
+    } catch (err) {
+      if (view !== this.view) return false;
+      this.clearIfDenied(view.roomId, err);
+      throw err;
+    } finally {
+      view.loadingOlder = false;
+      if (view === this.view && view.retryOlderDecryption) {
+        view.retryOlderDecryption = false;
+        this.refreshNewest(view.roomId, true);
+      }
+    }
   }
 
   /**
@@ -313,6 +347,7 @@ export class NativeRoomTimeline {
   }
 
   private async deliver(echo: LocalEcho): Promise<string> {
+    const { generation } = this;
     let eventId: string;
     try {
       eventId = echo.content
@@ -328,7 +363,7 @@ export class NativeRoomTimeline {
             txnId: echo.txnId,
           });
     } catch (err) {
-      if (this.state.pending[echo.txnId]) {
+      if (generation === this.generation && this.state.pending[echo.txnId]) {
         this.set({
           ...this.state,
           pending: withKey(this.state.pending, echo.txnId, {
@@ -340,6 +375,7 @@ export class NativeRoomTimeline {
       }
       throw err;
     }
+    if (generation !== this.generation || !this.state.pending[echo.txnId]) return eventId;
     const loaded = this.state.messagesByRoom[echo.roomId];
     const messagesByRoom = loaded
       ? withKey(
@@ -358,22 +394,144 @@ export class NativeRoomTimeline {
     return eventId;
   }
 
+  private reset() {
+    this.generation += 1;
+    this.view = undefined;
+    this.set({ ...emptyTimeline(), requestEpoch: this.state.requestEpoch + 1 });
+  }
+
   private onEvent(event: MatrixBackendEvent) {
+    if (event.type === 'state' && event.state !== 'syncing') {
+      this.reset();
+      return;
+    }
+    const { view } = this;
     if (event.type === 'sync') {
-      const active = this.state.activeRoomId;
-      if (active && event.roomIds.includes(active)) this.refreshNewest(active);
+      event.leftRoomIds?.forEach((roomId) => {
+        this.forgetRoom(roomId);
+        if (view?.roomId === roomId) this.fail('Room access ended', 'messages');
+      });
+      const activity = event.activityRoomIds ?? event.roomIds;
+      if (view && activity.includes(view.roomId)) this.refreshNewest(view.roomId);
       if (event.roomIds.length || event.invitedRoomIds?.length || event.leftRoomIds?.length) {
-        this.loadRooms().catch((err) => this.fail(err, 'rooms'));
+        const { generation } = this;
+        this.loadRooms().catch((err) => {
+          if (generation === this.generation) this.fail(err, 'rooms');
+        });
       }
-    } else if (event.type === 'room_keys') {
-      const active = this.state.activeRoomId;
-      const undecrypted = active && (this.state.messagesByRoom[active] ?? []).some((m) => m.utd);
-      if (active && undecrypted && event.roomIds.includes(active)) this.refreshNewest(active);
+    } else if (
+      view &&
+      (event.type === 'recovery_unlocked' ||
+        (event.type === 'room_keys' && event.roomIds.includes(view.roomId)))
+    ) {
+      if (view.loadingOlder) view.retryOlderDecryption = true;
+      if (view.refreshing || this.state.messagesByRoom[view.roomId]?.some((message) => message.utd)) {
+        this.refreshNewest(view.roomId, true);
+      }
     }
   }
 
-  private refreshNewest(roomId: string) {
-    this.fetchPage(roomId, null, false).catch((err) => this.fail(err, 'messages'));
+  private forgetRoom(roomId: string) {
+    const { state } = this;
+    if (this.view?.roomId === roomId) this.view = undefined;
+    this.set({
+      ...state,
+      ...(state.activeRoomId === roomId ? switchActiveRoom(state, null) : {}),
+      rooms: withoutKey(state.rooms, roomId),
+      messagesByRoom: withoutKey(state.messagesByRoom, roomId),
+      prevBatchByRoom: withoutKey(state.prevBatchByRoom, roomId),
+      hasMoreByRoom: withoutKey(state.hasMoreByRoom, roomId),
+      pending: Object.fromEntries(
+        Object.entries(state.pending).filter(([, echo]) => echo.roomId !== roomId)
+      ),
+    });
+  }
+
+  private refreshNewest(roomId: string, retryDecryption = false) {
+    const { view } = this;
+    if (!view || view.roomId !== roomId) return;
+    this.refresh(view, retryDecryption).catch((err) => {
+      if (view === this.view) this.fail(err, 'messages');
+    });
+  }
+
+  private async refresh(view: RoomView, retryDecryption: boolean): Promise<void> {
+    if (view.refreshing) {
+      view.refreshAgain = Boolean(view.refreshAgain || retryDecryption);
+      return;
+    }
+    view.refreshing = true;
+    const { roomId } = view;
+    try {
+      const cached = this.state.messagesByRoom[roomId] ?? [];
+      const cachedIds = new Set(cached.map((message) => message.eventId));
+      const oldestUtd = retryDecryption ? cached.find((message) => message.utd)?.eventId : undefined;
+      const pages: BackendMessage[][] = [];
+      const seenCursors = new Set<string>();
+      let from: string | null = null;
+      let overlaps = false;
+      do {
+        const page = await this.readPage(roomId, from);
+        if (view !== this.view) return;
+        pages.push(page.messages);
+        from = page.prevBatch;
+        overlaps ||= page.messages.some((message) => cachedIds.has(message.eventId));
+        const reachedCache = oldestUtd
+          ? page.messages.some((message) => message.eventId === oldestUtd)
+          : overlaps;
+        if (!cached.length || reachedCache || from === null) break;
+        if (seenCursors.has(from)) throw new Error('Room history cursor did not advance');
+        seenCursors.add(from);
+      } while (from !== null);
+      const oldCursor = this.state.prevBatchByRoom[roomId];
+      const cursor = overlaps && from !== null && oldCursor !== undefined ? oldCursor : from;
+      this.publishHistory(roomId, pages.reverse().flat(), cursor, cached.length > 0 && !overlaps);
+    } catch (err) {
+      if (view !== this.view) return;
+      this.clearIfDenied(roomId, err);
+      throw err;
+    } finally {
+      view.refreshing = false;
+      if (view === this.view && view.refreshAgain !== undefined) {
+        const again = view.refreshAgain;
+        view.refreshAgain = undefined;
+        this.refreshNewest(roomId, again);
+      }
+    }
+  }
+
+  private clearIfDenied(roomId: string, err: unknown) {
+    const { code } = asNativeError(err);
+    if (code === 'forbidden' || code === 'auth_failed') {
+      this.forgetRoom(roomId);
+      this.fail(err, 'messages');
+    }
+  }
+
+  private readPage(roomId: string, from: string | null): Promise<BackendHistoryPage> {
+    return this.session.call('backend_room_history', { roomId, from, limit: this.pageSize });
+  }
+
+  private publishHistory(
+    roomId: string,
+    messages: BackendMessage[],
+    prevBatch: string | null,
+    replace = false
+  ) {
+    const { state } = this;
+    const cached = replace ? [] : state.messagesByRoom[roomId] ?? [];
+    this.set({
+      ...state,
+      activeRoomId: roomId,
+      messagesByRoom: withKey(
+        state.messagesByRoom,
+        roomId,
+        mergeChronologicalMessages(cached, messages)
+      ),
+      lastError: state.lastError?.source === 'messages' ? null : state.lastError,
+      prevBatchByRoom: withKey(state.prevBatchByRoom, roomId, prevBatch),
+      hasMoreByRoom: withKey(state.hasMoreByRoom, roomId, prevBatch !== null),
+    });
   }
 
   /** A failed read nobody awaits: kept for the view. A replaced session's answer is not a failure. */
@@ -389,49 +547,6 @@ export class NativeRoomTimeline {
         source,
       },
     });
-  }
-
-  /**
-   * One page request. `history` pages move the cursor; a refresh of the
-   * newest page does not touch it (unless the room had none yet).
-   */
-  private async fetchPage(roomId: string, from: string | null, history: boolean): Promise<boolean> {
-    const key = `${roomId}\u0000${from ?? ''}\u0000${history}`;
-    if (this.loading.has(key)) return false;
-    this.loading.add(key);
-    const epoch = this.state.requestEpoch;
-    try {
-      const page = await this.session.call<BackendHistoryPage>('backend_room_history', {
-        roomId,
-        from,
-        limit: this.pageSize,
-      });
-      const merged = applyRoomMessages(this.state, {
-        roomId,
-        epoch,
-        messages: page.messages,
-        requestedLimit: this.pageSize,
-        updatesHasMore: false,
-      });
-      if (merged === this.state) return false;
-      const recovered = this.state.lastError?.source === 'messages' ? { lastError: null } : {};
-      const hasCursor = Object.prototype.hasOwnProperty.call(this.state.prevBatchByRoom, roomId);
-      const moveCursor = history || !hasCursor;
-      this.set({
-        ...this.state,
-        ...merged,
-        ...recovered,
-        prevBatchByRoom: moveCursor
-          ? withKey(this.state.prevBatchByRoom, roomId, page.prevBatch)
-          : this.state.prevBatchByRoom,
-        hasMoreByRoom: moveCursor
-          ? withKey(merged.hasMoreByRoom, roomId, page.prevBatch !== null)
-          : merged.hasMoreByRoom,
-      });
-      return true;
-    } finally {
-      this.loading.delete(key);
-    }
   }
 
   private set(state: NativeRoomTimelineState) {

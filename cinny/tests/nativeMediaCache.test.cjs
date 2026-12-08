@@ -24,7 +24,7 @@ const load = (name, cache = new Map()) => {
   );
   return exports;
 };
-const { MediaBlobCache, mediaKeyOf, sourceUri } = load('nativeMediaCache');
+const { MediaBlobCache, mediaKeyOf, sourceUri, sessionMediaCache } = load('nativeMediaCache');
 
 test('a key names the account, the file and the variant', () => {
   const source = { url: 'mxc://hs/abc' };
@@ -57,4 +57,47 @@ test('the cache is bounded and drops the least recently used first', () => {
   assert.equal(cache.get('c'), 3);
   cache.clear();
   assert.equal(cache.size, 0);
+});
+
+test('avatar and chat media caches are bounded to the active session generation', () => {
+  let generation = 1;
+  const listeners = new Set();
+  const session = {
+    activeGeneration: () => generation,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  const emit = (state) => listeners.forEach((listener) => listener({ type: 'state', state }));
+  const cacheA = sessionMediaCache(session);
+  const key = 'mxc://hs/shared|96';
+  cacheA.set(key, new Blob(['A image']));
+  assert.equal(sessionMediaCache(session).get(key), cacheA.get(key));
+  generation = undefined;
+  emit('starting');
+  assert.equal(cacheA.size, 0);
+  assert.equal(sessionMediaCache(session), undefined);
+  generation = 2;
+  emit('syncing');
+  const cacheB = sessionMediaCache(session);
+  assert.notEqual(cacheB, cacheA);
+  assert.equal(cacheB.get(key), undefined);
+  cacheB.set(key, new Blob(['B image']));
+  generation = undefined;
+  emit('signed_out');
+  assert.equal(cacheB.size, 0);
+  assert.equal(listeners.size, 0);
+});
+
+test('native layout mounts the viewer and the host owns URLs for viewer blobs', () => {
+  const readSource = (file) => fs.readFileSync(path.join(srcDir, '../app', file), 'utf8');
+  assert.match(readSource('pages/client/native/NativeClientLayout.tsx'), /<ImageViewerHost \/>/);
+  assert.match(readSource('pages/client/native/NativeClientRoot.tsx'), /<JotaiProvider key=\{currentSession\}>/);
+  const image = readSource('features/room/native/NativeMedia.tsx');
+  assert.match(image, /setViewer\(\{ blob, alt \}\)/);
+  const host = readSource('components/image-viewer/ImageViewerHost.tsx');
+  assert.match(host, /URL\.createObjectURL\(blob\)/);
+  assert.match(host, /return \(\) => URL\.revokeObjectURL\(src\);\s*\}, \[blob\]\)/);
+  assert.match(host, /const close = \(\) => setImage\(undefined\)/);
 });

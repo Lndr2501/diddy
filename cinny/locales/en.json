@@ -3338,13 +3338,21 @@
     },
     "login": {
       "title": "Log in with the Rust backend",
-      "hint": "Log in with your account password. Single sign-on is not supported with the Rust backend yet.",
+      "hint": "Choose a homeserver and sign in to Diddy.",
       "newDevice": "This creates a new device next to your current session. Your standard session stays untouched.",
       "homeserver": "Homeserver",
       "username": "Username",
       "password": "Password",
       "submit": "Log in",
-      "working": "Logging in…"
+      "working": "Logging in…",
+      "checking": "Checking sign-in methods…",
+      "discoveryFailed": "Could not check the sign-in methods. Check the homeserver address or sign in with a password.",
+      "unsupported": "This homeserver offers no sign-in method supported by the Rust backend.",
+      "browserWaiting": "Finish signing in in your browser.",
+      "browserFailed": "Browser sign-in could not be completed. Try signing in again.",
+      "cancelSso": "Cancel browser sign-in",
+      "rejected": "The homeserver declined the sign-in. Check your password or restart browser sign-in.",
+      "failed": "Could not sign in. Check your connection and try again."
     },
     "bar": {
       "badge": "Rust backend (experimental)",
@@ -3362,6 +3370,28 @@
       "explore": "Explore",
       "inbox": "Inbox",
       "create": "Create"
+    },
+    "recovery": {
+      "checking": "Checking encryption and backup status…",
+      "checkFailed": "The backup status is currently unavailable.",
+      "pending": "Unlock your key backup to read older encrypted messages.",
+      "noBackup": "Recovery is not set up for your account.",
+      "restore": "Recover encryption keys",
+      "restoreHelp": "Enter the recovery key or passphrase from your existing session.",
+      "keyLabel": "Recovery key or passphrase",
+      "restoreFailed": "Could not unlock recovery. Check your recovery key or passphrase and connection, then try again.",
+      "restoring": "Unlocking recovery…",
+      "restored": "Recovery unlocked.",
+      "downloading": "Downloading encryption keys…",
+      "dismiss": "Dismiss",
+      "enable": "Set up recovery",
+      "enableHelp": "Create a recovery key so you can recover your encryption keys on a new device.",
+      "enableFailed": "Could not set up recovery. Check the backup status and try again.",
+      "enabling": "Setting up recovery…",
+      "saveKey": "Store this key somewhere safe. Diddy only shows it now.",
+      "keySaved": "I saved the key",
+      "skip": "Skip for now",
+      "unverified": "This device is unverified. Interactive device verification is not available in the Rust backend yet."
     }
   }
 }

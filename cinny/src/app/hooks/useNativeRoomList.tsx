@@ -15,7 +15,6 @@ import {
   NativeRoomListState,
   NativeRoomListStore,
 } from '../../client/nativeRoomListStore';
-import { downloadNativeMedia } from '../../client/nativeMedia';
 import { allRoomsAtom } from '../state/room-list/roomList';
 import { allInvitesAtom } from '../state/room-list/inviteList';
 import { mDirectAtom } from '../state/mDirectList';
@@ -28,6 +27,7 @@ import { settingsAtom } from '../state/settings';
 import { createNativeRoomAdapter } from '../utils/nativeRoomAdapter';
 import type { RoomToParents, UnreadInfo } from '../../types/matrix/room';
 import { useNativeSession } from './useMatrixSession';
+import { useNativeMediaUrl } from './useNativeMediaUrl';
 
 type NativeRoomListContextValue = {
   store: NativeRoomListStore;
@@ -177,75 +177,14 @@ export function useNativeRoomAdapter(): (roomId: string | undefined) => Room | u
   return useCallback((roomId: string | undefined) => ctx?.getRoomAdapter(roomId), [ctx]);
 }
 
-/** Per-session avatar object URL cache so scrolling room lists never re-fetches thumbnails. */
-const avatarCacheBySession = new WeakMap<
-  NativeSession,
-  Map<string, string | Promise<string | undefined>>
->();
-
 /**
- * Resolves an `mxc://` avatar URL through the sidecar's authenticated media transfer
- * when running on the native path. Always returns `undefined` on the JS path.
+ * Resolves a room avatar through the active sidecar session. The shared cache
+ * keeps thumbnail blobs bounded and each mounted avatar owns its object URL.
  */
-export function useNativeAvatarUrl(
-  mxcUrl: string | null | undefined,
-  size = 96
-): string | undefined {
-  const session = useNativeSession();
-  const key = mxcUrl && mxcUrl.startsWith('mxc://') ? `${mxcUrl}|${size}` : undefined;
-
-  const [url, setUrl] = useState<string | undefined>(() => {
-    if (!session || !key) return undefined;
-    const cached = avatarCacheBySession.get(session)?.get(key);
-    return typeof cached === 'string' ? cached : undefined;
+export function useNativeAvatarUrl(mxcUrl: string | null | undefined, size = 96): string | undefined {
+  return useNativeMediaUrl(useNativeSession(), mxcUrl, {
+    width: size,
+    height: size,
+    method: 'crop',
   });
-
-  useEffect(() => {
-    if (!session || !key || !mxcUrl || !session.capabilities.media) {
-      setUrl(undefined);
-      return undefined;
-    }
-
-    let cache = avatarCacheBySession.get(session);
-    if (!cache) {
-      cache = new Map();
-      avatarCacheBySession.set(session, cache);
-    }
-
-    const existing = cache.get(key);
-    if (typeof existing === 'string') {
-      setUrl(existing);
-      return undefined;
-    }
-
-    let cancelled = false;
-    const promise =
-      existing ??
-      downloadNativeMedia(session, { url: mxcUrl }, 'image/*', {
-        thumbnail: { width: size, height: size, method: 'crop' },
-      })
-        .then((blob) => {
-          const objectUrl = URL.createObjectURL(blob);
-          cache?.set(key, objectUrl);
-          return objectUrl;
-        })
-        .catch(() => {
-          cache?.delete(key);
-          return undefined;
-        });
-
-    if (!existing) {
-      cache.set(key, promise);
-    }
-
-    promise.then((resolved) => {
-      if (!cancelled) setUrl(resolved);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [session, key, mxcUrl, size]);
-
-  return url;
 }

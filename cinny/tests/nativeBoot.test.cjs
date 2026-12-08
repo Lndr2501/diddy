@@ -95,19 +95,25 @@ test('only the opt-in with a sidecar boots the native session; everything else s
   });
 });
 
-test('the stored native identity round-trips; a damaged entry counts as none', () => {
+test('only the homeserver and user ID are persisted; a damaged entry counts as none', () => {
   const storage = memory();
   assert.equal(boot.readNativeIdentity(storage), undefined);
   boot.writeNativeIdentity(storage, {
     homeserver: 'https://matrix.example.org',
     userId: '@alice:example.org',
-    deviceId: 'SECRET-NOT-STORED',
+    deviceId: 'D',
+    password: 'fixture-password',
+    recoveryKey: 'fixture-recovery',
+    loginToken: 'fixture-token',
   });
   assert.deepEqual(plain(boot.readNativeIdentity(storage)), {
     homeserver: 'https://matrix.example.org',
     userId: '@alice:example.org',
   });
-  assert.ok(!storage.getItem(boot.NATIVE_IDENTITY_KEY).includes('SECRET'));
+  assert.deepEqual(JSON.parse(storage.getItem(boot.NATIVE_IDENTITY_KEY)), {
+    homeserver: 'https://matrix.example.org',
+    userId: '@alice:example.org',
+  });
   boot.clearNativeIdentity(storage);
   assert.equal(boot.readNativeIdentity(storage), undefined);
   for (const bad of ['{', 'null', '{"homeserver":"x"}', '{"homeserver":"","userId":""}', '[]']) {
@@ -147,7 +153,7 @@ test('the start screen: unavailable, restore, login as the JS account, blank log
   });
 });
 
-const runtime = ({ stored, sidecar }) => {
+const runtime = ({ stored, sidecar, deactivate }) => {
   const localStorage = memory(stored);
   let reloads = 0;
   const windowObject = {
@@ -160,7 +166,14 @@ const runtime = ({ stored, sidecar }) => {
   };
   const module = loadModule('nativeBackend', {
     windowObject,
-    tauri: { canInvoke: () => sidecar, invoke: async () => undefined },
+    tauri: {
+      canInvoke: () => sidecar,
+      isElectronShell: () => sidecar,
+      invoke: async (cmd) => {
+        assert.equal(cmd, 'native_session_deactivate');
+        await deactivate?.();
+      },
+    },
     rustBackend: { hasBackend: () => sidecar },
   });
   return { module, localStorage, reloads: () => reloads };
@@ -184,15 +197,28 @@ test('changing the setting takes effect on the next start only', () => {
   assert.equal(run.reloads(), 0);
 });
 
-test('one click back: the setting goes off and the window restarts; the native identity stays', () => {
+test('switching back stops sidecar sync before reload and preserves the native identity', async () => {
   const identity = JSON.stringify({ homeserver: 'https://h.example', userId: '@a:h.example' });
+  let finishStop;
+  const stopped = new Promise((resolve) => { finishStop = resolve; });
+  let deactivated = false;
   const run = runtime({
     sidecar: true,
     stored: { [boot.NATIVE_OPT_IN_KEY]: '1', [boot.NATIVE_IDENTITY_KEY]: identity },
+    deactivate: async () => {
+      deactivated = true;
+      assert.equal(run.module.getNativeSession().getState(), 'stopped');
+      await stopped;
+    },
   });
   assert.equal(run.module.isNativeBackend(), true);
-  run.module.leaveNativeBackend();
+  const leaving = run.module.leaveNativeBackend();
   assert.equal(run.module.getNativeOptIn(), false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(deactivated, true);
+  assert.equal(run.reloads(), 0);
+  finishStop();
+  await leaving;
   assert.equal(run.reloads(), 1);
   assert.equal(run.localStorage.getItem(boot.NATIVE_IDENTITY_KEY), identity);
 });
@@ -221,11 +247,13 @@ test('useNativeSession returns the instance only when the session is native', ()
 
 const read = (file) => fs.readFileSync(path.join(srcDir, file), 'utf8');
 
-test('the router picks the native shell before it builds the JS routes', () => {
+test('the app loads the native router only behind a lazy opt-in boundary', () => {
+  const app = read('app/pages/App.tsx');
   const router = read('app/pages/Router.tsx');
-  const gate = router.indexOf('isNativeBackend()');
-  assert.ok(gate > 0, 'Router.tsx must ask isNativeBackend()');
-  assert.ok(gate < router.indexOf('createRoutesFromElements('), 'the gate comes first');
+  assert.match(app, /lazy\(\(\) => import\('\.\/client\/native\/nativeRouter'\)\)/);
+  assert.match(app, /isNativeBackend\(\) \? \([\s\S]*<NativeRouter/);
+  assert.doesNotMatch(router, /nativeRouter/);
+  assert.match(router, /lazyNamed\(\s*\(\) => import\('\.\.\/features\/room-settings'\)/);
   // ClientRoot (the JS client boot) is untouched by the opt-in.
   assert.ok(
     !/nativeBackend|nativeBoot|useNativeSession/.test(read('app/pages/client/ClientRoot.tsx'))
@@ -254,7 +282,8 @@ test('the native shell never reaches the JS client and every area has a placehol
 
 test('the setting is offered only where the sidecar exists', () => {
   const setting = read('app/features/settings/developer-tools/RustBackendSetting.tsx');
-  assert.ok(/if \(!hasBackend\(\)\) return null/.test(setting));
+  assert.match(setting, /probe\(\).*support/s);
+  assert.match(setting, /if \(!available\) return null/);
   assert.ok(
     read('app/features/settings/developer-tools/DevelopTools.tsx').includes(
       '<RustBackendSetting />'

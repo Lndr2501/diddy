@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, Icon, Icons, Text, color, config } from 'folds';
+import { Box, Button, Icon, Icons, Spinner, Text, color, config } from 'folds';
 import { Page, PageHeader } from '../../../components/page';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useFileDropZone } from '../../../hooks/useFileDrop';
@@ -25,6 +25,7 @@ import {
   receiptTarget,
 } from '../../../../client/nativeTimelineView';
 import { roomNeedsEncryption } from '../../../../client/nativeAttachments';
+import { NativeCallBar } from './NativeCallBar';
 import { NativeComposer, PickedSticker } from './NativeComposer';
 import { NativeMessage, NativeMessageActions, localPartName } from './NativeMessage';
 import { NativeThreadPanel } from './NativeThreadPanel';
@@ -84,7 +85,8 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
   }, [timeline, roomId]);
   useEffect(() => {
     open();
-  }, [open]);
+    return () => timeline.close(roomId);
+  }, [open, roomId, timeline]);
 
   // Typing notifications and read receipts go through the session, so they are bound to it.
   const typing = useMemo(
@@ -111,17 +113,20 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
     [typing, roomId]
   );
 
-  const messages = state.messagesByRoom[roomId];
+  const confirmed = state.activeRoomId === roomId;
+  const messages = confirmed ? state.messagesByRoom[roomId] : undefined;
   const items = useMemo(
     () =>
-      buildTimelineItems(timeline.visibleMessages(), {
-        userId,
-        pending: state.pending,
-        scope: 'main',
-      }),
+      confirmed
+        ? buildTimelineItems(timeline.visibleMessages(), {
+            userId,
+            pending: state.pending,
+            scope: 'main',
+          })
+        : [],
     // `state` changes with every update of the timeline; `visibleMessages` reads the same state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [timeline, state, userId]
+    [confirmed, timeline, state, userId]
   );
 
   // A read receipt for the newest event once it is on screen and the window is looked at.
@@ -282,6 +287,24 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
 
   const threadOpen = threadRootId !== undefined;
   const hideRoom = threadOpen && screenSize !== ScreenSize.Desktop;
+  if (!confirmed) {
+    return (
+      <Page>
+        <Box grow="Yes" direction="Column" alignItems="Center" justifyContent="Center" gap="300">
+          {failure ? (
+            <>
+              <Text role="alert">{failure}</Text>
+              <Button variant="Secondary" onClick={open}>
+                <Text size="B300">Retry</Text>
+              </Button>
+            </>
+          ) : (
+            <Spinner variant="Secondary" />
+          )}
+        </Box>
+      </Page>
+    );
+  }
 
   return (
     <Box grow="Yes" style={{ minWidth: 0 }}>
@@ -304,6 +327,7 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
             </Text>
           )}
         </Box>
+        <NativeCallBar session={session} roomId={roomId} nameOf={nameOf} />
       </PageHeader>
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         <NativeTimelineList
