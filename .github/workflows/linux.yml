@@ -5,10 +5,10 @@ on:
   workflow_dispatch:
   workflow_call:
   pull_request:
-    paths: ["electron/**", "cinny/**", "config.json", ".github/workflows/linux.yml"]
+    paths: ["electron/**", "rust-core/**", "cinny/**", "config.json", ".github/workflows/linux.yml"]
   push:
     branches: [main]
-    paths: ["electron/**", "cinny/**", "config.json", ".github/workflows/linux.yml", ".github/scripts/stamp-version.sh"]
+    paths: ["electron/**", "rust-core/**", "cinny/**", "config.json", ".github/workflows/linux.yml", ".github/scripts/stamp-version.sh"]
 # Own group name: as a called workflow github.workflow is the caller's name, and the release
 # workflow's other jobs must not cancel this one. Tag runs are never cancelled.
 concurrency:
@@ -37,6 +37,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y rpm zsync libglib2.0-dev libpulse-dev pulseaudio pulseaudio-utils pipewire pipewire-pulse wireplumber dbus-x11 openbox xvfb xauth libgtk-3-0 libgbm1 libasound2 libasound2-plugins libnss3
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache the Rust backend
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: rust-core -> target
+          key: linux-electron-package
       - name: Install frontend and packaging dependencies
         run: |
           (cd cinny && npm ci --no-audit --no-fund)
@@ -76,6 +83,7 @@ jobs:
       - name: Verify packaged capture helper and frontend
         run: |
           test -x electron/dist/linux-unpacked/resources/diddy-system-audio
+          test -x electron/dist/linux-unpacked/resources/diddy-backend
           test -s electron/dist/linux-unpacked/resources/frontend/index.html
           test -s electron/dist/linux-unpacked/resources/app.asar
           dpkg-deb --info electron/dist/*.deb
@@ -84,7 +92,9 @@ jobs:
           file electron/dist/*.AppImage | grep -q ELF
           # static runtime (type2-runtime): runs without libfuse2 on the host
           file electron/dist/*.AppImage | grep -q 'static-pie linked'
-          test "$(electron/dist/Diddy_*_x86_64.AppImage --appimage-updateinformation)" = "$UPDATE_INFO"
+          appimages=(electron/dist/Diddy_*_x86_64.AppImage)
+          test "${#appimages[@]}" -eq 1
+          test "$("${appimages[0]}" --appimage-updateinformation)" = "$UPDATE_INFO"
           test -s electron/dist/Diddy_*_x86_64.AppImage.zsync
           for f in electron/dist/Diddy_*_x86_64.AppImage electron/dist/Diddy_*_amd64.deb electron/dist/Diddy_*_x86_64.rpm; do test -s "$f"; done
       - name: Exercise packaged Electron screen capture and received WebRTC audio

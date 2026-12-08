@@ -265,7 +265,7 @@ und UI-Rendering bleiben unverändert.
   **`diddy-backend`**. `src-tauri/src/backend.rs` bleibt bis zum Umstieg
   (Stufe 3, `src-tauri/` fällt weg) als Kopie bestehen; Änderungen am Backend
   gehören ab jetzt nach `rust-core/` (und bis dahin in beide).
-- **Electron** (Linux/Windows, später auch macOS) bedient die zehn
+- **Electron** (Linux, Windows und macOS) bedient die zehn
   `backend_*`-Kommandos über das Sidecar: `electron/lib/rustBackend.cjs`
   startet `diddy-backend` **beim ersten** `backend_*`-Aufruf (ein normaler
   Start kostet keinen Extra-Prozess), parallele erste Aufrufe teilen sich einen
@@ -292,13 +292,16 @@ und UI-Rendering bleiben unverändert.
   rustls mit den System-CAs plus webpki-Roots — kein Linken gegen die
   OpenSSL der Distribution (AppImage, Nix). SQLite ist gebündelt
   (`bundled-sqlite`, Windows hat keins).
-- **Bauen**: `cd electron && node native/build-backend.cjs` (Release nach
+- **Bauen**: `cd electron && npm run build:backend` (Release nach
   `electron/native/bin/`), Tests `cargo test --manifest-path rust-core/Cargo.toml`
   (CI-Workflow `Rust core` auf Linux, macOS und Windows). Gesucht wird das
   Binary über `DIDDY_BACKEND_HELPER`, dann `process.resourcesPath`, dann
-  `electron/native/bin/`. Ins Paket (electron-builder `extraResources`, Nix)
-  kommt es erst mit Stufe 2/3 — bis dahin antworten die Kommandos ohne
-  Binary mit `Rust backend helper is not installed`.
+  `electron/native/bin/`. Die Electron-Installer für Linux, Windows und macOS
+  bauen und packen den Sidecar automatisch. Nix baut ihn aus dem Cargo-Lockfile
+  und übergibt den Pfad im Launcher. Auf macOS enthält der Sidecar ARM64 und
+  x86-64. Der Workflow `macOS Electron` baut beide DMGs als Testartefakte.
+  Der veröffentlichte macOS-Build verwendet weiterhin die Tauri-App mit
+  eingebautem Rust-Backend.
 - iOS (Swift) und Android (Kotlin) behalten ihren bisherigen Stack; Element
   Call bleibt unverändert.
 - Das Wait-Kommando-Design (statt Tauri-Events) hält den
@@ -315,7 +318,7 @@ und UI-Rendering bleiben unverändert.
 - Das Element-Call-iframe selbst hat einen eigenen Client und bekommt das
   Token über die Widget-API; davon ist ein Backend-Wechsel unabhängig, solange
   Token und Widget-Brücke funktionieren.
-- Auf Electron ändert sich nichts (matrix-js-sdk bleibt).
+- Die reguläre Cinny-Oberfläche und Element Call verwenden weiterhin `matrix-js-sdk`.
 
 ### Abnahme auf einem Mac — automatisiert
 

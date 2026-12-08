@@ -13,9 +13,10 @@
     "build:shortcut": "mkdir -p native/bin && cc -std=c11 -O2 -Wall -Wextra -Werror native/global-shortcut.c -o native/bin/diddy-global-shortcut $(pkg-config --cflags --libs gio-2.0)",
     "build:audio:win": "node native/build-windows-audio.cjs",
     "build:audio:mac": "node native/build-macos-audio.cjs",
-    "dist:linux": "npm run build:audio && npm run build:shortcut && electron-builder --linux AppImage deb rpm --publish never",
-    "dist:win": "npm run build:audio:win && electron-builder --win nsis --x64 --publish never",
-    "dist:mac": "npm run build:audio:mac && electron-builder --mac --publish never"
+    "build:backend": "node native/build-backend.cjs",
+    "dist:linux": "npm run build:backend && npm run build:audio && npm run build:shortcut && electron-builder --linux AppImage deb rpm --publish never",
+    "dist:win": "npm run build:backend && npm run build:audio:win && electron-builder --win nsis --x64 --publish never",
+    "dist:mac": "npm run build:backend && npm run build:audio:mac && electron-builder --mac --publish never"
   },
   "devDependencies": {
     "electron": "45.3.4",
@@ -72,6 +73,10 @@
         {
           "from": "native/bin/diddy-global-shortcut",
           "to": "diddy-global-shortcut"
+        },
+        {
+          "from": "native/bin/diddy-backend",
+          "to": "diddy-backend"
         }
       ]
     },
@@ -108,6 +113,10 @@
         {
           "from": "native/bin/diddy-system-audio",
           "to": "diddy-system-audio"
+        },
+        {
+          "from": "native/bin/diddy-backend",
+          "to": "diddy-backend"
         }
       ]
     },
@@ -163,6 +172,10 @@
         {
           "from": "native/bin/diddy-global-shortcut.exe",
           "to": "diddy-global-shortcut.exe"
+        },
+        {
+          "from": "native/bin/diddy-backend.exe",
+          "to": "diddy-backend.exe"
         }
       ]
     },
