@@ -594,7 +594,7 @@ private struct ClipSearch: ViewModifier {
 
     func body(content: Content) -> some View {
         if active {
-            content.searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search clips")
+            content.searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: L("ios.search.clips"))
         } else {
             content
         }

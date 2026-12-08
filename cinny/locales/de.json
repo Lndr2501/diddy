@@ -2332,7 +2332,9 @@
       "logOutServer": "Von {{name}} abmelden",
       "signedInUser": "Angemeldet als {{name}}",
       "confirmLogOut": "Von {{name}} abmelden?",
-      "logoutFailure": "Der Server hat diese Sitzung nicht beendet ({{error}}). Wenn du sie trotzdem von diesem Gerät entfernst, bleibst du auf dem Server angemeldet, bis du die Sitzung unter „Geräte“ auf einem anderen Gerät entfernst."
+      "logoutFailure": "Der Server hat diese Sitzung nicht beendet ({{error}}). Wenn du sie trotzdem von diesem Gerät entfernst, bleibst du auf dem Server angemeldet, bis du die Sitzung unter „Geräte“ auf einem anderen Gerät entfernst.",
+      "inNamedSpace": "in {{name}}",
+      "yourServer": "dein Server"
     },
     "common": {
       "ok": "OK"
@@ -2348,7 +2350,9 @@
       "couldNotJoin": "Beitritt fehlgeschlagen",
       "joinAllChannels_one": "Kanal beitreten",
       "joinAllChannels_other": "Allen {{count}} Kanälen beitreten",
-      "noResults": "Keine Ergebnisse für „{{query}}“"
+      "noResults": "Keine Ergebnisse für „{{query}}“",
+      "memberCount_one": "{{count}} Mitglied",
+      "memberCount_other": "{{count}} Mitglieder"
     },
     "chat": {
       "cannotSend": "Du darfst hier keine Nachrichten senden.",
@@ -2559,7 +2563,9 @@
       "moreScreenShared": "Bildschirm wird geteilt",
       "moreCamera": "Kamera",
       "moreStopScreen": "Bildschirmteilen beenden",
-      "moreScreen": "Bildschirm"
+      "moreScreen": "Bildschirm",
+      "waitingForYourComputerToConfirm": "Wartet, bis dein Computer bestätigt …",
+      "currentQuality": "derzeit {{name}}"
     },
     "composer": {
       "photosAndVideos": "Fotos und Videos",
@@ -2645,7 +2651,11 @@
       "sendNow": "Jetzt senden",
       "scheduled": "Geplant",
       "nothingOfThisKindHasBeenSharedInThisChannel": "In diesem Kanal wurde noch nichts dieser Art geteilt.",
-      "loadOlderMessages": "Ältere Nachrichten laden"
+      "loadOlderMessages": "Ältere Nachrichten laden",
+      "selected": "ausgewählt",
+      "votes_one": "{{count}} Stimme",
+      "votes_other": "{{count}} Stimmen",
+      "resultsAfterThePollEnds": "Ergebnisse nach Ende der Umfrage"
     },
     "registrationMore": {
       "createAnAccount": "Konto erstellen",
@@ -2783,7 +2793,8 @@
       "thisMicrophoneIsNotAvailableAnyMore": "Dieses Mikrofon ist nicht mehr verfügbar.",
       "diddyProfileStillLoading": "Dein Diddy-Profil lädt noch. Versuch es gleich noch einmal.",
       "encryptedProfileNotReadable": "Dein aktuelles Profil ließ sich aus deinem verschlüsselten Diddy-Options-Raum noch nicht lesen.",
-      "couldNotSaveProfile": "Dein Profil konnte nicht gespeichert werden. {{error}}"
+      "couldNotSaveProfile": "Dein Profil konnte nicht gespeichert werden. {{error}}",
+      "fileCouldNotBeSaved": "Die Datei ließ sich nicht speichern: {{error}}"
     },
     "extensions": {
       "opening": "Diddy wird geöffnet …",
@@ -2926,7 +2937,10 @@
       "theyMatch": "Sie stimmen überein",
       "theyDonTMatch": "Sie stimmen nicht überein",
       "profileSavedOnAccountShareHint": "Dein Profil ist in deinem Konto gespeichert und erscheint auf all deinen Geräten. Damit andere es sehen, braucht Diddy einen versteckten Raum auf deinem Server. Kein Admin? Bitte die Admins deines Servers, ihn einzurichten; Diddy tritt dann von selbst bei.",
-      "shareWithOthers": "Mit anderen teilen"
+      "shareWithOthers": "Mit anderen teilen",
+      "profilesLoadedFromDataRooms": "{{count}} Profile geladen. Die Profile kommen aus allen diesen Räumen; eigene Änderungen landen im ersten. Der Desktop kann einen Raum nutzen, den er nur auf diesem Rechner merkt: füge hier denselben Raum hinzu, damit beide von derselben Stelle lesen.",
+      "removedFromServerOnly": "{{name}} bleibt, wie es ist, und wird nur aus diesem Server entfernt.",
+      "addDataRoom": "Datenraum hinzufügen"
     },
     "securityUI": {
       "loadingYourProfile": "Dein Profil wird geladen",
@@ -3054,7 +3068,12 @@
       "setLocalAddressSoUsersCanJoinThroughYourHomeserver": "Lege eine lokale Adresse fest, damit andere über deinen Homeserver beitreten können.",
       "publish": "Veröffentlichen",
       "unpublish": "Veröffentlichung aufheben",
-      "deleteTheSelectedAddresses": "Ausgewählte Adressen löschen?"
+      "deleteTheSelectedAddresses": "Ausgewählte Adressen löschen?",
+      "yourOwn": "Eigenes",
+      "customNameFromDesktop": "{{name}} (vom Desktop)",
+      "customNameImported": "{{name}} (importiert)",
+      "thisVersion": "Diese Version",
+      "versionOf": "{{name}}-Version"
     },
     "finalUI": {
       "addAServer": "Server hinzufügen",
@@ -3147,7 +3166,11 @@
       "searchSoundsOrPasteALink": "Töne suchen oder Link einfügen",
       "alreadyInYourSoundboard": "Bereits in deinem Soundboard",
       "incomingVoiceCall": "Eingehender Sprachanruf",
-      "dashboard": "Übersicht"
+      "dashboard": "Übersicht",
+      "previous": "Zurück",
+      "play": "Abspielen",
+      "pause": "Pause",
+      "playbackPosition": "{{position}} von {{duration}}"
     },
     "lastDynamic": {
       "importSelected_one": "{{count}} ausgewählten Ton importieren",
@@ -3263,7 +3286,8 @@
       "nowPlaying": "Wird abgespielt",
       "paused": "Pausiert",
       "stopped": "Beendet",
-      "error": "Fehler"
+      "error": "Fehler",
+      "seenBy": "Gesehen von"
     },
     "callEncryption": {
       "notEncrypted": "Nicht verschlüsselt",
@@ -3316,7 +3340,37 @@
       "wantsToMessage": "Möchte dir schreiben",
       "savedLimit_one": "Du kannst höchstens {{count}} Nachricht speichern. Entferne zuerst eine aus „Gespeichert“.",
       "savedLimit_other": "Du kannst höchstens {{count}} Nachrichten speichern. Entferne zuerst eine aus „Gespeichert“.",
-      "serverUnreachable": "Der Server ist nicht erreichbar: {{error}}"
+      "serverUnreachable": "Der Server ist nicht erreichbar: {{error}}",
+      "channel": "Kanal",
+      "closeConversation": "Unterhaltung schließen",
+      "leaveNamed": "{{name}} verlassen",
+      "settingsFor": "Einstellungen für {{name}}"
+    },
+    "search": {
+      "clips": "Clips suchen",
+      "publicRooms": "Öffentliche Räume suchen",
+      "members": "Mitglieder suchen",
+      "keyword": "Nach Stichwort suchen",
+      "roomsPeopleServers": "Suchen (# Räume, @ Personen, * Server)",
+      "findSomeone": "Jemanden finden",
+      "nameOrUser": "Name oder @nutzer:server"
+    },
+    "accessibility": {
+      "iconChoice": "Symbol {{name}}",
+      "joinsTheCall": "Tritt dem Anruf bei",
+      "returnsToTheCall": "Zurück zum Anruf",
+      "inACall": "Im Anruf in {{name}}",
+      "inACallMuted": "Im Anruf in {{name}}, stummgeschaltet",
+      "channelDetails": "{{name}}, Kanaleinstellungen",
+      "showsTheRepliedMessage": "Zeigt die Nachricht, auf die geantwortet wird",
+      "viewProfile": "{{name}}, Profil ansehen",
+      "customEmoji": "Eigenes Emoji",
+      "removeYourReaction": "deine Reaktion entfernen",
+      "addYourReaction": "deine Reaktion hinzufügen",
+      "loadsThePicture": "Lädt das Bild",
+      "serverMenu": "{{name}}, Servermenü",
+      "playsTheVideo": "Spielt das Video ab",
+      "percent": "{{value}} Prozent"
     }
   }
 }

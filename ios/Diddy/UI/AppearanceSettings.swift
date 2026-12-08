@@ -89,7 +89,7 @@ private struct AppIconSection: View {
                 ForEach(AppIconChoice.allCases) { choice in
                     Button { select(choice) } label: { tile(choice) }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(choice.title) icon")
+                        .accessibilityLabel(L("ios.accessibility.iconChoice", ["name": choice.title]))
                         .accessibilityAddTraits(icon == choice ? AccessibilityTraits.isSelected : AccessibilityTraits())
                 }
             }

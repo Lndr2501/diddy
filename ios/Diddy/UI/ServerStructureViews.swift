@@ -119,7 +119,7 @@ struct ManageServerView: View {
                 Button(L("ios.remainingUI.removeFromServer"), role: .destructive) { remove(row) }
                 Button(L("ios.settings.cancel"), role: .cancel) {}
             } message: { row in
-                Text("\(row.name) stays as it is, it is only taken out of this server.")
+                Text(L("ios.remainingUI.removedFromServerOnly", ["name": row.name]))
             }
         }
     }
@@ -238,8 +238,8 @@ struct AddExistingView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Theme.sidebar.ignoresSafeArea())
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
-            .navigationTitle(spacesOnly ? "Add Existing Server" : "Add Existing Room")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L("settings.page.search"))
+            .navigationTitle(spacesOnly ? L("ios.remainingUI.addExistingServer") : L("ios.remainingUI.addExistingRoom"))
             .navigationBarTitleDisplayMode(.inline)
             .tint(Theme.accent)
             .toolbar {

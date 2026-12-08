@@ -185,7 +185,8 @@ struct BotCardView: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(L("ios.remainingUI.playback"))
-            .accessibilityValue("\(BotCardParser.formatTime(position)) of \(BotCardParser.formatTime(duration))")
+            .accessibilityValue(L("ios.finalControls.playbackPosition",
+                                 ["position": BotCardParser.formatTime(position), "duration": BotCardParser.formatTime(duration)]))
             .accessibilityAdjustableAction { direction in
                 guard seekable, let seek = track.seek else { return }
                 run("\(seek) \(direction == .increment ? "+10" : "-10")")
@@ -261,18 +262,18 @@ struct BotCardView: View {
             if let note = track.note { hint(note) }
             CardFlowLayout(spacing: 6) {
                 if let prev = controls.prev {
-                    playerButton(nil, icon: "backward.end.fill", label: "Previous") { run(prev) }
+                    playerButton(nil, icon: "backward.end.fill", label: L("ios.finalControls.previous")) { run(prev) }
                 }
                 if let toggle = controls.toggle {
-                    playerButton(playing ? "Pause" : "Play", icon: playing ? "pause.fill" : "play.fill",
-                                 primary: true, label: playing ? "Pause" : "Play") { run(toggle) }
+                    playerButton(playing ? L("ios.finalControls.pause") : L("ios.finalControls.play"), icon: playing ? "pause.fill" : "play.fill",
+                                 primary: true, label: playing ? L("ios.finalControls.pause") : L("ios.finalControls.play")) { run(toggle) }
                 }
                 if let skip = controls.skip {
                     playerButton(L("ios.remainingUI.skip"), icon: "forward.end.fill", label: L("ios.remainingUI.skip")) { run(skip) }
                 }
                 if controls.volume != nil {
                     playerButton(track.volume.map { "\(Int($0.rounded()))%" }, icon: "speaker.wave.2.fill",
-                                 selected: panel == .volume, label: "Volume") {
+                                 selected: panel == .volume, label: L("call.soundboard.volume")) {
                         togglePanel(.volume, volume: track.volume, max: volumeMax)
                     }
                 }
@@ -280,7 +281,7 @@ struct BotCardView: View {
                     playerButton(L("ios.finalControls.dashboard"), icon: "square.grid.2x2.fill", label: L("ios.finalControls.dashboard")) { run(dashboard) }
                 }
                 if !track.more.isEmpty {
-                    playerButton(nil, icon: "ellipsis", selected: panel == .more, label: "More") {
+                    playerButton(nil, icon: "ellipsis", selected: panel == .more, label: L("call.controls.more")) {
                         togglePanel(.more, volume: track.volume, max: volumeMax)
                     }
                 }

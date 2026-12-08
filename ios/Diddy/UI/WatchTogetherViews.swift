@@ -298,7 +298,7 @@ private struct WatchPlayerCard: View {
                     Text(WatchYouTube.qualityLabels[prefs.quality] ?? prefs.quality)
                         .font(.caption.weight(.semibold))
                     if let current = host.reportedQuality, current != "unknown" {
-                        Text("now \(WatchYouTube.qualityLabels[current] ?? current)").font(.caption2)
+                        Text(L("ios.calls.currentQuality", ["name": WatchYouTube.qualityLabels[current] ?? current])).font(.caption2)
                     }
                 }
                 .foregroundStyle(Theme.text)

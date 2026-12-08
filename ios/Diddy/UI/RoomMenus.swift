@@ -29,11 +29,12 @@ struct RoomNotifyPicker: View {
 enum RoomMenuWording {
     static func noun(isDirect: Bool, inServer: Bool) -> String {
         if isDirect { return L("ios.finalComputed.conversation") }
-        return inServer ? "Channel" : "Room"
+        return inServer ? L("ios.finalComputed.channel") : L("settings.diddyProfile.room")
     }
 
     static func leaveTitle(isDirect: Bool, inServer: Bool) -> String {
-        isDirect ? "Close Conversation" : "Leave \(noun(isDirect: false, inServer: inServer))"
+        isDirect ? L("ios.finalComputed.closeConversation")
+            : L("ios.finalComputed.leaveNamed", ["name": noun(isDirect: false, inServer: inServer)])
     }
 }
 
@@ -85,7 +86,7 @@ struct RoomContextMenu: View {
             Label(L("room.viewHeader.copyLink"), systemImage: "link")
         }
         Button { onSettings(roomId) } label: {
-            Label("\(RoomMenuWording.noun(isDirect: isDirect, inServer: inServer)) Settings", systemImage: "gearshape")
+            Label(L("ios.finalComputed.settingsFor", ["name": RoomMenuWording.noun(isDirect: isDirect, inServer: inServer)]), systemImage: "gearshape")
         }
         Divider()
         Button(role: .destructive) { onLeave(roomId) } label: {

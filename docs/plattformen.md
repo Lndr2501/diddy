@@ -30,7 +30,7 @@ Stand 2026-11-17, aus Code und CI abgeleitet (`src-tauri/`, `electron/`, `ios/`,
 | Plugins und Galerie | ✅ | ✅ | 🧪 | 🧪 (Sandbox-Code/Logiktests; Geräteabnahme offen) |
 | Mehrere Konten | ✅ | ✅ | ✅ | 🧪 |
 | Globale Desktop-Hotkeys | ✅ | ✅ (Wayland eingeschränkt) | – | – |
-| Sprachauswahl/eigene Übersetzungen | ✅ | ✅ | 🧪 (teilweise) | ❌ |
+| Sprachauswahl/eigene Übersetzungen | ✅ | ✅ | 🧪 | ❌ |
 | Gespeicherte Nachrichten | ✅ | ✅ | 🧪 | ❌ |
 | Nachrichten automatisch löschen (`m.room.retention`, #245) | 🧪 | 🧪 | 🧪 | 🧪 |
 | Diagnoseexport | ✅ | ✅ | 🧪 | 🧪 |
@@ -50,6 +50,7 @@ Anmerkungen:
   - KDE Plasma: Systemeinstellungen > Tastenkürzel > Eigene Kürzel > Neu > Globales Kürzel > Befehl/URL, Befehl `diddy --agent-voice toggle`.
   - Sway: `bindsym $mod+v exec diddy --agent-voice toggle`. Hyprland: `bind = SUPER, V, exec, diddy --agent-voice toggle`.
 - iOS und Android brauchen einen Server mit Simplified Sliding Sync (MSC4186).
+- iOS-Sprache: Die App liest dieselben Dateien wie der Desktop (`cinny/locales/de.json`, `en.json`), Sprachwechsel und eigene Sprachdateien funktionieren wie am Desktop. Jeder Text der SwiftUI-Oberfläche kommt über `L("…")` aus diesen Dateien, und `ios/Tools/l10n_check` (CI-Job „iOS rule checks“) prüft bei jeder Änderung, dass jeder benutzte Key in beiden Dateien vorkommt, auf Deutsch nicht leer ist und dieselben Platzhalter hat (`{{name}}`, `%@`, `%d`, `%lld`). Ausstehend: die fest codierten Texte in `ios/Diddy/App/ShellLogic.swift` (Statusmenü, Sync-Bande, Einführung für Discord-Umsteiger) und die Berechtigungsdialoge, die iOS selbst nach der Systemsprache zeigt.
 - Automatisches Löschen: Die Apps setzen `m.room.retention` und blenden abgelaufene Nachrichten sofort aus. Wirklich gelöscht werden sie nur, wenn der Homeserver Retention aktiviert hat (auf matrix.tllx.eu seit 17.11.2026, 1 Stunde bis 365 Tage). Andere Server im Raum, andere Apps und hochgeladene Medien sind davon nicht erfasst.
 - Windows: System-Ton beim Teilen läuft seit 1.12.0 über einen mitinstallierten Helfer, der alles außer Diddy aufnimmt.
 - Android: Push läuft über UnifiedPush (eine Verteiler-App wie ntfy, deren Server auch das Matrix-Push-Gateway stellt). Ohne Verteiler hält eine Hintergrundverbindung die Benachrichtigungen. Nach „Beenden erzwingen“ in den Android-Einstellungen kommt nichts mehr an, bis Diddy wieder geöffnet wird; Energiesparmodi mancher Hersteller können verzögern. Details: [android/README.md](../android/README.md).

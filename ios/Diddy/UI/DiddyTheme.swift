@@ -327,11 +327,11 @@ struct ThemeSection: View {
             }
             if store.useSystem {
                 group(
-                    title: "Light Appearance",
+                    title: L("settings.general.lightAppearance"),
                     note: store.systemIsLight ? "In use now." : "Used when your system is in light mode.",
                     themes: lightThemes, selected: store.lightId, onSelect: { store.setLight($0) })
                 group(
-                    title: "Dark Appearance",
+                    title: L("settings.general.darkAppearance"),
                     note: store.systemIsLight ? "Used when your system is in dark mode." : "In use now.",
                     themes: darkThemes, selected: store.darkId, onSelect: { store.setDark($0) })
             } else {

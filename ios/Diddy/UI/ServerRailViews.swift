@@ -58,8 +58,8 @@ struct ServerRail: View {
                         folderButtons(folder)
                     }
                 }
-                roundButton("plus", label: "Add a Server") { sheet = .add }
-                roundButton("safari", label: "Explore") { sheet = .explore }
+                roundButton("plus", label: L("ios.finalUI.addAServer")) { sheet = .add }
+                roundButton("safari", label: L("nav.explore.explore")) { sheet = .explore }
             }
             .padding(.vertical, horizontal ? 8 : 12)
             .padding(.horizontal, horizontal ? 16 : 0)

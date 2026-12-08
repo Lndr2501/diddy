@@ -132,7 +132,7 @@ struct MembersView: View {
                             } label: {
                                 PersonRow(
                                     name: entry?.name ?? account.name(of: userId),
-                                    subtitle: "In voice",
+                                    subtitle: L("call.panel.inVoiceChat"),
                                     avatarUrl: entry?.avatarUrl ?? account.profiles[userId]?.avatarUrl,
                                     trailing: "speaker.wave.2.fill",
                                     account: account,
@@ -164,7 +164,7 @@ struct MembersView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.sidebar.ignoresSafeArea())
             .overlay { if store.loading && store.members.isEmpty { ProgressView() } }
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search members")
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: L("ios.search.members"))
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -464,17 +464,17 @@ struct UserProfileSheet: View {
             let accent = Color(diddyHex: diddy?.cardAccent)
             HStack(spacing: 8) {
                 ProfileActionButton(
-                    title: "Message", icon: "bubble.left.fill",
+                    title: L("call.userMenu.message"), icon: "bubble.left.fill",
                     fill: accent ?? Theme.accent, foreground: accent == nil ? Theme.onAccent : .white,
                     busy: busy == .message
                 ) { Task { await openChat(call: false) } }
                 ProfileActionButton(
-                    title: "Call", icon: "phone.fill",
+                    title: L("room.viewHeader.call"), icon: "phone.fill",
                     fill: Theme.elevated, foreground: Theme.text,
                     busy: busy == .call
                 ) { Task { await openChat(call: true) } }
                 ProfileActionButton(
-                    title: "Verify", icon: "checkmark.shield.fill",
+                    title: L("settings.verification.verify"), icon: "checkmark.shield.fill",
                     fill: Theme.elevated, foreground: Theme.text,
                     busy: false
                 ) { Task { await VerificationCenter.of(account).requestUserVerification(userId: userId) } }

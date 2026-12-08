@@ -267,7 +267,7 @@ private struct PersonTile: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if let onFlip, member.isLocal, member.camera != nil, role != .thumb {
-                StageIconButton(icon: "arrow.triangle.2.circlepath.camera", label: "Flip camera", action: onFlip)
+                StageIconButton(icon: "arrow.triangle.2.circlepath.camera", label: L("ios.calls.flipCamera"), action: onFlip)
             }
         }
         .overlay {

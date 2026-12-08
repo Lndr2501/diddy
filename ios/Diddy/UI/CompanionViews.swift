@@ -198,7 +198,7 @@ struct CompanionCallView: View {
                 .disabled(session.awaitingComputer)
                 .opacity(session.awaitingComputer ? 0.4 : 1)
             if session.awaitingComputer {
-                Label("Waiting for your computer to confirm…", systemImage: "hourglass")
+                Label(L("ios.calls.waitingForYourComputerToConfirm"), systemImage: "hourglass")
                     .font(.footnote).foregroundStyle(Theme.muted)
             }
         }

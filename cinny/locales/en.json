@@ -2332,7 +2332,9 @@
       "logOutServer": "Log out of {{name}}",
       "signedInUser": "Signed in as {{name}}",
       "confirmLogOut": "Log out of {{name}}?",
-      "logoutFailure": "The server did not end this session ({{error}}). If you remove it from this device anyway, it stays signed in on the server until you remove it under Devices on another device."
+      "logoutFailure": "The server did not end this session ({{error}}). If you remove it from this device anyway, it stays signed in on the server until you remove it under Devices on another device.",
+      "inNamedSpace": "in {{name}}",
+      "yourServer": "your server"
     },
     "common": {
       "ok": "OK"
@@ -2348,7 +2350,9 @@
       "couldNotJoin": "Could not join",
       "joinAllChannels_one": "Join the channel",
       "joinAllChannels_other": "Join all {{count}} channels",
-      "noResults": "No results for “{{query}}”"
+      "noResults": "No results for “{{query}}”",
+      "memberCount_one": "{{count}} member",
+      "memberCount_other": "{{count}} members"
     },
     "chat": {
       "cannotSend": "You do not have permission to send messages here.",
@@ -2559,7 +2563,9 @@
       "moreScreenShared": "Screen shared",
       "moreCamera": "Camera",
       "moreStopScreen": "Stop Screen",
-      "moreScreen": "Screen"
+      "moreScreen": "Screen",
+      "waitingForYourComputerToConfirm": "Waiting for your computer to confirm…",
+      "currentQuality": "now {{name}}"
     },
     "composer": {
       "photosAndVideos": "Photos and Videos",
@@ -2645,7 +2651,11 @@
       "sendNow": "Send Now",
       "scheduled": "Scheduled",
       "nothingOfThisKindHasBeenSharedInThisChannel": "Nothing of this kind has been shared in this channel.",
-      "loadOlderMessages": "Load Older Messages"
+      "loadOlderMessages": "Load Older Messages",
+      "selected": "selected",
+      "votes_one": "{{count}} vote",
+      "votes_other": "{{count}} votes",
+      "resultsAfterThePollEnds": "Results after the poll ends"
     },
     "registrationMore": {
       "createAnAccount": "Create an Account",
@@ -2783,7 +2793,8 @@
       "thisMicrophoneIsNotAvailableAnyMore": "This microphone is not available any more.",
       "diddyProfileStillLoading": "Your Diddy profile is still loading. Try again in a moment.",
       "encryptedProfileNotReadable": "Your current profile could not be read from your encrypted Diddy Options room yet.",
-      "couldNotSaveProfile": "Could not save your profile. {{error}}"
+      "couldNotSaveProfile": "Could not save your profile. {{error}}",
+      "fileCouldNotBeSaved": "The file could not be saved: {{error}}"
     },
     "extensions": {
       "opening": "Opening Diddy…",
@@ -2926,7 +2937,10 @@
       "theyMatch": "They match",
       "theyDonTMatch": "They don't match",
       "profileSavedOnAccountShareHint": "Your profile is saved on your account and shows on all your devices. To show it to other people, Diddy needs a hidden room on your server. Not an admin? Ask the admin of your server to set it up; Diddy joins it automatically.",
-      "shareWithOthers": "Share With Others"
+      "shareWithOthers": "Share With Others",
+      "profilesLoadedFromDataRooms": "{{count}} profiles loaded. Profiles come from all of these rooms; your own changes go to the first one. Desktop can use a room it only remembers on that computer: add the same room here so both read from the same place.",
+      "removedFromServerOnly": "{{name}} stays as it is, it is only taken out of this server.",
+      "addDataRoom": "Add a Data Room"
     },
     "securityUI": {
       "loadingYourProfile": "Loading your profile",
@@ -3054,7 +3068,12 @@
       "setLocalAddressSoUsersCanJoinThroughYourHomeserver": "Set local address so users can join through your homeserver.",
       "publish": "Publish",
       "unpublish": "Unpublish",
-      "deleteTheSelectedAddresses": "Delete the selected addresses?"
+      "deleteTheSelectedAddresses": "Delete the selected addresses?",
+      "yourOwn": "Your own",
+      "customNameFromDesktop": "{{name}} (from desktop)",
+      "customNameImported": "{{name}} (imported)",
+      "thisVersion": "This version",
+      "versionOf": "{{name}} Version"
     },
     "finalUI": {
       "addAServer": "Add a Server",
@@ -3147,7 +3166,11 @@
       "searchSoundsOrPasteALink": "Search sounds or paste a link",
       "alreadyInYourSoundboard": "Already in your soundboard",
       "incomingVoiceCall": "Incoming voice call",
-      "dashboard": "Dashboard"
+      "dashboard": "Dashboard",
+      "previous": "Previous",
+      "play": "Play",
+      "pause": "Pause",
+      "playbackPosition": "{{position}} of {{duration}}"
     },
     "lastDynamic": {
       "importSelected_one": "Import {{count}} selected",
@@ -3263,7 +3286,8 @@
       "nowPlaying": "Now playing",
       "paused": "Paused",
       "stopped": "Stopped",
-      "error": "Error"
+      "error": "Error",
+      "seenBy": "Seen by"
     },
     "callEncryption": {
       "notEncrypted": "Not encrypted",
@@ -3316,7 +3340,37 @@
       "wantsToMessage": "Wants to message you",
       "savedLimit_one": "You can save up to {{count}} message. Remove one from Saved first.",
       "savedLimit_other": "You can save up to {{count}} messages. Remove one from Saved first.",
-      "serverUnreachable": "The server could not be reached: {{error}}"
+      "serverUnreachable": "The server could not be reached: {{error}}",
+      "channel": "Channel",
+      "closeConversation": "Close Conversation",
+      "leaveNamed": "Leave {{name}}",
+      "settingsFor": "{{name}} Settings"
+    },
+    "search": {
+      "clips": "Search clips",
+      "publicRooms": "Search public rooms",
+      "members": "Search members",
+      "keyword": "Search for keyword",
+      "roomsPeopleServers": "Search (# rooms, @ people, * servers)",
+      "findSomeone": "Find someone",
+      "nameOrUser": "Name or @user:server"
+    },
+    "accessibility": {
+      "iconChoice": "{{name}} icon",
+      "joinsTheCall": "Joins the call",
+      "returnsToTheCall": "Returns to the call",
+      "inACall": "In a call in {{name}}",
+      "inACallMuted": "In a call in {{name}}, muted",
+      "channelDetails": "{{name}}, channel details",
+      "showsTheRepliedMessage": "Shows the message this replies to",
+      "viewProfile": "{{name}}, view profile",
+      "customEmoji": "Custom emoji",
+      "removeYourReaction": "remove your reaction",
+      "addYourReaction": "add your reaction",
+      "loadsThePicture": "Loads the picture",
+      "serverMenu": "{{name}}, server menu",
+      "playsTheVideo": "Plays the video",
+      "percent": "{{value}} percent"
     }
   }
 }

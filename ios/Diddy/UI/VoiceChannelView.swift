@@ -186,10 +186,10 @@ private struct ConnectedVoiceView: View {
     private var landscapeHeader: some View {
         HStack(spacing: 6) {
             if showsClose {
-                headerButton("chevron.down", label: "Minimize call") { calls.showCallScreen = false }
+                headerButton("chevron.down", label: L("ios.calls.minimizeCall")) { calls.showCallScreen = false }
             } else if horizontalSizeClass == .compact {
                 // the hidden navigation bar took the back button with it
-                headerButton("chevron.left", label: "Back") { navigator.destination = nil }
+                headerButton("chevron.left", label: L("settings.insetList.back")) { navigator.destination = nil }
             }
             Text(title)
                 .font(.subheadline.bold())
@@ -197,7 +197,7 @@ private struct ConnectedVoiceView: View {
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
             CallStatusHeader(session: session, extras: extras, horizontalPadding: 6)
-            headerButton("person.2.fill", label: "Members", action: showMembers)
+            headerButton("person.2.fill", label: L("room.viewHeader.members"), action: showMembers)
         }
         .padding(.horizontal, 6)
         .padding(.top, 2)

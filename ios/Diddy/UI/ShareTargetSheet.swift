@@ -42,7 +42,7 @@ struct ShareTargetSheet: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(Theme.sidebar.ignoresSafeArea())
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L("settings.page.search"))
             .navigationTitle(L("profile.chips.share"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
