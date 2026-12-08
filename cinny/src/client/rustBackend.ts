@@ -75,6 +75,8 @@ export type BackendMessage = {
   redacted?: boolean;
   stateKey?: string;
   txnId?: string;
+  /** An attachment's `url` or encrypted `file`, `info` and `filename` (#298). */
+  media?: Record<string, unknown>;
 };
 
 /** One history page: oldest first, and the token for the page before it (`null` at the start). */
@@ -138,6 +140,48 @@ export const backendRoomHistory = (
 ): Promise<BackendHistoryPage> => invoke('backend_room_history', { roomId, from, limit });
 
 export const backendInvites = (): Promise<BackendInvite[]> => invoke('backend_invites');
+
+/** The media of an event: its `url`, or the encrypted `file` object (sidecar only, #298). */
+export type BackendMediaSource = { url: string } | { file: Record<string, unknown> };
+export type BackendThumbnail = { width: number; height: number; method?: 'scale' | 'crop' };
+export type BackendTransfer = { handle: number; size: number };
+
+export const backendMediaDownload = (
+  source: BackendMediaSource,
+  thumbnail?: BackendThumbnail
+): Promise<BackendTransfer> => invoke('backend_media_download', { source, thumbnail });
+
+export const backendMediaRead = (
+  handle: number,
+  offset: number,
+  length: number
+): Promise<{ data: string; eof: boolean }> =>
+  invoke('backend_media_read', { handle, offset, length });
+
+export const backendMediaClose = (handle: number): Promise<void> =>
+  invoke('backend_media_close', { handle });
+
+export const backendMediaUploadBegin = (mimetype: string, size: number): Promise<BackendTransfer> =>
+  invoke('backend_media_upload_begin', { mimetype, size });
+
+export const backendMediaUploadAppend = (
+  handle: number,
+  offset: number,
+  data: string
+): Promise<number> => invoke('backend_media_upload_append', { handle, offset, data });
+
+export const backendMediaUploadFinish = (
+  handle: number,
+  encrypt: boolean
+): Promise<BackendMediaSource> => invoke('backend_media_upload_finish', { handle, encrypt });
+
+/** Sends a message-like event; `txnId` makes a retry the same send. */
+export const backendSendEvent = (
+  roomId: string,
+  eventType: string,
+  content: Record<string, unknown>,
+  txnId?: string
+): Promise<string> => invoke('backend_send_event', { roomId, eventType, content, txnId });
 
 /** Joins by room id or alias; resolves to the canonical room id. */
 export const backendJoin = (room: string): Promise<string> => invoke('backend_join', { room });

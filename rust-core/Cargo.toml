@@ -50,6 +50,9 @@ sha2 = "0.10"
 url = "2.5.8"
 # StreamExt for the room-key stream (backend.rs, `watch_room_keys`); already in the SDK's tree.
 futures-util = { version = "0.3.34", default-features = false }
+# Media chunks over the NDJSON protocol (media.rs) and mimetype checks; both already in the SDK's tree.
+base64 = "0.22.1"
+mime = "0.3.18"
 
 # TLS: the system stack where there is one in the OS (macOS Security.framework,
 # Windows SChannel — what the Tauri build uses on macOS) ...

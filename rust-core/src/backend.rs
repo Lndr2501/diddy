@@ -83,6 +83,8 @@ pub struct BackendState {
     /// Data commands (rooms, messages, send, …) do *not* take it — they only
     /// read the cheap `inner` snapshot.
     lifecycle: tokio::sync::Mutex<()>,
+    /// Open media transfers (#298); emptied whenever the session changes.
+    media: crate::media::MediaTransfers,
 }
 
 #[derive(Default)]
@@ -259,6 +261,10 @@ pub struct MessageSummary {
     state_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     txn_id: Option<String>,
+    /// For an attachment (image, file, video, audio): its `url` or encrypted
+    /// `file`, `info` and `filename` as sent, the source for `backend_media_download` (#298).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media: Option<serde_json::Value>,
 }
 
 /// The persisted session metadata. The access token, the refresh token and
@@ -646,6 +652,8 @@ async fn stop_running(state: &BackendState) -> Result<(Option<Client>, Option<Pa
     let (task, feed, client, dir) = {
         let mut inner = inner_of(state)?;
         inner.generation += 1;
+        // Bytes fetched or staged for the old session never reach the next one.
+        state.media.clear();
         (
             inner.sync_task.take(),
             inner.sync_feed.take(),
@@ -997,7 +1005,22 @@ fn summarize_fields(
         redacted: false,
         state_key: None,
         txn_id: None,
+        media: content.and_then(media_of),
     }
+}
+
+/// The attachment part of a content: present when it has a `url` or a `file`.
+fn media_of(content: &serde_json::Value) -> Option<serde_json::Value> {
+    if content.get("url").is_none() && content.get("file").is_none() {
+        return None;
+    }
+    let mut media = serde_json::Map::new();
+    for key in ["url", "file", "info", "filename"] {
+        if let Some(value) = content.get(key) {
+            media.insert(key.to_owned(), value.clone());
+        }
+    }
+    Some(serde_json::Value::Object(media))
 }
 
 /// Reads `m.relates_to` of a content. `None` when the event relates to nothing.
@@ -2071,6 +2094,108 @@ pub async fn backend_enable_recovery(state: &BackendState, passphrase: Option<&s
     })
 }
 
+/// The session generation a media transfer belongs to: the running one, after
+/// the request's own `session` check.
+fn media_session(state: &BackendState) -> Result<(Client, u64), String> {
+    let inner = inner_of(state)?;
+    check_expected_session(&inner)?;
+    let client = inner.client.clone().ok_or_else(|| "backend not started".to_string())?;
+    Ok((client, inner.generation))
+}
+
+/// Downloads a file or thumbnail (plain `url` or encrypted `file` source of
+/// the event) through the account's authenticated media endpoints; the SDK
+/// decrypts and checks the hash. The bytes wait in a transfer for
+/// [`backend_media_read`].
+pub async fn backend_media_download(
+    state: &BackendState,
+    source: matrix_sdk::ruma::events::room::MediaSource,
+    thumbnail: Option<&crate::media::ThumbnailRequest>,
+) -> Result<crate::media::TransferInfo, String> {
+    let (client, session) = media_session(state)?;
+    let request = crate::media::request_for(source, thumbnail)?;
+    let data = client
+        .media()
+        .get_media_content(&request, true)
+        .await
+        .map_err(|e| format!("media download: {e}"))?;
+    // The session may have changed while the bytes came in: then they are not for the page.
+    if session_state(state)?.0 != session {
+        return Err("stale session: the download finished after a session change".to_string());
+    }
+    state.media.open_download(session, data)
+}
+
+pub fn backend_media_read(state: &BackendState, handle: u64, offset: u64, length: u64) -> Result<crate::media::Chunk, String> {
+    let (_, session) = media_session(state)?;
+    state.media.read(session, handle, offset, length)
+}
+
+pub fn backend_media_close(state: &BackendState, handle: u64) -> Result<(), String> {
+    let (_, session) = media_session(state)?;
+    state.media.close(session, handle)
+}
+
+pub fn backend_media_upload_begin(state: &BackendState, mimetype: &str, size: u64) -> Result<crate::media::TransferInfo, String> {
+    let (_, session) = media_session(state)?;
+    state.media.open_upload(session, mimetype, size)
+}
+
+pub fn backend_media_upload_append(state: &BackendState, handle: u64, offset: u64, data: &str) -> Result<u64, String> {
+    let (_, session) = media_session(state)?;
+    state.media.append(session, handle, offset, data)
+}
+
+/// Sends a complete upload. `encrypt` (for an encrypted room) encrypts it
+/// first and answers the `file` object for the event; otherwise the `url`.
+pub async fn backend_media_upload_finish(
+    state: &BackendState,
+    handle: u64,
+    encrypt: bool,
+) -> Result<serde_json::Value, String> {
+    let (client, session) = media_session(state)?;
+    let (mimetype, data) = state.media.finish_upload(session, handle)?;
+    if encrypt {
+        let mut reader = std::io::Cursor::new(data);
+        let file = client
+            .upload_encrypted_file(&mut reader)
+            .await
+            .map_err(|e| format!("media upload: {e}"))?;
+        Ok(serde_json::json!({ "file": file }))
+    } else {
+        let mime: mime::Mime = mimetype.parse().map_err(|_| format!("invalid mimetype {mimetype:?}"))?;
+        let response = client
+            .media()
+            .upload(&mime, data, None)
+            .await
+            .map_err(|e| format!("media upload: {e}"))?;
+        Ok(serde_json::json!({ "url": response.content_uri }))
+    }
+}
+
+/// Sends any message-like event (an image, a file, a voice message …) with
+/// the page's content, encrypted in an encrypted room. `txn_id` makes a retry
+/// the same send, so a retried upload never posts its message twice.
+pub async fn backend_send_event(
+    state: &BackendState,
+    room_id: &str,
+    event_type: &str,
+    content: serde_json::Value,
+    txn_id: Option<&str>,
+) -> Result<String, String> {
+    if !content.is_object() {
+        return Err("content must be a JSON object".to_string());
+    }
+    let room = room_of(state, room_id)?;
+    let send = room.send_raw(event_type, content);
+    let send = match txn_id {
+        Some(txn) if !txn.is_empty() => send.with_transaction_id(txn.into()),
+        _ => send,
+    };
+    let response = send.await.map_err(|e| format!("send: {e}"))?;
+    Ok(response.event_id.to_string())
+}
+
 /// Creates the cross-signing identity when the account has none yet. The
 /// server may require the password (user-interactive auth); without it the
 /// first attempt reports `M_FORBIDDEN`/`401` and the page asks for it.
@@ -2776,6 +2901,7 @@ mod tests {
             redacted: false,
             state_key: None,
             txn_id: None,
+            media: None,
         }
     }
 

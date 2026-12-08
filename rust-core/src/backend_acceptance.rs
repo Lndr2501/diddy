@@ -101,7 +101,7 @@ fn env_config() -> AcceptanceEnv {
         base: PathBuf::from(var("DIDDY_ACCEPTANCE_BASE")),
         phase: phase
             .parse()
-            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 5, got {phase:?}")),
+            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 6, got {phase:?}")),
         // The message text carries the git sha, so a CI log records which
         // commit was accepted; a local run stamps "local".
         sha: std::env::var("GITHUB_SHA").unwrap_or_else(|_| "local".to_owned()),
@@ -1196,6 +1196,227 @@ async fn phase_5(env: &AcceptanceEnv) {
     pass(7, "logout", "both sessions logged out");
 }
 
+/// Uploads `data` in chunks through the transfer commands, like the page does.
+async fn upload_in_chunks(state: &BackendState, data: &[u8], encrypt: bool) -> Result<serde_json::Value, String> {
+    use base64::Engine;
+    let info = backend_media_upload_begin(state, "application/octet-stream", data.len() as u64)?;
+    let mut offset = 0usize;
+    for chunk in data.chunks(crate::media::MAX_CHUNK_BYTES) {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(chunk);
+        backend_media_upload_append(state, info.handle, offset as u64, &encoded)?;
+        offset += chunk.len();
+    }
+    backend_media_upload_finish(state, info.handle, encrypt).await
+}
+
+/// Downloads a source through the transfer commands, chunk by chunk.
+async fn download_in_chunks(state: &BackendState, source: serde_json::Value) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let source = serde_json::from_value(source).map_err(|e| format!("source: {e}"))?;
+    let info = backend_media_download(state, source, None).await?;
+    let mut data = Vec::new();
+    loop {
+        let chunk = backend_media_read(
+            state,
+            info.handle,
+            data.len() as u64,
+            crate::media::MAX_CHUNK_BYTES as u64,
+        )?;
+        data.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.data)
+                .map_err(|e| e.to_string())?,
+        );
+        if chunk.eof {
+            break;
+        }
+    }
+    backend_media_close(state, info.handle)?;
+    Ok(data)
+}
+
+/// Phase 6 — media (#298): A uploads a 20 MiB file (over the 16 MiB line
+/// limit) plainly and encrypted into an encrypted room shared with B, sends
+/// the file events (a retry with the same transaction id posts nothing new),
+/// and B downloads both from the events in its history, byte for byte. A
+/// missing file answers 404, and A's transfer handle is unknown to B.
+async fn phase_6(env: &AcceptanceEnv) {
+    let base = &env.base;
+    let a = BackendState::default();
+    let b = BackendState::default();
+    let hs = &env.homeserver;
+    let info_a = must(
+        1,
+        "login A",
+        run_login(&a, base, hs, &env.a_user, &env.a_pass, "media A").await,
+    );
+    let info_b = must(
+        1,
+        "login B",
+        run_login(&b, base, hs, &env.b_user, &env.b_pass, "media B").await,
+    );
+
+    // An encrypted room with both.
+    let client_a = must(1, "A's client", client_of(&a));
+    let mut request = create_room_api::Request::new();
+    request.name = Some("Diddy acceptance media".to_owned());
+    request.preset = Some(RoomPreset::TrustedPrivateChat);
+    request.invite = vec![info_b.user_id.parse().expect("B's user id")];
+    request.initial_state =
+        vec![
+            InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults())
+                .to_raw_any(),
+        ];
+    let room = must(
+        1,
+        "create the room",
+        client_a.create_room(request).await.map_err(|e| e.to_string()),
+    );
+    let room_id = room.room_id().to_string();
+    must(
+        1,
+        "B joins",
+        poll(Duration::from_secs(30), || async {
+            Ok(backend_join(&b, &room_id).await.ok().map(|_| ()))
+        })
+        .await,
+    );
+    let room_a = must(1, "A's room", room_of(&a, &room_id));
+    must(
+        1,
+        "A sees B",
+        poll(Duration::from_secs(30), || async {
+            Ok((room_a.joined_members_count() >= 2).then_some(()))
+        })
+        .await,
+    );
+    pass(
+        1,
+        "room",
+        &format!("{} and {} share {room_id}", info_a.user_id, info_b.user_id),
+    );
+
+    // Step 2 — uploads over the line limit, plain and encrypted.
+    let data: Vec<u8> = (0..20 * 1024 * 1024).map(|i: usize| (i * 31 % 251) as u8).collect();
+    let plain = must(2, "plain upload", upload_in_chunks(&a, &data, false).await);
+    let encrypted = must(2, "encrypted upload", upload_in_chunks(&a, &data, true).await);
+    check(
+        2,
+        "uploads",
+        plain.get("url").is_some() && encrypted.get("file").is_some(),
+        &format!(
+            "plain answered {plain}, encrypted answered a file object: {}",
+            encrypted.get("file").is_some()
+        ),
+    );
+    pass(
+        2,
+        "uploads",
+        &format!(
+            "{} bytes plain and encrypted, in {} byte chunks",
+            data.len(),
+            crate::media::MAX_CHUNK_BYTES
+        ),
+    );
+
+    // Step 3 — the file events; the encrypted one sent twice with one transaction id.
+    let plain_event = must(
+        3,
+        "send the plain file event",
+        backend_send_event(
+            &a,
+            &room_id,
+            "m.room.message",
+            serde_json::json!({ "msgtype": "m.file", "body": "plain.bin", "url": plain["url"], "info": { "size": data.len() } }),
+            Some("media-plain"),
+        )
+        .await,
+    );
+    let content = serde_json::json!({ "msgtype": "m.file", "body": "secret.bin", "file": encrypted["file"], "info": { "size": data.len() } });
+    let first = must(
+        3,
+        "send the encrypted file event",
+        backend_send_event(&a, &room_id, "m.room.message", content.clone(), Some("media-enc")).await,
+    );
+    let again = must(
+        3,
+        "retry it",
+        backend_send_event(&a, &room_id, "m.room.message", content, Some("media-enc")).await,
+    );
+    check(
+        3,
+        "retry",
+        first == again,
+        &format!("the retry answered {again}, the send {first}"),
+    );
+    pass(3, "file events", "two file events; the retry kept the event id");
+
+    // Step 4 — B finds both in its history and downloads them byte for byte.
+    let sources = must(
+        4,
+        "B sees the file events",
+        poll(Duration::from_secs(30), || {
+            let room_id = room_id.clone();
+            let (plain_event, first) = (plain_event.clone(), first.clone());
+            let b = &b;
+            async move {
+                let page = backend_room_history(b, &room_id, None, Some(20)).await?;
+                let media = |id: &str| {
+                    page.messages
+                        .iter()
+                        .find(|m| m.event_id == id && !m.utd)
+                        .and_then(|m| m.media.clone())
+                };
+                Ok(media(&plain_event).zip(media(&first)))
+            }
+        })
+        .await,
+    );
+    let plain_back = must(4, "download plain", download_in_chunks(&b, sources.0).await);
+    let encrypted_back = must(4, "download encrypted", download_in_chunks(&b, sources.1).await);
+    check(
+        4,
+        "download",
+        plain_back == data && encrypted_back == data,
+        "both downloads equal the upload",
+    );
+    pass(4, "downloads", "B downloaded and decrypted both files, byte for byte");
+
+    // Step 5 — a missing file is a clean 404; a handle of A is unknown to B.
+    let missing = backend_media_download(
+        &b,
+        matrix_sdk::ruma::events::room::MediaSource::Plain(
+            format!(
+                "mxc://{}/doesnotexist",
+                info_a.user_id.split(':').nth(1).unwrap_or("localhost")
+            )
+            .into(),
+        ),
+        None,
+    )
+    .await
+    .expect_err("a missing file");
+    check(
+        5,
+        "missing file",
+        missing.contains("404") || missing.contains("M_NOT_FOUND"),
+        &format!("got {missing}"),
+    );
+    let handle = must(5, "A's transfer", backend_media_upload_begin(&a, "text/plain", 1)).handle;
+    let foreign = backend_media_close(&b, handle);
+    check(5, "foreign handle", foreign.is_err(), "B cannot close A's transfer");
+    must(5, "A closes its transfer", backend_media_close(&a, handle));
+    pass(
+        5,
+        "errors",
+        &format!("missing file: {missing}; A's handle is unknown to B"),
+    );
+
+    must(6, "logout B", backend_logout(&b, false).await);
+    must(6, "logout A", backend_logout(&a, false).await);
+    pass(6, "logout", "both sessions logged out");
+}
+
 /// The automated acceptance (docs/rust-backend.md, "Abnahme auf einem Mac —
 /// automatisiert"): one phase per `cargo test` process — that is what makes
 /// "the app restarts" a real restart. `DIDDY_ACCEPTANCE_PHASE` selects the
@@ -1218,6 +1439,7 @@ async fn acceptance() {
         3 => phase_3(&env).await,
         4 => phase_4(&env).await,
         5 => phase_5(&env).await,
-        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 5, got {other}"),
+        6 => phase_6(&env).await,
+        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 6, got {other}"),
     }
 }
