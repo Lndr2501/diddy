@@ -3318,5 +3318,50 @@
       "savedLimit_other": "You can save up to {{count}} messages. Remove one from Saved first.",
       "serverUnreachable": "The server could not be reached: {{error}}"
     }
+  },
+  "nativeBackend": {
+    "setting": {
+      "title": "Rust backend (experimental)",
+      "description": "Runs Matrix through the native Rust client instead of the web client. Many areas are not available yet.",
+      "restartHint": "Takes effect after a restart.",
+      "restartNow": "Restart now"
+    },
+    "switchBack": "Switch back to the standard backend",
+    "boot": {
+      "probing": "Starting the Rust backend…",
+      "restoring": "Restoring your session…",
+      "unavailableTitle": "The Rust backend is not available",
+      "unavailableText": "The helper of the Rust backend could not be reached ({{reason}}). Switch back to the standard backend to keep using Diddy.",
+      "restoreFailedTitle": "Could not restore the session",
+      "retry": "Try again",
+      "loginAgain": "Log in again"
+    },
+    "login": {
+      "title": "Log in with the Rust backend",
+      "hint": "Log in with your account password. Single sign-on is not supported with the Rust backend yet.",
+      "newDevice": "This creates a new device next to your current session. Your standard session stays untouched.",
+      "homeserver": "Homeserver",
+      "username": "Username",
+      "password": "Password",
+      "submit": "Log in",
+      "working": "Logging in…"
+    },
+    "bar": {
+      "badge": "Rust backend (experimental)",
+      "signedInAs": "Signed in as {{userId}}",
+      "logout": "Log out"
+    },
+    "unavailable": {
+      "title": "{{area}} is not available with the Rust backend yet",
+      "text": "This part still needs the standard backend. Switching back keeps your sessions."
+    },
+    "area": {
+      "home": "Home",
+      "direct": "Direct messages",
+      "space": "Spaces",
+      "explore": "Explore",
+      "inbox": "Inbox",
+      "create": "Create"
+    }
   }
 }

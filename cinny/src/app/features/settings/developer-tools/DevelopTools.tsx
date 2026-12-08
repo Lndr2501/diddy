@@ -12,6 +12,7 @@ import { AccountData } from './AccountData';
 import { InsetGroup, InsetRow, InsetSection, SettingsPage } from '../inset-list';
 import * as sheetCss from '../../../components/sheet/Sheet.css';
 import { useTranslation } from 'react-i18next';
+import { RustBackendSetting } from './RustBackendSetting';
 
 type DeveloperToolsProps = {
   requestClose: () => void;
@@ -69,6 +70,7 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
               }
             />
           )}
+          <RustBackendSetting />
         </InsetGroup>
       </InsetSection>
       {developerTools && (
