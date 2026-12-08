@@ -563,19 +563,33 @@ ipcMain.handle('diddy:audio-stop', (event, id) => {
   if (trusted(event)) audioCaptures.get(event.sender.id)?.stop(id);
 });
 app.on('before-quit', () => audioCaptures.forEach((audio) => audio.close()));
-let backendClosing = false;
+let backendClosed = false;
+let backendClosePromise = null;
 app.on('will-quit', (event) => {
   agentVoiceHotkey.close();
   soundboardHotkeys.close();
   hotkeySlots.close();
-  // Closing stdin lets the sidecar stop its sync and flush/close its store cleanly before Electron
-  // terminates the process tree. Bounded by rustBackend's SIGTERM/SIGKILL grace timers.
-  if (!backendClosing && rustBackend.running()) {
-    backendClosing = true;
+  if (backendClosed) return;
+  // Catch repeated will-quit events while the same close() promise is still finishing.
+  if (backendClosePromise) {
     event.preventDefault();
-    rustBackend.close().catch(() => undefined).finally(() => app.quit());
     return;
   }
+  // Closing stdin lets the sidecar stop its sync and flush/close its store cleanly before Electron
+  // terminates the process tree. Bounded by rustBackend's SIGTERM/SIGKILL grace timers.
+  if (rustBackend.running()) {
+    event.preventDefault();
+    backendClosePromise = rustBackend
+      .close()
+      .catch(() => undefined)
+      .finally(() => {
+        backendClosed = true;
+        backendClosePromise = null;
+        app.quit();
+      });
+    return;
+  }
+  backendClosed = true;
   rustBackend.close().catch(() => undefined);
 });
 

@@ -69,7 +69,9 @@ impl Default for Limits {
         Self {
             max_line_bytes: 16 * 1024 * 1024,
             max_in_flight: 64,
-            shutdown_grace: Duration::from_secs(5),
+            // Kept below Electron's `killGraceMs` (4.5 s) including the 1 s writer flush so the
+            // sidecar exits cleanly before SIGTERM / Windows TerminateProcess.
+            shutdown_grace: Duration::from_secs(3),
         }
     }
 }
@@ -254,12 +256,20 @@ fn parse_request(line: &[u8]) -> Incoming {
 }
 
 /// The response line (without the newline) for one answer.
+/// Always emits `"id"` first so clients can extract the request id from the leading bytes of an
+/// oversized reply (including error responses) before dropping the rest of the line.
 fn response_line(id: Value, result: Result<Value, String>) -> String {
-    let response = match result {
-        Ok(value) => json!({ "id": id, "ok": true, "value": value }),
-        Err(error) => json!({ "id": id, "ok": false, "error": error }),
-    };
-    response.to_string()
+    let id_json = serde_json::to_string(&id).unwrap_or_else(|_| "null".to_string());
+    match result {
+        Ok(value) => {
+            let value_json = serde_json::to_string(&value).unwrap_or_else(|_| "null".to_string());
+            format!("{{\"id\":{id_json},\"ok\":true,\"value\":{value_json}}}")
+        }
+        Err(error) => {
+            let error_json = serde_json::to_string(&error).unwrap_or_else(|_| "\"error\"".to_string());
+            format!("{{\"id\":{id_json},\"ok\":false,\"error\":{error_json}}}")
+        }
+    }
 }
 
 /// One line read by [`read_bounded_line`].
@@ -526,6 +536,18 @@ mod tests {
             h.recv().await,
             json!({"id": 8, "ok": false, "error": "backend not started"})
         );
+    }
+
+    #[test]
+    fn response_lines_always_start_with_the_id() {
+        let ok = response_line(json!(7), Ok(json!({ "zeta": 1, "alpha": 2 })));
+        assert!(ok.starts_with("{\"id\":7,\"ok\":true,"), "{ok}");
+        let err = response_line(json!("a-1"), Err("boom \"quoted\"".into()));
+        assert!(err.starts_with("{\"id\":\"a-1\",\"ok\":false,"), "{err}");
+        let parsed: Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(parsed["error"], "boom \"quoted\"");
+        let null_id = response_line(Value::Null, Err("x".into()));
+        assert!(null_id.starts_with("{\"id\":null,"), "{null_id}");
     }
 
     #[tokio::test]

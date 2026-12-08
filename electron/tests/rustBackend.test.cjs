@@ -414,7 +414,7 @@ test('main.cjs wires exactly the backend commands to the sidecar', () => {
 });
 
 test('multibyte UTF-8 request limit rejects by byte length instead of UTF-16 code units', async () => {
-  const { backend, children } = setup({ maxRequestBytes: 120 });
+  const { backend, children } = setup({ maxRequestBytes: 120, killGraceMs: 25 });
   // 40 emoji = 80 UTF-16 code units (< 120), but 160 UTF-8 bytes (> 120)
   await assert.rejects(
     backend.invoke('backend_send_message', { roomId: '!r:x', body: '😀'.repeat(40) }),
@@ -422,6 +422,26 @@ test('multibyte UTF-8 request limit rejects by byte length instead of UTF-16 cod
   );
   assert.equal(children[0].requests.length, 0);
   await backend.close();
+});
+
+test('close() settles immediately on spawn error and shares one promise across repeated calls', async () => {
+  const { backend, children } = setup({ autoReady: false, killGraceMs: 5000 });
+  // Spawn error before close(): the child's 'error' event rejects the pending call itself.
+  const failedCall = backend.invoke('backend_whoami');
+  const failedRejected = assert.rejects(failedCall, /could not start/);
+  await tick();
+  children[0].emit('error', new Error('EACCES'));
+  await failedRejected;
+  // Spawn error after close(): the call still waiting for READY fails with the start error, and
+  // the 'error' event settles close() without waiting for the kill timers.
+  const lateCall = backend.invoke('backend_whoami');
+  const lateRejected = assert.rejects(lateCall, /could not start/);
+  await tick();
+  const c1 = backend.close();
+  const c2 = backend.close();
+  assert.equal(c1, c2);
+  children[1].emit('error', new Error('EACCES'));
+  await Promise.all([c1, c2, lateRejected]);
 });
 
 test('backpressure queues writes, drops timed-out requests before writing, and caps queued bytes', async () => {
@@ -433,6 +453,7 @@ test('backpressure queues writes, drops timed-out requests before writing, and c
     exists: () => true,
     requestTimeoutMs: 40,
     maxQueuedBytes: 180,
+    killGraceMs: 25,
     spawnProcess: () => {
       child = fakeChild();
       const origWrite = child.stdin.write.bind(child.stdin);
@@ -487,6 +508,7 @@ test('main.cjs restricts backend_* commands to the main window and waits for clo
   assert.match(main, /profilesByContents\.has\(sender\?\.id\)/);
   assert.match(main, /windows\.get\('main'\)\?\.webContents !== sender/);
   assert.match(main, /will-quit', \(event\) =>/);
+  assert.match(main, /if \(backendClosePromise\)/);
   assert.match(main, /event\.preventDefault\(\)/);
 });
 

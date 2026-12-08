@@ -206,7 +206,7 @@ impl SecretStore {
         Self { dir }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "macos"))]
     fn save(&self, secrets: &SessionSecrets) -> Result<(), String> {
         self.save_with_file_dir(&self.dir, secrets)
     }
@@ -829,6 +829,65 @@ fn room_of(state: &BackendState, room_id: &str) -> Result<matrix_sdk::Room, Stri
         .ok_or_else(|| format!("room not found or not synced: {room_id}"))
 }
 
+/// True for transient Windows file-lock errors left behind briefly while `deadpool-sqlite`
+/// closes SQLite connections on a blocking threadpool worker after a `Client` is dropped.
+#[cfg(windows)]
+fn is_transient_lock_error(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5 | 32))
+}
+
+#[cfg(windows)]
+async fn rename_dir_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut delay = Duration::from_millis(10);
+    let mut waited = Duration::ZERO;
+    let max_wait = Duration::from_secs(5);
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(error) if is_transient_lock_error(&error) && waited < max_wait => {
+                tokio::time::sleep(delay).await;
+                waited += delay;
+                delay = (delay * 2).min(Duration::from_millis(100));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+async fn rename_dir_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+fn remove_dir_all_retry(dir: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut delay = Duration::from_millis(15);
+        let mut waited = Duration::ZERO;
+        let max_wait = Duration::from_secs(3);
+        loop {
+            match std::fs::remove_dir_all(dir) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) if is_transient_lock_error(&error) && waited < max_wait => {
+                    std::thread::sleep(delay);
+                    waited += delay;
+                    delay = (delay * 2).min(Duration::from_millis(100));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 /// Deletes a session store: its directory (the sqlite store with its WAL/SHM
 /// files and `session.json`) together with its secrets — the Keychain entry on
 /// macOS, `secrets.json` elsewhere.
@@ -843,11 +902,7 @@ fn room_of(state: &BackendState, room_id: &str) -> Result<matrix_sdk::Room, Stri
 /// mix two devices' data.
 fn remove_session_store(dir: &Path) -> Result<(), String> {
     SecretStore::new(dir.to_path_buf()).delete();
-    match std::fs::remove_dir_all(dir) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("backend: could not remove {}: {error}", dir.display())),
-    }
+    remove_dir_all_retry(dir).map_err(|error| format!("backend: could not remove {}: {error}", dir.display()))
 }
 
 /// True when the `session.json` in `dir` names exactly `user_id` (canonically)
@@ -981,14 +1036,14 @@ async fn create_session_store(
     let passphrase = new_store_passphrase();
     let stage_result = build_persistent_session(homeserver, dir, &staging, stored, &tokens, &passphrase).await;
     if let Err(error) = stage_result {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = remove_dir_all_retry(&staging);
         SecretStore::new(dir.to_path_buf()).delete();
         return Err(error);
     }
     // Publish the completed store only after SQLite initialization, session.json and secrets are
     // all on disk, so an abrupt shutdown during login never leaves a half-populated store at `dir`.
-    if let Err(e) = std::fs::rename(&staging, dir) {
-        let _ = std::fs::remove_dir_all(&staging);
+    if let Err(e) = rename_dir_retry(&staging, dir).await {
+        let _ = remove_dir_all_retry(&staging);
         SecretStore::new(dir.to_path_buf()).delete();
         return Err(format!("publish backend store: {e}"));
     }
@@ -1176,14 +1231,64 @@ async fn run_login(
     //    awaited (the sqlite store is quiescent) and its client is dropped.
     let (_, previous_dir) = stop_running(state).await?;
 
-    // 4. This device replaces the stored one — but only directories whose
-    //    session.json proves they hold this account.
-    for stale in replaced_store_dirs(&dir, previous_dir.as_deref(), &user_id, &homeserver) {
-        remove_session_store(&stale)?;
+    // 4. Move provably-matching old stores of this account aside as backups until the new store
+    //    is created and reopened cleanly, so a local failure during re-login never destroys the
+    //    previous device's E2EE keys.
+    let stale_dirs = replaced_store_dirs(&dir, previous_dir.as_deref(), &user_id, &homeserver);
+    let mut backups: Vec<(PathBuf, PathBuf, Option<SessionSecrets>)> = Vec::new();
+    for (idx, stale) in stale_dirs.into_iter().enumerate() {
+        if !stale.exists() {
+            continue;
+        }
+        let saved_secrets = {
+            #[cfg(target_os = "macos")]
+            {
+                SecretStore::new(stale.clone()).load()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                None
+            }
+        };
+        let parent = stale
+            .parent()
+            .ok_or_else(|| format!("backend store dir has no parent: {}", stale.display()))?;
+        let name = stale
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "store".to_string());
+        let backup = parent.join(format!(".{name}.backup-{}-{idx}", std::process::id()));
+        let _ = remove_dir_all_retry(&backup);
+        if let Err(error) = rename_dir_retry(&stale, &backup).await {
+            for (orig, moved, _) in backups.into_iter().rev() {
+                let _ = rename_dir_retry(&moved, &orig).await;
+            }
+            return Err(format!("backend: could not move previous store {}: {error}", stale.display()));
+        }
+        backups.push((stale, backup, saved_secrets));
     }
 
     // 5. Fresh encrypted store, restored session, persisted metadata.
-    let client = create_session_store(&homeserver, &dir, &stored, tokens).await?;
+    let client = match create_session_store(&homeserver, &dir, &stored, tokens).await {
+        Ok(client) => {
+            for (_, backup, _) in backups {
+                let _ = remove_dir_all_retry(&backup);
+            }
+            client
+        }
+        Err(error) => {
+            for (orig, backup, _saved_secrets) in backups.into_iter().rev() {
+                if !orig.exists() {
+                    let _ = rename_dir_retry(&backup, &orig).await;
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(secrets) = _saved_secrets {
+                    let _ = SecretStore::new(orig).save(&secrets);
+                }
+            }
+            return Err(error);
+        }
+    };
 
     let feed = Arc::new(SyncFeed::default());
     let task = start_sync(client.clone(), feed.clone());

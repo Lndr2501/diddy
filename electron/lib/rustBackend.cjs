@@ -100,7 +100,9 @@ const createRustBackend = ({
   requestTimeoutMs = 60000,
   // The sidecar answers `backend_wait_sync` after at most 60 s (`{ idle: true }`).
   waitTimeoutMs = 90000,
-  killGraceMs = 3000,
+  // Exceeds rust-core's 3 s shutdown_grace + 1 s writer flush so Windows TerminateProcess never
+  // interrupts a normal shutdown mid-flush.
+  killGraceMs = 4500,
   maxRequestBytes = MAX_REQUEST_BYTES,
   maxQueuedBytes = MAX_QUEUED_BYTES,
   maxResponseChars = 32 * 1024 * 1024,
@@ -112,6 +114,7 @@ const createRustBackend = ({
   /** { child, ready: Promise<entry> } of the running (or starting) sidecar */
   let current = null;
   let closed = false;
+  let closePromise = null;
 
   const settle = (id, error, value) => {
     const call = pending.get(id);
@@ -147,7 +150,7 @@ const createRustBackend = ({
   };
 
   const handleOversizedAnswer = (prefix) => {
-    // `{"id":<n>,...` — serde_json writes the keys sorted, so a value answer starts with its id.
+    // `{"id":<n>,...` — rust-core writes the id first in every answer (value and error alike).
     const match = /^\s*\{\s*"id"\s*:\s*(\d+)/.exec(prefix);
     log('rust backend: answer too large, dropped');
     if (match) settle(Number(match[1]), new Error('Rust backend answer too large'));
@@ -315,19 +318,27 @@ const createRustBackend = ({
    */
   const close = () => {
     closed = true;
+    if (closePromise) return closePromise;
     const entry = current;
     current = null;
     clearWriteQueue(entry);
     rejectAll('Rust backend is shut down');
     const child = entry?.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-    return new Promise((resolve) => {
+    closePromise = new Promise((resolve) => {
       const timers = [];
+      let settled = false;
       const done = () => {
+        if (settled) return;
+        settled = true;
         timers.forEach(clearTimeout);
+        child.removeListener('exit', done);
+        child.removeListener('error', done);
         resolve();
       };
       child.once('exit', done);
+      // Async spawn failures emit 'error' without ever firing 'exit'.
+      child.once('error', done);
       try {
         child.stdin?.end();
       } catch {
@@ -348,6 +359,7 @@ const createRustBackend = ({
       kill('SIGTERM', killGraceMs);
       kill('SIGKILL', killGraceMs * 2);
     });
+    return closePromise;
   };
 
   return {
