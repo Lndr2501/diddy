@@ -1,6 +1,5 @@
 import React, { FormEventHandler, useCallback, useEffect, useState } from 'react';
 import { Box, Button, color, Icon, Icons, Spinner, Text, toRem } from 'folds';
-import FileSaver from 'file-saver';
 import { SettingTile } from '../../../components/setting-tile';
 import { InsetGroup, InsetItem, InsetSection } from '../inset-list';
 import { PasswordInput } from '../../../components/password-input';
@@ -10,6 +9,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { decryptMegolmKeyFile, encryptMegolmKeyFile } from '../../../../util/cryptE2ERoomKeys';
 import { useAlive } from '../../../hooks/useAlive';
 import { useFilePicker } from '../../../hooks/useFilePicker';
+import { saveAttachment } from '../../../utils/saveAttachment';
 import { useTranslation } from 'react-i18next';
 
 function ExportKeys() {
@@ -29,7 +29,7 @@ function ExportKeys() {
         const blob = new Blob([encKeys], {
           type: 'text/plain;charset=us-ascii',
         });
-        FileSaver.saveAs(blob, 'diddy-keys.txt');
+        await saveAttachment(blob, 'diddy-keys.txt');
       },
       [mx]
     )
