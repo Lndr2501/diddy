@@ -2,6 +2,7 @@ import React, {
   ReactNode,
   ChangeEventHandler,
   MouseEventHandler,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -52,7 +53,12 @@ import { UserAvatar } from '../../components/user-avatar';
 import { useRoomTypingMember } from '../../hooks/useRoomTypingMembers';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useMembershipFilter, useMembershipFilterMenu } from '../../hooks/useMemberFilter';
-import { useMemberPowerSort, useMemberSort, useMemberSortMenu } from '../../hooks/useMemberSort';
+import {
+  thenSort,
+  useMemberPowerSort,
+  useMemberSort,
+  useMemberSortMenu,
+} from '../../hooks/useMemberSort';
 import { useGetMemberPowerLevel, usePowerLevelsContext } from '../../hooks/usePowerLevels';
 import { MembershipFilterMenu } from '../../components/MembershipFilterMenu';
 import { MemberSortMenu } from '../../components/MemberSortMenu';
@@ -162,9 +168,11 @@ type MemberRowViewProps = Omit<MemberItemProps, 'room' | 'member'> & {
 };
 /**
  * One member row: avatar with presence, name in the member's name style with badges, nameplate.
- * Also drawn by the profile editor's preview with the draft (#105).
+ * Also drawn by the profile editor's preview with the draft (#105). Memoized: it takes only plain
+ * values (MemberItem reads the current name and avatar, RoomMember objects change in place), and
+ * presence and profile update the row through their own subscriptions.
  */
-export function MemberRowView({
+function MemberRowViewBase({
   mx,
   useAuthentication,
   userId,
@@ -261,6 +269,7 @@ export function MemberRowView({
     </MenuItem>
   );
 }
+export const MemberRowView = memo(MemberRowViewBase);
 
 function MemberItem({
   mx,
@@ -446,7 +455,11 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
   const typingMembers = useRoomTypingMember(room.roomId);
 
   const filteredMembers = useMemo(
-    () => members.filter(membershipFilter.filterFn).sort(memberSort.sortFn).sort(memberPowerSort),
+    () =>
+      members
+        .filter(membershipFilter.filterFn)
+        // power first, then the chosen order (was two full sorts)
+        .sort(thenSort(memberPowerSort, memberSort.sortFn)),
     [members, membershipFilter, memberSort, memberPowerSort]
   );
 
@@ -576,12 +589,16 @@ export function MembersDrawer({ room, members }: MembersDrawerProps) {
     </>
   );
 
-  const handleMemberClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    const btn = evt.currentTarget as HTMLButtonElement;
-    const userId = btn.getAttribute('data-user-id');
-    if (!userId) return;
-    openUserRoomProfile(room.roomId, space?.roomId, userId, btn.getBoundingClientRect(), 'Left');
-  };
+  // stable, so the memoized member rows are not all drawn again on every drawer render
+  const handleMemberClick: MouseEventHandler<HTMLButtonElement> = useCallback(
+    (evt) => {
+      const btn = evt.currentTarget as HTMLButtonElement;
+      const userId = btn.getAttribute('data-user-id');
+      if (!userId) return;
+      openUserRoomProfile(room.roomId, space?.roomId, userId, btn.getBoundingClientRect(), 'Left');
+    },
+    [openUserRoomProfile, room.roomId, space?.roomId]
+  );
 
   return (
     <Box

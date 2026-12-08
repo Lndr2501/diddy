@@ -11,9 +11,11 @@ export const useSetSetting = <K extends keyof Settings>(settingsAtom: typeof sAt
   const setterAtom = useMemo(
     () =>
       atom<null, [SettingSetter<K>], undefined>(null, (get, set, value) => {
-        const s = { ...get(settingsAtom) };
-        s[key] = typeof value === 'function' ? value(s[key]) : value;
-        set(settingsAtom, s);
+        const prev = get(settingsAtom);
+        const next = typeof value === 'function' ? value(prev[key]) : value;
+        // an unchanged value writes nothing (no new settings object, no localStorage write)
+        if (Object.is(next, prev[key])) return;
+        set(settingsAtom, { ...prev, [key]: next });
       }),
     [settingsAtom, key]
   );
@@ -25,8 +27,11 @@ export const useSetting = <K extends keyof Settings>(
   settingsAtom: typeof sAtom,
   key: K
 ): [Settings[K], ReturnType<typeof useSetSetting<K>>] => {
-  const selector = useMemo(() => (s: Settings) => s[key], [key]);
-  const setting = useAtomValue(selectAtom(settingsAtom, selector));
+  const settingAtom = useMemo(
+    () => selectAtom(settingsAtom, (s: Settings) => s[key]),
+    [settingsAtom, key]
+  );
+  const setting = useAtomValue(settingAtom);
 
   const setter = useSetSetting(settingsAtom, key);
   return [setting, setter];

@@ -61,16 +61,15 @@ const set = (problem: MicProblem | undefined) => {
 
 export const getMicProblem = (): MicProblem | undefined => current;
 
+const subscribeMicProblem = (listener: () => void): (() => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
 export const useMicProblem = (): MicProblem | undefined =>
-  useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    getMicProblem
-  );
+  useSyncExternalStore(subscribeMicProblem, getMicProblem);
 
 export const dismissMicProblem = (): void => set(undefined);
 

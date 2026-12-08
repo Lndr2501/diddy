@@ -1,9 +1,14 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { useMatrixClient } from './useMatrixClient';
 import { useUserPresence } from './useUserPresence';
 import { useDiddyProfile } from '../plugins/diddy/profiles';
 import { usePreviewOverride } from '../plugins/diddy/previewOverride';
-import { PresenceState, presenceMessage, resolvePresenceState } from '../utils/presenceState';
+import {
+  PresenceState,
+  presenceMessage,
+  resolvePresenceState,
+  sameShownPresence,
+} from '../utils/presenceState';
 
 export type ShownPresence = {
   state: PresenceState;
@@ -22,6 +27,8 @@ export const usePresenceState = (userId: string | undefined): ShownPresence | un
   // the profile editor's previews show the state the draft status will give (#105)
   const override = usePreviewOverride(userId)?.presence;
 
+  // the previous object while state and message stay (a new lastActiveTs alone changes neither)
+  const lastRef = useRef<ShownPresence | undefined>(undefined);
   const live = useMemo(() => {
     if (!presence) return undefined;
     const state = resolvePresenceState({
@@ -31,7 +38,9 @@ export const usePresenceState = (userId: string | undefined): ShownPresence | un
       chosen,
     });
     if (!state) return undefined;
-    return { state, message: presenceMessage(presence.status) };
+    const next: ShownPresence = { state, message: presenceMessage(presence.status) };
+    return sameShownPresence(lastRef.current, next) ? lastRef.current : next;
   }, [presence, chosen]);
+  lastRef.current = live;
   return override ?? live;
 };

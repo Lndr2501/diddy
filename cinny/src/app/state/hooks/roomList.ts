@@ -22,6 +22,30 @@ export const useSelectedRooms = (roomsAtom: RoomsAtom, selector: RoomSelector) =
 
 export type SpaceChildSelectorFactory = (parentId: string) => RoomSelector;
 
+/**
+ * Ancestors per room, kept per stored roomToParents map. The space lists ask this for every room
+ * on each change. Safe only for values of roomToParentsAtom: those are never changed once stored
+ * (every update makes a new map with immer). getAllParents itself does not cache, because
+ * getRoomToParents calls it while it is still filling its map.
+ */
+const storedAncestors = new WeakMap<RoomToParents, Map<string, ReadonlySet<string>>>();
+export const getStoredAllParents = (
+  roomToParents: RoomToParents,
+  roomId: string
+): ReadonlySet<string> => {
+  let byRoom = storedAncestors.get(roomToParents);
+  if (!byRoom) {
+    byRoom = new Map();
+    storedAncestors.set(roomToParents, byRoom);
+  }
+  let parents = byRoom.get(roomId);
+  if (!parents) {
+    parents = getAllParents(roomToParents, roomId);
+    byRoom.set(roomId, parents);
+  }
+  return parents;
+};
+
 export const useRecursiveChildScopeFactory = (
   mx: MatrixClient,
   roomToParents: RoomToParents
@@ -30,7 +54,7 @@ export const useRecursiveChildScopeFactory = (
     (parentId: string) => (roomId) =>
       isRoom(mx.getRoom(roomId)) &&
       roomToParents.has(roomId) &&
-      getAllParents(roomToParents, roomId).has(parentId),
+      getStoredAllParents(roomToParents, roomId).has(parentId),
     [mx, roomToParents]
   );
 
@@ -52,7 +76,7 @@ export const useRecursiveChildSpaceScopeFactory = (
     (parentId: string) => (roomId) =>
       isSpace(mx.getRoom(roomId)) &&
       roomToParents.has(roomId) &&
-      getAllParents(roomToParents, roomId).has(parentId),
+      getStoredAllParents(roomToParents, roomId).has(parentId),
     [mx, roomToParents]
   );
 
@@ -79,7 +103,7 @@ export const useRecursiveChildRoomScopeFactory = (
       isRoom(mx.getRoom(roomId)) &&
       !mDirects.has(roomId) &&
       roomToParents.has(roomId) &&
-      getAllParents(roomToParents, roomId).has(parentId),
+      getStoredAllParents(roomToParents, roomId).has(parentId),
     [mx, mDirects, roomToParents]
   );
 
@@ -106,7 +130,7 @@ export const useRecursiveChildDirectScopeFactory = (
       isRoom(mx.getRoom(roomId)) &&
       mDirects.has(roomId) &&
       roomToParents.has(roomId) &&
-      getAllParents(roomToParents, roomId).has(parentId),
+      getStoredAllParents(roomToParents, roomId).has(parentId),
     [mx, mDirects, roomToParents]
   );
 

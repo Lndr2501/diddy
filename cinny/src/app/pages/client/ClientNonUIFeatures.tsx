@@ -10,6 +10,7 @@ import { getSoundUrl, isSoundEnabled, SoundId } from '../../plugins/sounds';
 import { pickMessageSound } from '../../plugins/soundLogic';
 import { notificationPermission, setFavicon } from '../../utils/dom';
 import { useSetting } from '../../state/hooks/settings';
+import { useUnreadLevel } from '../../state/hooks/unread';
 import { settingsAtom } from '../../state/settings';
 import { allInvitesAtom } from '../../state/room-list/inviteList';
 import { usePreviousValue } from '../../hooks/usePreviousValue';
@@ -114,23 +115,13 @@ function PageZoomFeature() {
 }
 
 function FaviconUpdater() {
-  const roomToUnread = useAtomValue(roomToUnreadAtom);
+  // only the dot level: the favicon is drawn again when the dot changes, not on every message
+  const level = useUnreadLevel(roomToUnreadAtom);
   const iconId = useAppIcon();
 
   useEffect(() => {
-    let notification = false;
-    let highlight = false;
-    roomToUnread.forEach((unread) => {
-      if (unread.total > 0) {
-        notification = true;
-      }
-      if (unread.highlight > 0) {
-        highlight = true;
-      }
-    });
-
     const src = APP_ICON_IMAGES[iconId];
-    const dot = notification ? (highlight ? '#FF3B30' : '#FFD60A') : undefined;
+    const dot = level === 'none' ? undefined : level === 'highlight' ? '#FF3B30' : '#FFD60A';
     let cancelled = false;
     makeBadgedIcon(src, dot)
       .then((url) => {
@@ -140,7 +131,7 @@ function FaviconUpdater() {
     return () => {
       cancelled = true;
     };
-  }, [roomToUnread, iconId]);
+  }, [level, iconId]);
 
   return null;
 }

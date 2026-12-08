@@ -104,3 +104,9 @@ export const presenceMessage = (statusMsg: string | undefined): string | undefin
 /** True for every state in which the user is reachable in some way (not offline or unknown). */
 export const isPresentState = (state: PresenceState | undefined): boolean =>
   state !== undefined && state !== 'offline';
+
+/** Whether two shown presences draw the same (state and message), whatever their objects. */
+export const sameShownPresence = (
+  a: { state: PresenceState; message?: string } | undefined,
+  b: { state: PresenceState; message?: string } | undefined
+): boolean => a === b || (!!a && !!b && a.state === b.state && a.message === b.message);

@@ -45,10 +45,11 @@ export const fetchXPost = (url: string): Promise<XPost | undefined> => {
   if (!id) return Promise.resolve(undefined);
   // No canInvoke() gate like fetchLinkMeta: FxTwitter is a public CORS API, so the post is read
   // directly from the renderer, also without the desktop shell. Only the post ID is sent.
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 6000);
-  return cached(posts, id, () =>
-    fetch(`https://api.fxtwitter.com/status/${id}`, {
+  return cached(posts, id, () => {
+    // only a real fetch gets the timeout: a cached post leaves no timer behind
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    return fetch(`https://api.fxtwitter.com/status/${id}`, {
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
       redirect: 'error',
@@ -56,6 +57,6 @@ export const fetchXPost = (url: string): Promise<XPost | undefined> => {
     })
       .then(async (response) => (response.ok ? parseXPost(await response.json(), id) : undefined))
       .catch(() => undefined)
-      .finally(() => clearTimeout(timeout))
-  );
+      .finally(() => clearTimeout(timeout));
+  });
 };

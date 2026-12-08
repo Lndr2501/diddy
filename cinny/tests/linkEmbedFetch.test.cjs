@@ -17,7 +17,7 @@ const compile = (name) =>
   }).outputText;
 
 /** A fresh linkEmbedFetch with a stubbed shell and a fetch that answers with the requested post. */
-const build = ({ canInvoke = true, invokeImpl, fetchImpl } = {}) => {
+const build = ({ canInvoke = true, invokeImpl, fetchImpl, setTimeoutImpl = setTimeout } = {}) => {
   const tauri = {
     canInvoke: () => canInvoke,
     invoke:
@@ -34,7 +34,7 @@ const build = ({ canInvoke = true, invokeImpl, fetchImpl } = {}) => {
       URL,
       fetch: fetchImpl,
       AbortController,
-      setTimeout,
+      setTimeout: setTimeoutImpl,
       clearTimeout,
       require: (id) => (id === './tauri' ? tauri : loadModule(id.replace('./', ''))),
     });
@@ -142,4 +142,20 @@ test('link cards are fetched once per URL through the shell', async () => {
   assert.equal(invokes, 1);
   assert.equal(first?.title, 'T');
   assert.equal(second, first);
+});
+
+test('a cached X post starts no new timeout', async () => {
+  let timers = 0;
+  const mod = build({
+    fetchImpl: fxtwitter,
+    setTimeoutImpl: (fn, ms) => {
+      timers += 1;
+      return setTimeout(fn, ms);
+    },
+  });
+  await mod.fetchXPost(postUrl);
+  assert.equal(timers, 1);
+  await mod.fetchXPost(postUrl);
+  await mod.fetchXPost(postUrl);
+  assert.equal(timers, 1, 'cache hits leave no 6 s timer behind');
 });

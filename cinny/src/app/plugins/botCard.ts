@@ -325,6 +325,20 @@ export const livePosition = (
 };
 
 /**
+ * Whether a track card's progress still moves at `now`: only a playing track with a known start,
+ * position and length that has not reached its end. Finished cards in the history stop ticking.
+ */
+export const trackTicks = (
+  card: { position?: number; startedAt?: number; duration?: number; state: string },
+  now: number
+): boolean => {
+  if (card.state !== 'playing' || card.duration === undefined || card.startedAt === undefined)
+    return false;
+  const pos = livePosition(card, now);
+  return pos !== undefined && pos < card.duration;
+};
+
+/**
  * A command that a card button sent for you ("!pause", "!seek 1:23", "!volume -10"): Diddy hides it
  * in the timeline, the card itself changes instead. The flag alone is not enough: anybody could set it
  * on any message, so only short bot-command-shaped texts count (a real message is never hidden).

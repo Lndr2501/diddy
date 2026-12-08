@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Avatar, Icon, IconButton, Icons, Text, Tooltip, TooltipProvider } from 'folds';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useSetAtom } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import * as css from './style.css';
 import { searchModalAtom } from '../../state/searchModal';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
+import { useHasUnreadHighlight } from '../../state/hooks/unread';
 import { getInboxNotificationsPath } from '../../pages/pathUtils';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
@@ -42,14 +43,7 @@ export function HeaderSearchField() {
 /** Bell that opens the notifications inbox, with a red dot while any highlight is unread. */
 export function HeaderBellButton() {
   const navigate = useNavigate();
-  const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const hasHighlight = useMemo(() => {
-    let found = false;
-    roomToUnread.forEach((unread) => {
-      if (unread.highlight > 0) found = true;
-    });
-    return found;
-  }, [roomToUnread]);
+  const hasHighlight = useHasUnreadHighlight(roomToUnreadAtom);
 
   return (
     <TooltipProvider

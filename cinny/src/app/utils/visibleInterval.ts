@@ -4,7 +4,12 @@
  * in both desktop shells so calls keep running; these timers would otherwise run at full rate too.
  * When the window becomes visible again an overdue run happens right away.
  */
-export const setVisibleInterval = (run: () => void, ms: number): (() => void) => {
+export const setVisibleInterval = (
+  run: () => void,
+  ms: number,
+  /** run on every return to visible, overdue or not (clocks that must be current when seen) */
+  { fireOnVisible = false }: { fireOnVisible?: boolean } = {}
+): (() => void) => {
   let last = Date.now();
   const fire = () => {
     last = Date.now();
@@ -14,7 +19,7 @@ export const setVisibleInterval = (run: () => void, ms: number): (() => void) =>
     if (document.visibilityState === 'visible') fire();
   }, ms);
   const onVisibility = () => {
-    if (document.visibilityState === 'visible' && Date.now() - last >= ms) fire();
+    if (document.visibilityState === 'visible' && (fireOnVisible || Date.now() - last >= ms)) fire();
   };
   document.addEventListener('visibilitychange', onVisibility);
   return () => {

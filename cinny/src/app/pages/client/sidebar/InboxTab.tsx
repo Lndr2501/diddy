@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Icon, Icons } from 'folds';
 import { useAtomValue } from 'jotai';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
+import { useHasUnreadHighlight } from '../../../state/hooks/unread';
 import {
   SidebarAvatar,
   SidebarItem,
@@ -31,11 +32,7 @@ export function InboxTab() {
   const allInvites = useAtomValue(allInvitesAtom);
   const inviteCount = allInvites.length;
   // a mention anywhere shows a dot here (the bell in the room header used to show it)
-  const roomToUnread = useAtomValue(roomToUnreadAtom);
-  let hasMention = false;
-  roomToUnread.forEach((unread) => {
-    if (unread.highlight > 0) hasMention = true;
-  });
+  const hasMention = useHasUnreadHighlight(roomToUnreadAtom);
 
   const handleInboxClick = () => {
     if (screenSize === ScreenSize.Mobile) {

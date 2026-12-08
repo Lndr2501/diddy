@@ -124,15 +124,22 @@ export function CustomThemeEffects() {
     if (!video || config.mediaKind !== 'video') return undefined;
     video.volume = config.mediaVolume;
     video.muted = !config.mediaSound;
-    const play = () => video.play().catch(() => {});
+    // a hidden window (minimised, other app in front) does not decode the looping background
+    const play = () => {
+      if (document.visibilityState === 'visible') video.play().catch(() => {});
+      else video.pause();
+    };
     play();
-    if (!config.mediaSound) return undefined;
+    document.addEventListener('visibilitychange', play);
     const unlock = () => {
       video.muted = false;
       play();
     };
-    window.addEventListener('pointerdown', unlock, { once: true });
-    return () => window.removeEventListener('pointerdown', unlock);
+    if (config.mediaSound) window.addEventListener('pointerdown', unlock, { once: true });
+    return () => {
+      document.removeEventListener('visibilitychange', play);
+      window.removeEventListener('pointerdown', unlock);
+    };
   }, [mediaUrl, config.mediaKind, config.mediaSound, config.mediaVolume]);
 
   if (!hasBackdrop) return null;

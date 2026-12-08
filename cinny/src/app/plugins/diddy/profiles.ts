@@ -65,6 +65,7 @@ import { stampClientVersion } from './clientVersion';
 import { usePreviewOverride } from './previewOverride';
 import { APP_VERSION } from '../../appInfo';
 import { getShareVersion } from '../../state/versionShare';
+import { keepSame } from '../../utils/sameJson';
 import { ReAnnouncer } from './reannounce';
 import { RecentOwnData, RECENT_WINDOW_EVENTS } from './recentOwn';
 import { makeBadgeId, pickDefinition, resolveAwards } from './trust';
@@ -1065,17 +1066,18 @@ const writeToRooms = async (
   return written;
 };
 
+// module-level, so React keeps one subscription per view instead of renewing it on every render
+const subscribeDiddy = (listener: () => void): (() => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+const getDiddyVersion = (): number => version;
+
 const useDiddyVersion = (mx: MatrixClient): number => {
   attach(mx);
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    () => version
-  );
+  return useSyncExternalStore(subscribeDiddy, getDiddyVersion);
 };
 
 // --- profiles ----------------------------------------------------------------------------------
@@ -1101,18 +1103,30 @@ export const readProfile = (mx: MatrixClient, userId: string): DiddyProfile | un
  * readProfile for drawing, kept per data version: every message header reads its sender's profile
  * when it mounts, and each read filtered and sorted all rooms (most of the time spent scrolling a
  * busy chat). Writes keep using readProfile, which always looks at the rooms as they are now.
+ *
+ * Across versions a user's profile keeps its object when the data did not change: one user
+ * changing their status does not hand every other name on screen a new profile object, so views
+ * reading it through useSyncExternalStore do not draw again.
  */
-let profileCache:
-  | { mx: MatrixClient; v: number; byUser: Map<string, DiddyProfile | undefined> }
-  | undefined;
+type ProfileCache = {
+  mx: MatrixClient;
+  v: number;
+  byUser: Map<string, DiddyProfile | undefined>;
+  /** last profile handed out per user, of any version (for keeping the reference) */
+  shown: Map<string, DiddyProfile | undefined>;
+};
+let profileCache: ProfileCache | undefined;
 export const readProfileForView = (mx: MatrixClient, userId: string): DiddyProfile | undefined => {
-  if (!profileCache || profileCache.mx !== mx || profileCache.v !== version) {
-    profileCache = { mx, v: version, byUser: new Map() };
+  if (!profileCache || profileCache.mx !== mx) {
+    profileCache = { mx, v: version, byUser: new Map(), shown: new Map() };
+  } else if (profileCache.v !== version) {
+    profileCache = { ...profileCache, v: version, byUser: new Map() };
   }
-  const { byUser } = profileCache;
+  const { byUser, shown } = profileCache;
   if (byUser.has(userId)) return byUser.get(userId);
-  const profile = readProfile(mx, userId);
+  const profile = keepSame(shown.get(userId), readProfile(mx, userId));
   byUser.set(userId, profile);
+  shown.set(userId, profile);
   return profile;
 };
 
@@ -1121,14 +1135,13 @@ export const useDiddyProfile = (
   mx: MatrixClient,
   userId: string | undefined
 ): DiddyProfile | undefined => {
-  const v = useDiddyVersion(mx);
+  attach(mx);
+  // the snapshot is the user's own (stable) profile object: views of other users do not re-render
+  const stored = useSyncExternalStore(subscribeDiddy, () =>
+    userId ? readProfileForView(mx, userId) : undefined
+  );
   // the profile editor's previews show the unsaved draft here (#105)
   const override = usePreviewOverride(userId);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const stored = useMemo(
-    () => (userId ? readProfileForView(mx, userId) : undefined),
-    [mx, userId, v]
-  );
   return override ? override.profile : stored;
 };
 
@@ -1273,6 +1286,8 @@ export const patchMyProfile = async (
 
 // --- badges ------------------------------------------------------------------------------------
 
+export type AwardedBadge = BadgeDef & { award: BadgeAward };
+
 type AwardRec = { badgeId: string; userId: string; by: string; at: number; ts: number };
 type Derived = {
   v: number;
@@ -1280,8 +1295,16 @@ type Derived = {
   /** trusted awards (per-sender cap applied), by receiving user */
   awardsByUser: Map<string, AwardRec[]>;
   defs: BadgeDef[];
+  /** global + custom definitions, the same array while nothing changed */
+  allDefs: BadgeDef[];
+  /** awarded badges per user for this version (filled on read) */
+  awardedByUser: Map<string, AwardedBadge[]>;
 };
 let derived: Derived | undefined;
+const NO_BADGES: AwardedBadge[] = [];
+/** last awarded list handed out per user, of any version (for keeping the reference) */
+let awardedShown = new Map<string, AwardedBadge[]>();
+
 
 /** Newest `max` items per sender. */
 const capPerSender = <T extends { ts: number }>(
@@ -1377,18 +1400,25 @@ const getDerived = (mx: MatrixClient): Derived => {
     else awardsByUser.set(r.userId, [r]);
   });
   const defs = collectCustomBadges(mx, new Set(awards.map((r) => r.badgeId)));
-  derived = { v: version, mx, awardsByUser, defs };
+  const before = derived?.mx === mx ? derived : undefined;
+  derived = {
+    v: version,
+    mx,
+    awardsByUser,
+    defs,
+    allDefs: keepSame(before?.allDefs, [...GLOBAL_BADGES, ...defs]),
+    awardedByUser: new Map(),
+  };
+  awardedShown = before ? awardedShown : new Map();
   return derived;
 };
 
 /** Global + custom badge definitions. */
 export const useBadgeDefs = (mx: MatrixClient): BadgeDef[] => {
-  const v = useDiddyVersion(mx);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => [...GLOBAL_BADGES, ...getDerived(mx).defs], [mx, v]);
+  attach(mx);
+  return useSyncExternalStore(subscribeDiddy, () => getDerived(mx).allDefs);
 };
 
-export type AwardedBadge = BadgeDef & { award: BadgeAward };
 
 const readAwards = (mx: MatrixClient, userId: string, defs: BadgeDef[]): AwardedBadge[] => {
   const byId = new Map(defs.map((d) => [d.id, d]));
@@ -1403,12 +1433,24 @@ const readAwards = (mx: MatrixClient, userId: string, defs: BadgeDef[]): Awarded
   return Array.from(result.values()).map(({ ts, ...badge }) => badge);
 };
 
+/** readAwards for drawing: cached per data version, the same array while the user's badges stay. */
+const readAwardsForView = (mx: MatrixClient, userId: string): AwardedBadge[] => {
+  const d = getDerived(mx);
+  const cached = d.awardedByUser.get(userId);
+  if (cached) return cached;
+  const read = readAwards(mx, userId, d.allDefs);
+  const awarded = keepSame(awardedShown.get(userId), read.length > 0 ? read : NO_BADGES);
+  d.awardedByUser.set(userId, awarded);
+  awardedShown.set(userId, awarded);
+  return awarded;
+};
+
 /** All badges a user has been given. */
 export const useUserBadges = (mx: MatrixClient, userId: string | undefined): AwardedBadge[] => {
-  const defs = useBadgeDefs(mx);
-  const v = useDiddyVersion(mx);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => (userId ? readAwards(mx, userId, defs) : []), [mx, userId, defs, v]);
+  attach(mx);
+  return useSyncExternalStore(subscribeDiddy, () =>
+    userId ? readAwardsForView(mx, userId) : NO_BADGES
+  );
 };
 
 /** The badges the user chose to show next to their name (only ones they really have). */

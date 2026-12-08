@@ -3,6 +3,7 @@ import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useOptionalRoom } from '../../hooks/useRoom';
 import { mxcUrlToHttp } from '../../utils/matrix';
+import { setVisibleInterval } from '../../utils/visibleInterval';
 import {
   BotCard,
   CARD_ACTION_KEY,
@@ -13,6 +14,7 @@ import {
   TrackState,
   formatCardTime,
   livePosition,
+  trackTicks,
 } from '../../plugins/botCard';
 import { RangeInput } from '../diddy/RangeInput';
 import * as css from './BotCard.css';
@@ -73,13 +75,23 @@ function CardActions({ actions }: { actions: CardAction[] }) {
   );
 }
 
-function useNow(active: boolean): number {
+/**
+ * The time for a track card's progress: ticks each second while the window is visible and the
+ * track still moves; stops at its end, so finished cards in the history do not tick forever.
+ */
+function useTrackNow(card: {
+  position?: number;
+  startedAt?: number;
+  duration?: number;
+  state: string;
+}): number {
   const [now, setNow] = useState(() => Date.now());
+  const active = trackTicks(card, now);
   useEffect(() => {
     if (!active) return undefined;
     setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
+    // a hidden window draws nothing; back on screen the bar jumps to the current position
+    return setVisibleInterval(() => setNow(Date.now()), 1000, { fireOnVisible: true });
   }, [active]);
   return now;
 }
@@ -93,7 +105,7 @@ type TrackCardData = Extract<BotCard, { kind: 'track' }>;
 function TrackProgress({ card, classic }: { card: TrackCardData; classic: boolean }) {
   const { send, busy, enabled } = useBotCommand();
   const [hover, setHover] = useState<number>();
-  const now = useNow(card.state === 'playing' && card.duration !== undefined);
+  const now = useTrackNow(card);
   const position = livePosition(card, now);
   const { duration } = card;
   const ratio = position !== undefined && duration ? Math.min(1, position / duration) : undefined;

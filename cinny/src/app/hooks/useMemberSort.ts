@@ -42,6 +42,15 @@ export const useMemberSortMenu = (): MemberSortItem[] =>
     []
   );
 
+/**
+ * One sort by `first`, ties broken by `then`: the same order as sorting by `then` and afterwards
+ * (stable) by `first`, in a single pass over the list.
+ */
+export const thenSort =
+  (first: MemberSortFn, then: MemberSortFn): MemberSortFn =>
+  (a, b) =>
+    first(a, b) || then(a, b);
+
 export const useMemberSort = (index: number, memberSort: MemberSortItem[]): MemberSortItem => {
   const item = memberSort[index] ?? memberSort[0];
   return item;
@@ -61,7 +70,7 @@ export const useMemberPowerSort = (
 
       return getPowerLevel(b.userId) - getPowerLevel(a.userId);
     },
-    [creators]
+    [creators, getPowerLevel]
   );
 
   return sort;
