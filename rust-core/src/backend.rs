@@ -1992,18 +1992,18 @@ async fn run_logout_with(state: &BackendState, hooks: LifecycleHooks, local_only
     let client = {
         let inner = inner_of(state)?;
         check_expected_session(&inner)?;
-        inner.client.clone()
+        // Only a server logout needs a client here. Any clone kept past this
+        // point holds the SQLite store open, and Windows cannot delete it then.
+        if local_only { None } else { inner.client.clone() }
     };
-    if !local_only {
-        if let Some(client) = client {
-            const MESSAGE: &str =
-                "The homeserver could not confirm logout. Removing this device only can leave the server session active.";
-            // Report the logout result before the desktop command times out at 60 seconds.
-            tokio::time::timeout(Duration::from_secs(45), client.matrix_auth().logout())
-                .await
-                .map_err(|_| ApiFailure::new("logout_unconfirmed", MESSAGE, true))?
-                .map_err(|error| ApiFailure::sdk("logout_unconfirmed", MESSAGE, true, &error.into()))?;
-        }
+    if let Some(client) = client {
+        const MESSAGE: &str =
+            "The homeserver could not confirm logout. Removing this device only can leave the server session active.";
+        // Report the logout result before the desktop command times out at 60 seconds.
+        tokio::time::timeout(Duration::from_secs(45), client.matrix_auth().logout())
+            .await
+            .map_err(|_| ApiFailure::new("logout_unconfirmed", MESSAGE, true))?
+            .map_err(|error| ApiFailure::sdk("logout_unconfirmed", MESSAGE, true, &error.into()))?;
     }
 
     let (_, dir) = stop_running(state).await?;
