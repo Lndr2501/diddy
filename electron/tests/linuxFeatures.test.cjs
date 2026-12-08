@@ -225,10 +225,11 @@ test('every module main.cjs loads ships in the Linux package and the Nix package
   // Windows: native process loopback and Agent Voice chord helpers built by dist:win
   assert.ok(pkg.scripts['dist:win'].includes('build:audio:win'));
   assert.ok(fs.existsSync(path.join(root, pkg.scripts['build:audio:win'].replace(/^node /, ''))));
-  assert.deepEqual(pkg.build.win.extraResources, [
-    { from: 'native/bin/diddy-system-audio.exe', to: 'diddy-system-audio.exe' },
-    { from: 'native/bin/diddy-global-shortcut.exe', to: 'diddy-global-shortcut.exe' },
-  ]);
+  for (const binary of ['diddy-system-audio.exe', 'diddy-global-shortcut.exe']) {
+    assert.ok(pkg.build.win.extraResources.some(({ from, to }) => (
+      from === `native/bin/${binary}` && to === binary
+    )));
+  }
   assert.ok(fs.readFileSync(path.join(root, 'lib/systemAudio.cjs'), 'utf8').includes("'diddy-system-audio.exe'"));
   assert.ok(fs.existsSync(path.join(root, 'native/windows-audio/Cargo.lock')));
 });

@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { systemAudioSupport } = require('../lib/systemAudio.cjs');
+const { logDir } = require('../lib/paths.cjs');
 // The Windows job installs only playwright-core (NODE_PATH); elsewhere the frontend's copy is used.
 const { chromium } = (() => {
   try {
@@ -19,7 +20,7 @@ const { chromium } = (() => {
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diddy-start-'));
-  // A private profile, so the test neither reads nor touches a real installation.
+  // Use private paths on Linux and Windows. The macOS job runs on a fresh CI runner.
   const env = {
     ...process.env,
     APPDATA: path.join(dir, 'roaming'),
@@ -28,6 +29,8 @@ const { chromium } = (() => {
     XDG_DATA_HOME: path.join(dir, 'data'),
     XDG_STATE_HOME: path.join(dir, 'state'),
   };
+  // Verify that the application resolves the binary from its own resources.
+  delete env.DIDDY_BACKEND_HELPER;
   const app = spawn(path.resolve(process.argv[2]), [...process.argv.slice(3), '--remote-debugging-port=0'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let browser;
   try {
@@ -54,6 +57,15 @@ const { chromium } = (() => {
       systemAudioUnavailable: window.__DIDDY_SYS_AUDIO_UNAVAILABLE__ ?? null,
     }));
     assert.ok(shell.invoke, 'the desktop API is missing');
+    const backendStatus = await page.evaluate(async () => {
+      try {
+        await window.__TAURI_INTERNALS__.invoke('backend_whoami');
+        return 'unexpected session';
+      } catch (error) {
+        return String(error);
+      }
+    });
+    assert.match(backendStatus, /backend not started$/, 'the packaged sidecar answers before login');
     // the system-audio bridge exists where its helper is shipped: Linux, and Windows 10 2004+ (process
     // loopback). Older Windows gets only the reason, so the page shows the option greyed out.
     const expectAudio = systemAudioSupport({ release: os.release() }).available;
@@ -73,8 +85,8 @@ const { chromium } = (() => {
       console.log('start smoke: system audio capture started and stopped');
     }
     const logFile = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('log_path'));
-    const expected = process.platform === 'win32' ? env.LOCALAPPDATA : env.XDG_STATE_HOME;
-    assert.ok(logFile.startsWith(expected), `log at ${logFile}, expected below ${expected}`);
+    const expected = path.join(logDir(env), 'app.log');
+    assert.equal(logFile, expected);
     assert.match(fs.readFileSync(logFile, 'utf8'), new RegExp(`started \\(${process.platform} `));
     console.log(`start smoke ok: ${await page.title()} ${page.url()} log=${logFile}`);
   } finally {

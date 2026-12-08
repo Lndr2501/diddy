@@ -145,9 +145,11 @@ test('packaging: macOS targets, usage strings, entitlements and the helper are c
   for (const key of ['NSMicrophoneUsageDescription', 'NSCameraUsageDescription', 'NSAudioCaptureUsageDescription']) {
     assert.ok(mac.extendInfo[key]?.length > 10, key);
   }
-  assert.deepEqual(mac.extraResources, [{ from: 'native/bin/diddy-system-audio', to: 'diddy-system-audio' }]);
+  assert.ok(mac.extraResources.some(({ from, to }) => (
+    from === 'native/bin/diddy-system-audio' && to === 'diddy-system-audio'
+  )));
   assert.equal(pkg.scripts['build:audio:mac'], 'node native/build-macos-audio.cjs');
-  assert.equal(pkg.scripts['dist:mac'], 'npm run build:audio:mac && electron-builder --mac --publish never');
+  assert.match(pkg.scripts['dist:mac'], /npm run build:audio:mac && electron-builder --mac --publish never$/);
   const entitlements = fs.readFileSync(path.join(ROOT, mac.entitlements), 'utf8');
   for (const key of ['com.apple.security.cs.allow-jit', 'com.apple.security.device.audio-input', 'com.apple.security.device.camera']) {
     assert.ok(entitlements.includes(key), key);

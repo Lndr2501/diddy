@@ -9,10 +9,10 @@ on:
   workflow_dispatch:
   workflow_call:
   pull_request:
-    paths: ["electron/**", "cinny/**", "config.json", ".github/workflows/windows.yml"]
+    paths: ["electron/**", "rust-core/**", "cinny/**", "config.json", ".github/workflows/windows.yml"]
   push:
     branches: [main]
-    paths: ["electron/**", "cinny/**", "config.json", ".github/workflows/windows.yml", ".github/scripts/stamp-version.sh"]
+    paths: ["electron/**", "rust-core/**", "cinny/**", "config.json", ".github/workflows/windows.yml", ".github/scripts/stamp-version.sh"]
 # Own group name: as a called workflow github.workflow is the caller's name, and the release
 # workflow's other jobs must not cancel this one. Tag runs are never cancelled.
 concurrency:
@@ -77,11 +77,15 @@ jobs:
         with:
           name: windows-frontend
           path: cinny/dist
-      - name: Cache the system-audio helper's Rust dependencies
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies for the native helpers
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: electron/native/windows-audio -> target
-          key: windows-audio
+          workspaces: |
+            electron/native/windows-audio -> target
+            rust-core -> target
+          key: windows-electron-package
       - name: Install Electron and packaging dependencies
         run: cd electron && npm ci --no-audit --no-fund
       - name: Run Electron tests
@@ -105,12 +109,15 @@ jobs:
           test -s electron/dist/win-unpacked/resources/app.asar
           test -s electron/dist/win-unpacked/resources/frontend/index.html
           test -s electron/dist/win-unpacked/resources/app-icons/pink.png
-          # the Linux capture helpers are not part of the Windows build, the Windows one is. Exact
-          # names from the directory listing: Git Bash's `test -e x` also matches `x.exe`.
-          ls electron/dist/win-unpacked/resources
-          if ls electron/dist/win-unpacked/resources | grep -qxE 'diddy-system-audio|diddy-global-shortcut'; then exit 1; fi
+          # Check exact file names: Git Bash's `test -e x` also matches `x.exe`.
+          for resource in electron/dist/win-unpacked/resources/*; do
+            case "${resource##*/}" in
+              diddy-system-audio|diddy-global-shortcut|diddy-backend) exit 1 ;;
+            esac
+          done
           test -s electron/dist/win-unpacked/resources/diddy-system-audio.exe
           test -s electron/dist/win-unpacked/resources/diddy-global-shortcut.exe
+          test -s electron/dist/win-unpacked/resources/diddy-backend.exe
       - name: Probe the packaged system-audio helper
         run: |
           # Process loopback needs the Windows audio service; server runners may have it stopped.

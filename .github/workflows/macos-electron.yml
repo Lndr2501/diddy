@@ -1,0 +1,92 @@
+name: macOS Electron
+# Candidate packages for verifying the Electron shell alongside the current Tauri release.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "electron/**"
+      - "rust-core/**"
+      - "cinny/**"
+      - "config.json"
+      - "src-tauri/app-icons/**"
+      - "src-tauri/icons/**"
+      - ".github/workflows/macos-electron.yml"
+
+concurrency:
+  group: macos-electron-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      HUSKY: "0"
+      CARGO_BUILD_JOBS: "2"
+      NODE_OPTIONS: --max_old_space_size=4096
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: |
+            cinny/package-lock.json
+            electron/package-lock.json
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies for the native helpers
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            rust-core -> target
+            electron/native/macos-audio -> target
+          key: macos-electron-package
+      - name: Build the frontend
+        run: |
+          cp config.json cinny/config.json
+          cd cinny
+          npm ci --no-audit --no-fund
+          nice -n 19 npm run build
+      - name: Build the Intel and Apple Silicon packages
+        env:
+          # Ad hoc signature for launching the candidates. This workflow has no signing credentials.
+          CSC_FOR_PULL_REQUEST: "true"
+        run: |
+          cd electron
+          npm ci --no-audit --no-fund
+          nice -n 19 npm run dist:mac -- -c.mac.identity=- -c.mac.hardenedRuntime=false
+      - name: Verify the sidecar in both packaged apps
+        run: |
+          for arch in arm64 x64; do
+            if [ "$arch" = x64 ]; then folder=mac; else folder=mac-arm64; fi
+            resources="electron/dist/$folder/Diddy.app/Contents/Resources"
+            test -s "$resources/frontend/index.html"
+            test -x "$resources/diddy-system-audio"
+            test -x "$resources/diddy-backend"
+            lipo "$resources/diddy-backend" -verify_arch arm64 x86_64
+            DIDDY_BACKEND_HELPER="$PWD/$resources/diddy-backend" node --test electron/tests/rustBackend.test.cjs
+            test -s electron/dist/Diddy_*_"$arch".dmg
+          done
+      - name: Start the packaged app on the runner
+        run: |
+          case "$(node -p 'process.arch')" in
+            arm64) folder=mac-arm64 ;;
+            x64) folder=mac ;;
+            *) exit 1 ;;
+          esac
+          nice -n 19 node electron/tests/start-smoke.cjs "electron/dist/$folder/Diddy.app/Contents/MacOS/Diddy"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-electron-candidate
+          path: |
+            electron/dist/*.dmg
+            electron/dist/*.zip
+          if-no-files-found: error
