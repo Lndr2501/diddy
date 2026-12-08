@@ -11,7 +11,9 @@ import {
   Spinner,
 } from 'folds';
 import { MatrixError } from 'matrix-js-sdk';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { useNativeRoomListStore } from '../../hooks/useNativeRoomList';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../utils/keyboard';
 import { leaveRoom as leaveRoomAndSync } from '../../utils/leaveRoom';
@@ -27,12 +29,20 @@ type LeaveSpacePromptProps = {
 
 export function LeaveSpacePrompt({ roomId, onDone, onCancel }: LeaveSpacePromptProps) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeStore = useNativeRoomListStore();
+  const mx = useMatrixClientOptional();
 
-  const [leaveState, leaveRoom] = useAsyncCallback<undefined, MatrixError, []>(
+  const [leaveState, leaveRoom] = useAsyncCallback<undefined, Error | MatrixError, []>(
     useCallback(async () => {
+      if (nativeSession) {
+        if (!nativeStore) throw new Error('Native room list is not ready');
+        await nativeStore.leaveRoom(roomId);
+        return;
+      }
+      if (!mx) throw new Error('MatrixClient not initialized!');
       await leaveRoomAndSync(mx, roomId);
-    }, [mx, roomId])
+    }, [nativeSession, nativeStore, mx, roomId])
   );
 
   const handleLeave = () => {

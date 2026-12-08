@@ -17,10 +17,22 @@ import { useCreateSelected } from '../../../hooks/router/useCreateSelected';
 import { JoinAddressPrompt } from '../../../components/join-address-prompt';
 import { _RoomSearchParams } from '../../paths';
 import { useTranslation } from 'react-i18next';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import {
+  useNativeRoomListState,
+  useNativeRoomListStore,
+} from '../../../hooks/useNativeRoomList';
+import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
+import { resolveRoomIdFromAlias } from '../../../../client/nativeRoomListStore';
+import { isRoomAlias } from '../../../utils/matrix';
 
 export function CreateTab() {
   const { t } = useTranslation();
   const createSelected = useCreateSelected();
+  const nativeSession = useNativeSession();
+  const nativeStore = useNativeRoomListStore();
+  const nativeState = useNativeRoomListState();
+  const { navigateRoom, navigateSpace } = useRoomNavigate();
 
   const navigate = useNavigate();
   const [menuCords, setMenuCords] = useState<RectCords>();
@@ -118,6 +130,31 @@ export function CreateTab() {
                 onCancel={() => setJoinAddress(false)}
                 onOpen={(roomIdOrAlias, viaServers) => {
                   setJoinAddress(false);
+                  if (nativeSession && nativeStore) {
+                    const existingId =
+                      nativeState && isRoomAlias(roomIdOrAlias)
+                        ? resolveRoomIdFromAlias(nativeState.roomsById, roomIdOrAlias)
+                        : nativeState?.roomsById[roomIdOrAlias]?.roomId;
+                    if (existingId) {
+                      if (nativeState?.roomsById[existingId]?.isSpace) {
+                        navigateSpace(existingId);
+                      } else {
+                        navigateRoom(existingId);
+                      }
+                      return;
+                    }
+                    nativeStore
+                      .joinRoom(roomIdOrAlias)
+                      .then((joinedId) => {
+                        if (nativeStore.getState().roomsById[joinedId]?.isSpace) {
+                          navigateSpace(joinedId);
+                        } else {
+                          navigateRoom(joinedId);
+                        }
+                      })
+                      .catch(() => undefined);
+                    return;
+                  }
                   const path = getSpacePath(roomIdOrAlias);
                   navigate(
                     viaServers

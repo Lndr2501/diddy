@@ -90,6 +90,17 @@ import * as css from './Space.css';
 import { useDirectRooms } from '../direct/useDirectRooms';
 import { factoryRoomIdByActivity } from '../../../utils/sort';
 import { useTranslation } from 'react-i18next';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import {
+  useNativeRoomAdapter,
+  useNativeRoomListState,
+  useNativeRoomListStore,
+} from '../../../hooks/useNativeRoomList';
+import {
+  buildSpaceJoinedHierarchy,
+  canonicalAliasOrRoomId,
+  getAllAncestors,
+} from '../../../../client/nativeRoomListStore';
 
 type SpaceMenuProps = {
   room: Room;
@@ -459,7 +470,7 @@ function SpaceDirects({
   );
 }
 
-export function Space() {
+function JsSpace() {
   const { t } = useTranslation();
   const mx = useMatrixClient();
   const space = useSpace();
@@ -646,4 +657,411 @@ export function Space() {
       </PageNavContent>
     </PageNav>
   );
+}
+
+const NativeSpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ room, requestClose }, ref) => {
+  const { t } = useTranslation();
+  const store = useNativeRoomListStore();
+  const nativeState = useNativeRoomListState();
+  const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+  const [invitePrompt, setInvitePrompt] = useState(false);
+
+  const allChild = useMemo(() => {
+    if (!nativeState) return [];
+    const result: string[] = [];
+    Object.values(nativeState.roomsById).forEach((candidate) => {
+      if (candidate.isSpace) return;
+      if (getAllAncestors(nativeState.roomToParents, candidate.roomId).has(room.roomId)) {
+        result.push(candidate.roomId);
+      }
+    });
+    return result;
+  }, [nativeState, room.roomId]);
+
+  const unread = useRoomsUnread(allChild, roomToUnreadAtom);
+
+  const handleMarkAsRead = () => {
+    allChild.forEach((childRoomId) => {
+      store?.markAsRead(childRoomId, hideActivity).catch(() => undefined);
+    });
+    requestClose();
+  };
+
+  const handleCopyLink = () => {
+    const roomIdOrAlias = nativeState
+      ? canonicalAliasOrRoomId(nativeState.roomsById, room.roomId)
+      : room.roomId;
+    copyToClipboard(getMatrixToRoom(roomIdOrAlias));
+    requestClose();
+  };
+
+  return (
+    <Menu ref={ref} style={{ maxWidth: toRem(200), width: '100vw' }}>
+      <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+        {invitePrompt && room && (
+          <InviteUserPrompt
+            room={room}
+            requestClose={() => {
+              setInvitePrompt(false);
+              requestClose();
+            }}
+          />
+        )}
+        <MenuItem
+          onClick={handleMarkAsRead}
+          size="300"
+          after={<Icon size="100" src={Icons.CheckTwice} />}
+          radii="300"
+          disabled={!unread}
+        >
+          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+            {t('nav.space.markAsRead')}
+          </Text>
+        </MenuItem>
+      </Box>
+      <Line variant="Surface" size="300" />
+      <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+        <MenuItem
+          onClick={() => setInvitePrompt(true)}
+          variant="Primary"
+          fill="None"
+          size="300"
+          after={<Icon size="100" src={Icons.UserPlus} />}
+          radii="300"
+          aria-pressed={invitePrompt}
+        >
+          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+            {t('nav.space.invite')}
+          </Text>
+        </MenuItem>
+        <MenuItem
+          onClick={handleCopyLink}
+          size="300"
+          after={<Icon size="100" src={Icons.Link} />}
+          radii="300"
+        >
+          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+            {t('nav.space.copyLink')}
+          </Text>
+        </MenuItem>
+      </Box>
+      <Line variant="Surface" size="300" />
+      <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+        <UseStateProvider initial={false}>
+          {(promptLeave, setPromptLeave) => (
+            <>
+              <MenuItem
+                onClick={() => setPromptLeave(true)}
+                variant="Critical"
+                fill="None"
+                size="300"
+                after={<Icon size="100" src={Icons.ArrowGoLeft} />}
+                radii="300"
+                aria-pressed={promptLeave}
+              >
+                <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                  {t('nav.space.leaveSpace')}
+                </Text>
+              </MenuItem>
+              {promptLeave && (
+                <LeaveSpacePrompt
+                  roomId={room.roomId}
+                  onDone={requestClose}
+                  onCancel={() => setPromptLeave(false)}
+                />
+              )}
+            </>
+          )}
+        </UseStateProvider>
+      </Box>
+    </Menu>
+  );
+});
+
+function NativeSpaceHeader() {
+  const { t } = useTranslation();
+  const space = useSpace();
+  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+
+  const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    const cords = evt.currentTarget.getBoundingClientRect();
+    setMenuAnchor((currentState) => (currentState ? undefined : cords));
+  };
+
+  return (
+    <>
+      <PageNavHeader>
+        <Box alignItems="Center" grow="Yes" gap="300">
+          <Box grow="Yes" alignItems="Center" gap="100">
+            <Text size="H4" className={pageCss.PageNavHeaderTitle} truncate>
+              {space.name}
+            </Text>
+            <Icon src={Icons.ChevronBottom} size="50" style={{ opacity: config.opacity.P300 }} />
+          </Box>
+          <Box shrink="No">
+            <IconButton
+              className={pageCss.PageNavHeaderButton}
+              aria-pressed={!!menuAnchor}
+              aria-label={t('nav.space.moreOptions')}
+              variant="Background"
+              radii="300"
+              onClick={handleOpenMenu}
+            >
+              <Icon src={Icons.VerticalDots} size="200" />
+            </IconButton>
+          </Box>
+        </Box>
+      </PageNavHeader>
+      {menuAnchor && (
+        <PopOut
+          anchor={menuAnchor}
+          position="Bottom"
+          align="End"
+          offset={6}
+          content={
+            <FocusTrap
+              focusTrapOptions={{
+                initialFocus: false,
+                returnFocusOnDeactivate: false,
+                onDeactivate: () => setMenuAnchor(undefined),
+                clickOutsideDeactivates: true,
+                isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                escapeDeactivates: stopPropagation,
+              }}
+            >
+              <NativeSpaceMenu room={space} requestClose={() => setMenuAnchor(undefined)} />
+            </FocusTrap>
+          }
+        />
+      )}
+    </>
+  );
+}
+
+function NativeSpaceDirects({
+  spaceId,
+  spaceIdOrAlias,
+  hiddenRoomIds,
+}: {
+  spaceId: string;
+  spaceIdOrAlias: string;
+  hiddenRoomIds: ReadonlySet<string>;
+}) {
+  const { t } = useTranslation();
+  const nativeState = useNativeRoomListState();
+  const getRoomAdapter = useNativeRoomAdapter();
+  const unreadIds = useUnreadRoomIds(roomToUnreadAtom);
+  const selectedRoomId = useSelectedRoom();
+  const notificationPreferences = useRoomsNotificationPreferencesContext();
+  const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
+  const categoryId = makeNavCategoryId(spaceId, DIRECTS_CATEGORY);
+  const closed = closedCategories.has(categoryId);
+  const handleCategoryClick = useCategoryHandler(setClosedCategories, (id) =>
+    closedCategories.has(id)
+  );
+
+  const directs = useMemo(() => (nativeState ? [...nativeState.directIds] : []), [nativeState]);
+  const roomIds = useMemo(() => {
+    const filtered = directs.filter((rId) => !hiddenRoomIds.has(rId));
+    return closed ? filtered.filter((rId) => unreadIds.has(rId) || rId === selectedRoomId) : filtered;
+  }, [directs, hiddenRoomIds, closed, unreadIds, selectedRoomId]);
+
+  if (directs.length === 0) return null;
+  return (
+    <NavCategory data-space-directs>
+      <div style={{ paddingTop: config.space.S400 }}>
+        <NavCategoryHeader>
+          <RoomNavCategoryButton
+            data-category-id={categoryId}
+            onClick={handleCategoryClick}
+            closed={closed}
+          >
+            {t('nav.space.directMessages')}
+          </RoomNavCategoryButton>
+        </NavCategoryHeader>
+      </div>
+      {roomIds.map((roomId) => {
+        const room = getRoomAdapter(roomId);
+        if (!room) return null;
+        return (
+          <RoomNavItem
+            key={roomId}
+            room={room}
+            selected={selectedRoomId === roomId}
+            showAvatar
+            direct
+            linkPath={getSpaceRoomPath(spaceIdOrAlias, roomId)}
+            notificationMode={getRoomNotificationMode(notificationPreferences, roomId)}
+          />
+        );
+      })}
+    </NavCategory>
+  );
+}
+
+function NativeSpace() {
+  const { t } = useTranslation();
+  const nativeState = useNativeRoomListState();
+  const getRoomAdapter = useNativeRoomAdapter();
+  const space = useSpace();
+  useNavToActivePathMapper(space.roomId);
+  const spaceIdOrAlias = space.roomId;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const mDirects = useAtomValue(mDirectAtom);
+  const unreadIds = useUnreadRoomIds(roomToUnreadAtom);
+  const notificationPreferences = useRoomsNotificationPreferencesContext();
+
+  const selectedRoomId = useSelectedRoom();
+  const lobbySelected = useSpaceLobbySelected(spaceIdOrAlias);
+  const searchSelected = useSpaceSearchSelected(spaceIdOrAlias);
+
+  const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
+  const [directsInSpaces] = useSetting(settingsAtom, 'showDirectsInSpaces');
+
+  const hierarchy = useMemo(() => {
+    if (!nativeState) return [];
+    return buildSpaceJoinedHierarchy(
+      space.roomId,
+      nativeState,
+      (parentId, roomId) => {
+        if (!closedCategories.has(makeNavCategoryId(space.roomId, parentId))) {
+          return false;
+        }
+        return !(unreadIds.has(roomId) || roomId === selectedRoomId);
+      },
+      (sId) => closedCategories.has(makeNavCategoryId(space.roomId, sId))
+    );
+  }, [nativeState, space.roomId, closedCategories, unreadIds, selectedRoomId]);
+
+  const virtualizer = useVirtualizer({
+    count: hierarchy.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 38,
+    overscan: 10,
+  });
+
+  const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
+    closedCategories.has(categoryId)
+  );
+
+  const getToLink = (roomId: string) => getSpaceRoomPath(spaceIdOrAlias, roomId);
+
+  const hierarchyRoomIds = useMemo(
+    () => new Set(hierarchy.map((item) => item.roomId)),
+    [hierarchy]
+  );
+
+  return (
+    <PageNav>
+      <NativeSpaceHeader />
+      <PageNavContent scrollRef={scrollRef}>
+        <Box direction="Column" gap="300">
+          <Box gap="100" className={css.QuickRow}>
+            <NavItem
+              className={css.QuickItem}
+              variant="Background"
+              radii="400"
+              aria-selected={lobbySelected}
+            >
+              <NavLink to={getSpaceLobbyPath(spaceIdOrAlias)}>
+                <NavItemContent>
+                  <Box as="span" grow="Yes" alignItems="Center" justifyContent="Center" gap="200">
+                    <Icon src={Icons.Flag} size="100" filled={lobbySelected} />
+                    <Text as="span" size="T300" truncate>
+                      {t('nav.space.lobby')}
+                    </Text>
+                  </Box>
+                </NavItemContent>
+              </NavLink>
+            </NavItem>
+            <NavItem
+              className={css.QuickItem}
+              variant="Background"
+              radii="400"
+              aria-selected={searchSelected}
+            >
+              <NavLink to={getSpaceSearchPath(spaceIdOrAlias)}>
+                <NavItemContent>
+                  <Box as="span" grow="Yes" alignItems="Center" justifyContent="Center" gap="200">
+                    <Icon src={Icons.Search} size="100" filled={searchSelected} />
+                    <Text as="span" size="T300" truncate>
+                      {t('nav.space.search')}
+                    </Text>
+                  </Box>
+                </NavItemContent>
+              </NavLink>
+            </NavItem>
+          </Box>
+          <NavCategory
+            style={{
+              height: virtualizer.getTotalSize(),
+              position: 'relative',
+            }}
+          >
+            {virtualizer.getVirtualItems().map((vItem) => {
+              const { roomId } = hierarchy[vItem.index] ?? {};
+              const room = getRoomAdapter(roomId);
+              if (!room) return null;
+
+              if (room.isSpaceRoom()) {
+                const categoryId = makeNavCategoryId(space.roomId, roomId);
+                return (
+                  <VirtualTile
+                    virtualItem={vItem}
+                    key={vItem.index}
+                    ref={virtualizer.measureElement}
+                  >
+                    <div style={{ paddingTop: vItem.index === 0 ? undefined : config.space.S400 }}>
+                      <NavCategoryHeader>
+                        <RoomNavCategoryButton
+                          data-category-id={categoryId}
+                          onClick={handleCategoryClick}
+                          closed={closedCategories.has(categoryId)}
+                        >
+                          {roomId === space.roomId ? t('nav.space.rooms') : room.name}
+                        </RoomNavCategoryButton>
+                      </NavCategoryHeader>
+                    </div>
+                  </VirtualTile>
+                );
+              }
+
+              return (
+                <VirtualTile
+                  virtualItem={vItem}
+                  key={`${vItem.index}:${roomId}`}
+                  ref={virtualizer.measureElement}
+                >
+                  <RoomNavItem
+                    room={room}
+                    selected={selectedRoomId === roomId}
+                    showAvatar={mDirects.has(roomId)}
+                    direct={mDirects.has(roomId)}
+                    linkPath={getToLink(roomId)}
+                    notificationMode={getRoomNotificationMode(notificationPreferences, room.roomId)}
+                  />
+                </VirtualTile>
+              );
+            })}
+          </NavCategory>
+          {directsInSpaces && (
+            <NativeSpaceDirects
+              spaceId={space.roomId}
+              spaceIdOrAlias={spaceIdOrAlias}
+              hiddenRoomIds={hierarchyRoomIds}
+            />
+          )}
+        </Box>
+      </PageNavContent>
+    </PageNav>
+  );
+}
+
+export function Space() {
+  const nativeSession = useNativeSession();
+  if (nativeSession) {
+    return <NativeSpace />;
+  }
+  return <JsSpace />;
 }

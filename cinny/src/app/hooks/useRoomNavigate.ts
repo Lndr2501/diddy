@@ -8,7 +8,8 @@ import {
   getSpacePath,
   getSpaceRoomPath,
 } from '../pages/pathUtils';
-import { useMatrixClient } from './useMatrixClient';
+import { useMatrixClientOptional } from './useMatrixClient';
+import { useNativeSession } from './useMatrixSession';
 import { getOrphanParents, guessPerfectParent } from '../utils/room';
 import { roomToParentsAtom } from '../state/room/roomToParents';
 import { mDirectAtom } from '../state/mDirectList';
@@ -18,23 +19,33 @@ import { useSetting } from '../state/hooks/settings';
 
 export const useRoomNavigate = () => {
   const navigate = useNavigate();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const mx = useMatrixClientOptional();
   const roomToParents = useAtomValue(roomToParentsAtom);
   const mDirects = useAtomValue(mDirectAtom);
   const spaceSelectedId = useSelectedSpace();
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
 
+  const resolveIdOrAlias = useCallback(
+    (roomId: string): string => {
+      // Native room routes (NativeRoomRoute.tsx) take the room id directly.
+      if (nativeSession) return roomId;
+      return mx ? getCanonicalAliasOrRoomId(mx, roomId) : roomId;
+    },
+    [nativeSession, mx]
+  );
+
   const navigateSpace = useCallback(
     (roomId: string) => {
-      const roomIdOrAlias = getCanonicalAliasOrRoomId(mx, roomId);
+      const roomIdOrAlias = resolveIdOrAlias(roomId);
       navigate(getSpacePath(roomIdOrAlias));
     },
-    [mx, navigate]
+    [resolveIdOrAlias, navigate]
   );
 
   const navigateRoom = useCallback(
     (roomId: string, eventId?: string, opts?: NavigateOptions) => {
-      const roomIdOrAlias = getCanonicalAliasOrRoomId(mx, roomId);
+      const roomIdOrAlias = resolveIdOrAlias(roomId);
       const openSpaceTimeline = developerTools && spaceSelectedId === roomId;
 
       const orphanParents = openSpaceTimeline ? [roomId] : getOrphanParents(roomToParents, roomId);
@@ -42,11 +53,13 @@ export const useRoomNavigate = () => {
         let parentSpace: string;
         if (spaceSelectedId && orphanParents.includes(spaceSelectedId)) {
           parentSpace = spaceSelectedId;
-        } else {
+        } else if (!nativeSession && mx) {
           parentSpace = guessPerfectParent(mx, roomId, orphanParents) ?? orphanParents[0];
+        } else {
+          parentSpace = orphanParents[0];
         }
 
-        const pSpaceIdOrAlias = getCanonicalAliasOrRoomId(mx, parentSpace);
+        const pSpaceIdOrAlias = resolveIdOrAlias(parentSpace);
 
         navigate(
           getSpaceRoomPath(pSpaceIdOrAlias, openSpaceTimeline ? roomId : roomIdOrAlias, eventId),
@@ -62,7 +75,16 @@ export const useRoomNavigate = () => {
 
       navigate(getHomeRoomPath(roomIdOrAlias, eventId), opts);
     },
-    [mx, navigate, spaceSelectedId, roomToParents, mDirects, developerTools]
+    [
+      resolveIdOrAlias,
+      nativeSession,
+      mx,
+      navigate,
+      spaceSelectedId,
+      roomToParents,
+      mDirects,
+      developerTools,
+    ]
   );
 
   return {

@@ -7,6 +7,7 @@ import * as css from './style.css';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { UserPanel } from '../user-panel/UserPanel';
 import { CallPanel } from '../call-panel/CallPanel';
+import { useNativeSession } from '../../hooks/useMatrixSession';
 
 type PageRootProps = {
   nav: ReactNode;
@@ -37,9 +38,10 @@ type ClientDrawerLayoutProps = {
 };
 export function PageNav({ size, children }: ClientDrawerLayoutProps & css.PageNavVariants) {
   const screenSize = useScreenSizeContext();
+  const nativeSession = useNativeSession();
   const isMobile = screenSize === ScreenSize.Mobile;
   // size 300 is the compact variant used by settings dialogs: no user panel there.
-  const showUserPanel = size !== '300';
+  const showUserPanel = size !== '300' && !nativeSession;
 
   return (
     <Box

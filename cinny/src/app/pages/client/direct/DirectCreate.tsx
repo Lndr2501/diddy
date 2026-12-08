@@ -1,7 +1,10 @@
 import React, { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Box, Icon, IconButton, Icons, Scroll } from 'folds';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import { useNativeRoomListState } from '../../../hooks/useNativeRoomList';
+import { findDmRoomForUser } from '../../../../client/nativeRoomListStore';
 import { getDirectCreateSearchParams } from '../../pathSearchParam';
 import { getDirectRoomPath } from '../../pathUtils';
 import { getDMRoomFor } from '../../../utils/matrix';
@@ -21,7 +24,9 @@ import { useTranslation } from 'react-i18next';
 
 export function DirectCreate() {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeState = useNativeRoomListState();
+  const mx = useMatrixClientOptional();
   const screenSize = useScreenSizeContext();
 
   const navigate = useNavigate();
@@ -32,12 +37,18 @@ export function DirectCreate() {
 
   useEffect(() => {
     if (userId) {
-      const roomId = getDMRoomFor(mx, userId)?.roomId;
+      const roomId = nativeSession
+        ? nativeState
+          ? findDmRoomForUser(nativeState.mDirectContent, nativeState.roomsById, userId)
+          : undefined
+        : mx
+          ? getDMRoomFor(mx, userId)?.roomId
+          : undefined;
       if (roomId && directs.includes(roomId)) {
         navigate(getDirectRoomPath(roomId), { replace: true });
       }
     }
-  }, [mx, navigate, directs, userId]);
+  }, [nativeSession, nativeState, mx, navigate, directs, userId]);
 
   return (
     <Page>

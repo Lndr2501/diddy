@@ -1,10 +1,19 @@
 import React, { ReactNode, useState } from 'react';
 import { Box, Button, Icon, Icons, Text, config } from 'folds';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useMatch } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { TitleBar, useHasCustomTitleBar } from '../../../components/titlebar';
 import * as titleBarCss from '../../../components/titlebar/TitleBar.css';
+import { PageRoot } from '../../../components/page';
 import { useNativeSession } from '../../../hooks/useMatrixSession';
+import {
+  NativeRoomListProvider,
+  useNativeRoomAdapter,
+  useNativeRoomListState,
+} from '../../../hooks/useNativeRoomList';
+import { CapabilitiesProvider } from '../../../hooks/useCapabilities';
+import { SpaceProvider } from '../../../hooks/useSpace';
+import { resolveRoomIdFromAlias } from '../../../../client/nativeRoomListStore';
 import { leaveNativeBackend } from '../../../../client/nativeBackend';
 import { extractRoomIdFromPath } from '../../../../client/nativeRoomSettings';
 import { Modal500 } from '../../../components/Modal500';
@@ -17,6 +26,14 @@ import { useSettingsSync } from '../../../plugins/diddy/useSettingsSync';
 import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
+import { ClientInitStorageAtom } from '../ClientInitStorageAtom';
+import { SidebarNav } from '../SidebarNav';
+import { Home } from '../home';
+import { Inbox } from '../inbox';
+import { Space } from '../space';
+import { isRoomAlias } from '../../../utils/matrix';
+
+const EMPTY_CAPABILITIES = {};
 
 function NativeSettingsSync() {
   useSettingsSync();
@@ -104,6 +121,59 @@ function NativeBar({
   );
 }
 
+/**
+ * Keeps the active area's room list (Home, Space, or Inbox) mounted alongside `<Outlet />` so
+ * navigating into a room route (`nativeRoomRoutes.tsx`) keeps the sidebar and room list visible.
+ */
+function NativeNavigationBody({ children }: { children: ReactNode }) {
+  const nativeState = useNativeRoomListState();
+  const getRoomAdapter = useNativeRoomAdapter();
+
+  const homeMatch = useMatch('/home/*');
+  const directMatch = useMatch('/direct/*');
+  const inboxMatch = useMatch('/inbox/*');
+  const exploreMatch = useMatch('/explore/*');
+  const createMatch = useMatch('/create/*');
+  const spaceMatch = useMatch('/:spaceIdOrAlias/*');
+
+  let areaNav: ReactNode = null;
+  if (homeMatch || directMatch) {
+    areaNav = <Home />;
+  } else if (inboxMatch) {
+    areaNav = <Inbox />;
+  } else if (!exploreMatch && !createMatch) {
+    const rawSpace = spaceMatch?.params.spaceIdOrAlias;
+    if (rawSpace && nativeState) {
+      const decoded = decodeURIComponent(rawSpace);
+      const resolvedId = isRoomAlias(decoded)
+        ? resolveRoomIdFromAlias(nativeState.roomsById, decoded)
+        : decoded;
+      const spaceRoom =
+        resolvedId && nativeState.spaceIds.includes(resolvedId)
+          ? getRoomAdapter(resolvedId)
+          : undefined;
+      if (spaceRoom) {
+        areaNav = (
+          <SpaceProvider key={spaceRoom.roomId} value={spaceRoom}>
+            <Space />
+          </SpaceProvider>
+        );
+      }
+    } else if (!rawSpace) {
+      areaNav = <Home />;
+    }
+  }
+
+  return (
+    <Box grow="Yes">
+      <Box shrink="No">
+        <SidebarNav />
+      </Box>
+      <Box grow="Yes">{areaNav ? <PageRoot nav={areaNav}>{children}</PageRoot> : children}</Box>
+    </Box>
+  );
+}
+
 /** The shell around the native routes: a bar with Settings/Members/Room Settings, and the routed area below. */
 export function NativeClientLayout({ children }: { children: ReactNode }) {
   const hasTitleBar = useHasCustomTitleBar();
@@ -125,7 +195,7 @@ export function NativeClientLayout({ children }: { children: ReactNode }) {
         />
         <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
           <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
-            {children}
+            {session ? <NativeNavigationBody>{children}</NativeNavigationBody> : children}
           </Box>
           {session && activeRoomId && membersOpen && (
             <NativeMembersDrawer
@@ -145,12 +215,23 @@ export function NativeClientLayout({ children }: { children: ReactNode }) {
       <UserRoomProfileRenderer />
     </ClientRoomsNotificationPreferences>
   );
-  if (!hasTitleBar) return <Box grow="Yes">{content}</Box>;
+  // The room list store and the providers the shared lists expect wrap everything, so settings,
+  // drawers and the room view see the same native rooms.
+  const body = session ? (
+    <NativeRoomListProvider session={session}>
+      <ClientInitStorageAtom>
+        <CapabilitiesProvider value={EMPTY_CAPABILITIES}>{content}</CapabilitiesProvider>
+      </ClientInitStorageAtom>
+    </NativeRoomListProvider>
+  ) : (
+    content
+  );
+  if (!hasTitleBar) return <Box grow="Yes">{body}</Box>;
   return (
     <Box grow="Yes" direction="Column">
       <TitleBar />
       <Box grow="Yes" className={titleBarCss.ClientLayoutContent}>
-        {content}
+        {body}
       </Box>
     </Box>
   );

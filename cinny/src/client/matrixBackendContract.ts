@@ -14,6 +14,8 @@
  *   filed under (homeserver URL + Matrix user ID, normalized).
  */
 
+import type { BackendRoomEphemeral } from './backendSyncLoop';
+
 /** Which client implementation drives the session. */
 export type BackendKind = 'js' | 'rust';
 
@@ -84,6 +86,8 @@ export type MatrixBackendEvent =
       /** Rooms that got an invite / that were left in this sync (sidecar). */
       invitedRoomIds?: string[];
       leftRoomIds?: string[];
+      /** Typing and read receipt updates in this sync (sidecar). */
+      ephemeral?: BackendRoomEphemeral[];
     }
   /** New room keys arrived: undecryptable messages in these rooms may decrypt now. */
   | { type: 'room_keys'; roomIds: string[] }

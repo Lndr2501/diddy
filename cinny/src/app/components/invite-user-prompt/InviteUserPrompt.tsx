@@ -28,6 +28,7 @@ import {
 import { Room } from 'matrix-js-sdk';
 import { isKeyHotkey } from 'is-hotkey';
 import FocusTrap from 'focus-trap-react';
+import { useTranslation } from 'react-i18next';
 import { SheetHeader } from '../sheet';
 import * as sheetCss from '../sheet/Sheet.css';
 import { stopPropagation } from '../../utils/keyboard';
@@ -37,11 +38,11 @@ import { Membership } from '../../../types/matrix/room';
 import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearch';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
 import { useNativeSession } from '../../hooks/useMatrixSession';
+import { useNativeRoomListStore } from '../../hooks/useNativeRoomList';
 import { BreakWord } from '../../styles/Text.css';
 import { useAlive } from '../../hooks/useAlive';
-import { useTranslation } from 'react-i18next';
 import type { NativeSession } from '../../../client/nativeSession';
 import { inviteNativeMember } from '../../../client/nativeRoomSettings';
 import { formatNativeError } from '../../../client/nativeErrorText';
@@ -175,7 +176,9 @@ type InviteUserProps = {
 };
 function JsInviteUserPrompt({ room, requestClose }: InviteUserProps) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeStore = useNativeRoomListStore();
+  const mx = useMatrixClientOptional();
   const alive = useAlive();
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -202,9 +205,15 @@ function JsInviteUserPrompt({ room, requestClose }: InviteUserProps) {
   const [inviteState, invite] = useAsyncCallback<void, Error, [string, string | undefined]>(
     useCallback(
       async (userId, reason) => {
+        if (nativeSession) {
+          if (!nativeStore) throw new Error('Native room list is not ready');
+          await nativeStore.inviteUser(room.roomId, userId);
+          return;
+        }
+        if (!mx) throw new Error('MatrixClient not initialized!');
         await mx.invite(room.roomId, userId, reason);
       },
-      [mx, room]
+      [nativeSession, nativeStore, mx, room]
     )
   );
 
@@ -409,16 +418,16 @@ function JsInviteUserPrompt({ room, requestClose }: InviteUserProps) {
   );
 }
 
-export function InviteUserPrompt(props: InviteUserProps) {
+export function InviteUserPrompt({ room, requestClose }: InviteUserProps) {
   const nativeSession = useNativeSession();
   if (nativeSession) {
     return (
       <NativeInviteUserPrompt
-        roomId={props.room.roomId}
+        roomId={room.roomId}
         session={nativeSession}
-        requestClose={props.requestClose}
+        requestClose={requestClose}
       />
     );
   }
-  return <JsInviteUserPrompt {...props} />;
+  return <JsInviteUserPrompt room={room} requestClose={requestClose} />;
 }

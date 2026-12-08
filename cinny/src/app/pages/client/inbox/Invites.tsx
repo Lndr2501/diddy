@@ -69,6 +69,14 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useTranslation } from 'react-i18next';
 import { translate } from '../../../i18n';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import {
+  useNativeAvatarUrl,
+  useNativeRoomListState,
+  useNativeRoomListStore,
+} from '../../../hooks/useNativeRoomList';
+import { inviteDisplayName } from '../../../../client/nativeRoomListStore';
+import type { BackendInvite } from '../../../../client/rustBackend';
 
 const COMPACT_CARD_WIDTH = 548;
 
@@ -702,7 +710,7 @@ function SpamInvites({
   );
 }
 
-export function Invites() {
+function JsInvites() {
   const { t } = useTranslation();
   const mx = useMatrixClient();
   const useAuthentication = useMediaAuthentication();
@@ -833,4 +841,242 @@ export function Invites() {
       </Box>
     </Page>
   );
+}
+
+function NativeInviteCard({
+  invite,
+  compact,
+  onNavigate,
+}: {
+  invite: BackendInvite;
+  compact?: boolean;
+  onNavigate: (roomId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const store = useNativeRoomListStore();
+  const roomName = inviteDisplayName(invite);
+  const avatarSrc = useNativeAvatarUrl(invite.avatarUrl, 96);
+
+  const [joinState, join] = useAsyncCallback<void, Error, []>(
+    useCallback(async () => {
+      if (!store) return;
+      const joinedRoomId = await store.acceptInvite(invite.roomId);
+      onNavigate(joinedRoomId);
+    }, [store, invite.roomId, onNavigate])
+  );
+  const [leaveState, leave] = useAsyncCallback<void, Error, []>(
+    useCallback(async () => {
+      if (!store) return;
+      await store.declineInvite(invite.roomId);
+    }, [store, invite.roomId])
+  );
+
+  const joining =
+    joinState.status === AsyncStatus.Loading || joinState.status === AsyncStatus.Success;
+  const leaving =
+    leaveState.status === AsyncStatus.Loading || leaveState.status === AsyncStatus.Success;
+
+  return (
+    <SequenceCard
+      variant="SurfaceVariant"
+      direction="Column"
+      gap="300"
+      style={{ padding: config.space.S400 }}
+    >
+      {invite.isDirect && (
+        <Box gap="200" alignItems="Center">
+          <Box shrink="No" alignItems="Center" justifyContent="Center">
+            <Badge variant="Primary" fill="Solid" size="400" radii="300">
+              <Text size="L400">{t('nav.invites.directMessage')}</Text>
+            </Badge>
+          </Box>
+        </Box>
+      )}
+      <Box gap="300">
+        <Avatar size="300">
+          <RoomAvatar
+            roomId={invite.roomId}
+            src={avatarSrc}
+            alt={roomName}
+            renderFallback={() => (
+              <Text as="span" size="H6">
+                {nameInitials(roomName)}
+              </Text>
+            )}
+          />
+        </Avatar>
+        <Box direction={compact ? 'Column' : 'Row'} grow="Yes" gap="200">
+          <Box grow="Yes" direction="Column" gap="200">
+            <Box direction="Column">
+              <Text size="T300" truncate>
+                <b>{roomName}</b>
+              </Text>
+            </Box>
+            {joinState.status === AsyncStatus.Error && (
+              <Text size="T200" style={{ color: color.Critical.Main }}>
+                {joinState.error.message}
+              </Text>
+            )}
+            {leaveState.status === AsyncStatus.Error && (
+              <Text size="T200" style={{ color: color.Critical.Main }}>
+                {leaveState.error.message}
+              </Text>
+            )}
+          </Box>
+          <Box gap="200" shrink="No" alignItems="Center">
+            <Button
+              onClick={ignoreRejection(leave)}
+              size="300"
+              variant="Secondary"
+              radii="300"
+              fill="Soft"
+              disabled={joining || leaving}
+              before={leaving ? <Spinner variant="Secondary" size="100" /> : undefined}
+            >
+              <Text size="B300">{t('nav.invites.decline')}</Text>
+            </Button>
+            <Button
+              onClick={ignoreRejection(join)}
+              size="300"
+              variant="Success"
+              fill="Soft"
+              radii="300"
+              outlined
+              disabled={joining || leaving}
+              before={joining ? <Spinner variant="Success" fill="Soft" size="100" /> : undefined}
+            >
+              <Text size="B300">{t('nav.invites.accept')}</Text>
+            </Button>
+          </Box>
+        </Box>
+      </Box>
+      {invite.inviter && (
+        <Box direction="Column">
+          <Text size="T200" priority="300">
+            {t('nav.invites.from')} <b>{invite.inviter}</b>
+          </Text>
+        </Box>
+      )}
+    </SequenceCard>
+  );
+}
+
+function NativeInvites() {
+  const { t } = useTranslation();
+  const nativeState = useNativeRoomListState();
+  const store = useNativeRoomListStore();
+  const { navigateRoom, navigateSpace } = useRoomNavigate();
+  const screenSize = useScreenSizeContext();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(document.body.clientWidth <= COMPACT_CARD_WIDTH);
+  useElementSizeObserver(
+    useCallback(() => containerRef.current, []),
+    useCallback((width) => setCompact(width <= COMPACT_CARD_WIDTH), [])
+  );
+
+  const invites = useMemo(
+    () => (nativeState ? Object.values(nativeState.invitesById) : []),
+    [nativeState]
+  );
+
+  const [declineAllStatus, declineAll] = useAsyncCallback(
+    useCallback(async () => {
+      if (!store) return;
+      const roomIds = invites.map((invite) => invite.roomId);
+      await rateLimitedActions(roomIds, (roomId) => store.declineInvite(roomId));
+    }, [store, invites])
+  );
+  const decliningAll = declineAllStatus.status === AsyncStatus.Loading;
+
+  const handleNavigate = useCallback(
+    (roomId: string) => {
+      if (store?.getState().roomsById[roomId]?.isSpace) {
+        navigateSpace(roomId);
+        return;
+      }
+      navigateRoom(roomId);
+    },
+    [store, navigateRoom, navigateSpace]
+  );
+
+  return (
+    <Page>
+      <PageHeader balance>
+        <Box grow="Yes" gap="200">
+          <Box grow="Yes" basis="No">
+            {screenSize === ScreenSize.Mobile && (
+              <BackRouteHandler>
+                {(onBack) => (
+                  <IconButton onClick={onBack}>
+                    <Icon src={Icons.ArrowLeft} />
+                  </IconButton>
+                )}
+              </BackRouteHandler>
+            )}
+          </Box>
+          <Box alignItems="Center" gap="200">
+            {screenSize !== ScreenSize.Mobile && <Icon size="400" src={Icons.Mail} />}
+            <Text size="H3" truncate>
+              {t('nav.invites.invites')}
+            </Text>
+          </Box>
+          <Box grow="Yes" basis="No" />
+        </Box>
+      </PageHeader>
+      <Box grow="Yes">
+        <Scroll hideTrack visibility="Hover">
+          <PageContent>
+            <PageContentCenter>
+              <Box ref={containerRef} direction="Column" gap="400">
+                <Box gap="200" justifyContent="SpaceBetween" alignItems="Center">
+                  <Text size="H4">{t('nav.invites.invites')}</Text>
+                  {invites.length > 0 && (
+                    <Chip
+                      variant="SurfaceVariant"
+                      onClick={ignoreRejection(declineAll)}
+                      before={decliningAll && <Spinner size="50" variant="Secondary" fill="Soft" />}
+                      disabled={decliningAll}
+                      radii="Pill"
+                    >
+                      <Text size="T200">{t('nav.invites.declineAll')}</Text>
+                    </Chip>
+                  )}
+                </Box>
+                {invites.length > 0 ? (
+                  <Box direction="Column" gap="100">
+                    {invites.map((invite) => (
+                      <NativeInviteCard
+                        key={invite.roomId}
+                        invite={invite}
+                        compact={compact}
+                        onNavigate={handleNavigate}
+                      />
+                    ))}
+                  </Box>
+                ) : (
+                  <PageHeroEmpty>
+                    <PageHeroSection>
+                      <PageHero
+                        icon={<Icon size="600" src={Icons.Mail} />}
+                        title={t('nav.invites.noInvites')}
+                        subTitle={t('nav.invites.whenSomeoneYouShare')}
+                      />
+                    </PageHeroSection>
+                  </PageHeroEmpty>
+                )}
+              </Box>
+            </PageContentCenter>
+          </PageContent>
+        </Scroll>
+      </Box>
+    </Page>
+  );
+}
+
+export function Invites() {
+  const nativeSession = useNativeSession();
+  if (nativeSession) {
+    return <NativeInvites />;
+  }
+  return <JsInvites />;
 }
