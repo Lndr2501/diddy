@@ -118,11 +118,21 @@ test('media keys must be encrypted, for this room, from the claimed device', () 
       key({ encrypted: false }),
       key({ senderDevice: 'OTHER' }),
       key({ content: { ...key().content, room_id: '!elsewhere:hs' } }),
+      key({ content: { keys: { index: 0, key: 'k' }, member: { claimed_device_id: 'DEVA' } } }),
+      key({ senderDevice: null }),
+      key({ content: { room_id: ROOM, keys: { index: 0, key: 'k' } } }),
       key(),
       { type: 'm.call.invite', sender: '@b:hs', senderDevice: null, encrypted: false, content: {} },
     ],
   });
-  assert.deepEqual(warnings, ['unencrypted_key', 'key_device_mismatch', 'key_wrong_room']);
+  assert.deepEqual(warnings, [
+    'unencrypted_key',
+    'key_device_mismatch',
+    'key_wrong_room',
+    'key_wrong_room',
+    'key_device_mismatch',
+    'key_device_mismatch',
+  ]);
   assert.deepEqual(
     got.map((m) => m.type),
     ['io.element.call.encryption_keys', 'm.call.invite']
@@ -184,4 +194,14 @@ test('undelivered keys fail visibly with the devices', async () => {
     rtc.sendToDevice('io.element.call.encryption_keys', true, { '@b:hs': { DEVB: { keys: {} } } }),
     (err) => err instanceof RtcDeliveryError && err.failures[0][1] === 'DEVB'
   );
+});
+
+test('media keys are never sent unencrypted', async () => {
+  const session = fakeSession();
+  const rtc = new NativeRtcTransport(session, ROOM);
+  await assert.rejects(
+    rtc.sendToDevice('io.element.call.encryption_keys', false, { '@b:hs': { DEVB: { keys: {} } } }),
+    /encrypted/
+  );
+  assert.equal(session.calls.length, 0);
 });

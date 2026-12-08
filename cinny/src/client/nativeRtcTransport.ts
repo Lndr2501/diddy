@@ -56,7 +56,12 @@ type RoomEventListener = (event: Record<string, unknown>) => void;
 
 const stringOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
-/** Why a message must not reach the widget, or null when it may. */
+/**
+ * Why a message must not reach the widget, or null when it may. Media keys are
+ * only accepted when Olm-encrypted, explicitly for this room, and from an
+ * authenticated sender device that matches the device the key claims — a
+ * missing room id, sender device or claimed device is a rejection, not a pass.
+ */
 export const checkToDeviceMessage = (
   message: BackendToDeviceMessage,
   roomId: string
@@ -64,12 +69,12 @@ export const checkToDeviceMessage = (
   if (message.type !== MEDIA_KEYS_TYPE) return null;
   if (!message.encrypted) return { kind: 'unencrypted_key', sender: message.sender };
   const keyRoom = stringOf(message.content.room_id);
-  if (keyRoom !== null && keyRoom !== roomId) {
+  if (keyRoom !== roomId) {
     return { kind: 'key_wrong_room', sender: message.sender, roomId: keyRoom };
   }
   const member = message.content.member as Record<string, unknown> | undefined;
   const claimed = stringOf(member?.claimed_device_id) ?? stringOf(message.content.device_id);
-  if (claimed !== null && claimed !== message.senderDevice) {
+  if (claimed === null || message.senderDevice === null || claimed !== message.senderDevice) {
     return {
       kind: 'key_device_mismatch',
       sender: message.sender,
@@ -156,6 +161,10 @@ export class NativeRtcTransport {
     messages: Record<string, Record<string, Record<string, unknown>>>
   ): Promise<void> {
     this.ensureRunning();
+    // Media keys never leave unencrypted, whatever the widget asks for.
+    if (eventType === MEDIA_KEYS_TYPE && !encrypted) {
+      throw new Error('media keys must be sent encrypted');
+    }
     const result = await this.session.call<{ failures: Array<[string, string]> }>(
       'backend_send_to_device',
       { eventType, encrypted, messages }
