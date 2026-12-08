@@ -9,6 +9,7 @@ pub mod devices;
 mod directory;
 mod diag;
 pub mod media;
+mod moderation;
 mod presence;
 pub mod rtc;
 pub mod protocol;

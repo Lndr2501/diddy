@@ -68,6 +68,8 @@ type NativeMessageProps = NativeMessageActions & {
   nameOf: (userId: string) => string;
   /** Sender avatar MXC URI from room members, when known. */
   avatarMxc?: string;
+  /** Whether the delete button shows: our own messages, or any with the `redact` power level. */
+  canDelete?: boolean;
   /** Scrolls to the answered event if it is loaded. */
   onJumpTo?: (eventId: string) => void;
 };
@@ -151,6 +153,7 @@ export function NativeMessage({
   editing,
   nameOf,
   avatarMxc,
+  canDelete = item.mine,
   onJumpTo,
   onReply,
   onEdit,
@@ -400,7 +403,7 @@ export function NativeMessage({
                   <Icon src={Icons.Pencil} size="100" />
                 </IconButton>
               )}
-              {item.mine && (
+              {canDelete && (
                 <IconButton
                   onClick={() => onDelete(item)}
                   variant="SurfaceVariant"

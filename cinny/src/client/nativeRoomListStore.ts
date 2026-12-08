@@ -411,6 +411,16 @@ export const resolveRoomIdFromAlias = (
   return match?.roomId;
 };
 
+/**
+ * The room id a room route points at: an id stays as it is, a `#alias:server` becomes the
+ * joined room that has it as canonical alias (`undefined` while the room list has none).
+ */
+export const resolveRouteRoomId = (
+  roomsById: Readonly<Record<string, BackendRoom>>,
+  roomIdOrAlias: string
+): string | undefined =>
+  roomIdOrAlias.startsWith('#') ? resolveRoomIdFromAlias(roomsById, roomIdOrAlias) : roomIdOrAlias;
+
 /** Returns a room's canonical alias if unique among joined rooms, else its room ID. */
 export const canonicalAliasOrRoomId = (
   roomsById: Readonly<Record<string, BackendRoom>>,
