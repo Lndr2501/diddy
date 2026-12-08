@@ -1,6 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Icon, Icons, Spinner, Text, color, config } from 'folds';
 import { Page, PageHeader } from '../../../components/page';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
+import { useFileDropZone } from '../../../hooks/useFileDrop';
+import { useNativeImagePacks } from '../../../hooks/useNativeImagePacks';
+import { safeFile } from '../../../utils/mimeTypes';
 import { LINKIFY_OPTS, getReactCustomHtmlParser } from '../../../plugins/react-custom-html-parser';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
@@ -20,10 +24,15 @@ import {
   buildTimelineItems,
   receiptTarget,
 } from '../../../../client/nativeTimelineView';
+import { roomNeedsEncryption } from '../../../../client/nativeAttachments';
 import { NativeCallBar } from './NativeCallBar';
-import { NativeComposer } from './NativeComposer';
+import { NativeComposer, PickedSticker } from './NativeComposer';
 import { NativeMessage, NativeMessageActions, localPartName } from './NativeMessage';
+import { NativeThreadPanel } from './NativeThreadPanel';
 import { NativeTimelineList } from './NativeTimelineList';
+import { NativeUploads } from './NativeUploads';
+import { sendNativeSticker } from './nativeSticker';
+import { useNativeAttachmentSender } from './useNativeAttachmentSender';
 
 type NativeRoomViewProps = {
   session: NativeSession;
@@ -56,6 +65,8 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
   const [deleting, setDeleting] = useState<NativeTimelineItem>();
   const [atBottom, setAtBottom] = useState(true);
   const [focusTick, setFocusTick] = useState(0);
+  const [threadRootId, setThreadRootId] = useState<string>();
+  const screenSize = useScreenSizeContext();
   const userId = session.identity()?.userId ?? '';
 
   const report = useCallback((err: unknown) => {
@@ -107,7 +118,11 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
   const items = useMemo(
     () =>
       confirmed
-        ? buildTimelineItems(timeline.visibleMessages(), { userId, pending: state.pending })
+        ? buildTimelineItems(timeline.visibleMessages(), {
+            userId,
+            pending: state.pending,
+            scope: 'main',
+          })
         : [],
     // `state` changes with every update of the timeline; `visibleMessages` reads the same state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -137,7 +152,11 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
     [roomId, linkifyOpts]
   );
 
-  const { displayNameOf, avatarMxcOf } = useNativeRoomMemberLookup(session, roomId);
+  const { membersById, displayNameOf, avatarMxcOf } = useNativeRoomMemberLookup(session, roomId);
+  const members = useMemo(() => Array.from(membersById.values()), [membersById]);
+  const rooms = useMemo(() => Object.values(state.rooms), [state.rooms]);
+  const packs = useNativeImagePacks(session, roomId);
+  const sender = useNativeAttachmentSender(session, timeline);
   const nameOf = useCallback(
     (id: string) => displayNameOf(id, localPartName(id)),
     [displayNameOf]
@@ -164,6 +183,7 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
         setEditing(item);
       },
       onDelete: (item) => setDeleting(item),
+      onOpenThread: (item) => setThreadRootId(item.eventId),
       onReact: (item, key) => {
         const token = `${item.eventId}\u0000${key}`;
         if (inFlight.has(token)) return;
@@ -209,7 +229,10 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
         : undefined;
       setReplyTo(undefined);
       const sent =
-        !reply && content.msgtype === 'm.text' && !content.formatted_body
+        !reply &&
+        content.msgtype === 'm.text' &&
+        !content.formatted_body &&
+        !content['m.mentions']
           ? timeline.send(roomId, content.body)
           : timeline.sendContent(roomId, content, reply);
       // A failed send stays in the timeline as "Not sent" with its error; the rejection is that.
@@ -227,6 +250,34 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
   }, [deleting, timeline, roomId, report]);
 
   const room = state.rooms[roomId];
+  const roomEncrypted = room?.encrypted;
+  const encrypt = useCallback(
+    () => roomNeedsEncryption(session, roomId, roomEncrypted),
+    [session, roomId, roomEncrypted]
+  );
+
+  // Files picked, dropped or pasted go up one after the other, then out as messages.
+  const handleFiles = useCallback(
+    (files: File[]) => {
+      const reply = replyTo ? { eventId: replyTo.eventId } : undefined;
+      setReplyTo(undefined);
+      setActionError(undefined);
+      sender.add(roomId, files.map(safeFile), { encrypt, reply });
+    },
+    [sender, roomId, encrypt, replyTo]
+  );
+  const dropRef = useRef<HTMLDivElement>(null);
+  const dropActive = useFileDropZone(dropRef, handleFiles);
+
+  const handleSticker = useCallback(
+    (sticker: PickedSticker) => {
+      const reply = replyTo ? { eventId: replyTo.eventId } : undefined;
+      setReplyTo(undefined);
+      sendNativeSticker(session, timeline, roomId, sticker, reply).catch(report);
+    },
+    [session, timeline, roomId, replyTo, report]
+  );
+  const composerData = { members, rooms, packs, roomAlias: room?.canonicalAlias ?? undefined };
   const title = room?.displayName ?? room?.name ?? room?.canonicalAlias ?? roomId;
   const failure = openError ?? actionError ?? state.lastError?.message;
   const dismissFailure = () => {
@@ -234,6 +285,8 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
     setActionError(undefined);
   };
 
+  const threadOpen = threadRootId !== undefined;
+  const hideRoom = threadOpen && screenSize !== ScreenSize.Desktop;
   if (!confirmed) {
     return (
       <Page>
@@ -254,6 +307,13 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
   }
 
   return (
+    <Box grow="Yes" style={{ minWidth: 0 }}>
+    <Box
+      ref={dropRef}
+      grow="Yes"
+      direction="Column"
+      style={{ minWidth: 0, position: 'relative', display: hideRoom ? 'none' : undefined }}
+    >
     <Page>
       <PageHeader balance>
         <Box grow="Yes" alignItems="Center" gap="200">
@@ -356,7 +416,13 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
           }}
         >
           <NativeComposer
+            session={session}
             roomId={roomId}
+            userId={userId}
+            {...composerData}
+            onFiles={handleFiles}
+            onSticker={handleSticker}
+            uploads={<NativeUploads sender={sender} roomId={roomId} />}
             replyTo={replyTo}
             editing={editing}
             nameOf={nameOf}
@@ -368,5 +434,43 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
         </div>
       </Box>
     </Page>
+    {dropActive && (
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          pointerEvents: 'none',
+          background: 'color-mix(in srgb, black 40%, transparent)',
+        }}
+      >
+        <Text align="Center">{`Drop files to send them to ${title}`}</Text>
+      </div>
+    )}
+    </Box>
+    {threadRootId && (
+      <NativeThreadPanel
+        key={threadRootId}
+        session={session}
+        timeline={timeline}
+        roomId={roomId}
+        rootId={threadRootId}
+        userId={userId}
+        encrypt={encrypt}
+        layout={layout}
+        spacing={spacing}
+        hour24Clock={hour24Clock}
+        dateFormatString={dateFormatString}
+        htmlReactParserOptions={htmlReactParserOptions}
+        linkifyOpts={linkifyOpts}
+        nameOf={nameOf}
+        avatarMxcOf={avatarMxcOf}
+        composer={composerData}
+        onClose={() => setThreadRootId(undefined)}
+      />
+    )}
+    </Box>
   );
 }

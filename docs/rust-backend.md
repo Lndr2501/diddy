@@ -494,10 +494,42 @@ Mit `useNativeSession()` (nur auf dem Rust-Pfad) zeigt `NativeRoomView`
   `m.read.private` bei `hideActivity`).
 - **Routen:** `nativeRoomRoutes.tsx` hängt `/home/:room`, `/direct/:room` und `/:space/:room` vor die
   Bereichs-Platzhalter in `nativeRoutes.tsx`.
-- **Offen:** Threads (Nachrichten im Thread stehen in der Hauptliste), Anhänge senden, Mentions,
-  Emoji-Board und Sticker im Composer, Anzeige fremder Tipp- und Lesezustände, Profilnamen und Avatare
-  (kommen mit den Mitgliedern), Löschen fremder Nachrichten (braucht Rechte), Raumalias in der URL,
-  Edits, die nur ein `m.new_content` ohne Präfix tragen (der Sidecar liefert nur `body`).
+- **Anhänge** (`nativeAttachments.ts`, `NativeUploads.tsx`): Dateien über das Plus-Menü, per Drag-and-drop auf den
+  Raum und per Einfügen (Bild aus der Zwischenablage). `NativeAttachmentSender` lädt sie nacheinander über die
+  Medien-Kommandos (`uploadNativeMedia`) hoch, mit Fortschritt und Abbrechen; ein fehlgeschlagener Upload bleibt mit
+  Fehlertext für „Retry“ stehen. Das Event hat dieselbe Form wie im JS-Composer (`msgtype` nach MIME-Typ, `body` und
+  `filename`, `info`, `url`, in verschlüsselten Räumen das verschlüsselte `file`). Bilder tragen Größe, Blurhash und
+  bei großen Bildern eine hochgeladene Vorschau (`thumbnail_url` bzw. `thumbnail_file`); schlägt die Vorschau fehl,
+  geht das Bild ohne sie raus. Videos tragen Größe und Dauer, noch keine Vorschau. Ob verschlüsselt wird, fragt der
+  Sender erst, wenn die Datei dran ist: Die Raumliste, sonst `m.room.encryption` im Raumzustand (`roomNeedsEncryption`);
+  scheitert die Frage, scheitert die Datei, statt unverschlüsselt hochzuladen. Danach geht das Event über
+  `sendContent` raus (Local Echo, „Not sent“, Retry mit derselben Transaktions-ID); das Echo zeigt das Medium schon aus der
+  hochgeladenen Quelle. Die Warteschlange gehört der Sitzung, ein Raumwechsel bricht einen Upload nicht ab.
+- **Erwähnungen** (`nativeMentions.ts`, `NativeAutocomplete.tsx`): `@` sucht in den Raummitgliedern
+  (`backend_room_members`; beigetreten, eingeladen, anklopfend), `@room`, eine getippte Nutzer-ID ohne Treffer;
+  `#` sucht in den Räumen der Raumliste (Name, Alias); `:` in Unicode-Emoji und eigenen Emojis. Die Mentions des
+  Editors landen als `m.mentions` im Event, die Antwort auf jemand anderen erwähnt ihn mit.
+- **Emoji, eigene Emojis, Sticker** (`NativeEmojiBoard.tsx`, `nativeImagePacks.ts`): Das Board hat die Tabs Emoji und
+  Sticker. Die Pakete (MSC2545) liest `loadNativePacks` über `backend_get_account_data` (`im.ponies.user_emotes`,
+  `im.ponies.emote_rooms`) und `backend_room_state` (`im.ponies.room_emotes`), einmal pro Raum; ein Raum, den wir nicht
+  lesen können, fehlt einfach. Ein Sticker geht als `m.sticker` (`body`, `url`, `info`) über `NativeRoomTimeline.sendEvent`
+  mit Local Echo. Ohne „Zuletzt benutzt“ (das liegt im JS-Pfad in matrix-js-sdk-Kontodaten), ohne Raumpakete aus
+  übergeordneten Spaces.
+- **Threads** (`backend_room_thread`, `rust-core/src/threads.rs`, `nativeThread.ts`, `NativeThreadPanel.tsx`): Die
+  Hauptliste (`scope: 'main'` in `buildTimelineItems`) zeigt keine Thread-Antworten mehr; die Wurzel trägt eine Zeile
+  „N replies · last by …“ (die gebündelte Zählung des Servers, `unsigned.m.relations.m.thread`, angehoben auf die
+  geladenen Antworten) und öffnet das Panel. Das Panel liest die Antworten über `backend_room_thread
+  { roomId, rootId, from?, limit? }`: der Sidecar fragt `/relations/{root}` rückwärts mit `recurse` (Edits und
+  Reaktionen der Antworten kommen mit, soweit der Server es kann) und liefert auf der ersten Seite die Wurzel
+  (`root`), dazu `prevBatch` für ältere Antworten (bei der Rückwärtsseite das `next_batch` des Servers). Das Panel
+  bleibt über das Sync des Raums aktuell. Eine Nachricht im Thread geht mit `m.thread` raus (`is_falling_back: true`,
+  die Antwort zeigt auf die neueste Thread-Nachricht; wer eine Nachricht gezielt beantwortet, bekommt
+  `is_falling_back: false`), mit Anhängen, Mentions, Emoji und Stickern wie im Raum. Neu im Vertrag:
+  `message.thread` (Zählung der Wurzel) und `relation.isFallingBack`.
+- **Offen:** Anzeige fremder Tipp- und Lesezustände, Profilnamen und Avatare (kommen mit den Mitgliedern),
+  Löschen fremder Nachrichten (braucht Rechte), Raumalias in der URL, Edits, die nur ein `m.new_content` ohne Präfix
+  tragen (der Sidecar liefert nur `body`), Videovorschau beim Upload, Thread-Abos und Thread-Ungelesen-Zähler, Befehle
+  (`/`) und Bot-Karten im nativen Composer, Entwürfe und „Später senden“.
 
 ## Medien und Anhänge (#298)
 

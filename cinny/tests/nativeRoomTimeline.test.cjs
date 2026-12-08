@@ -439,3 +439,59 @@ test('a session has one shared timeline', () => {
   assert.equal(sharedNativeTimeline(session), sharedNativeTimeline(session));
   assert.notEqual(sharedNativeTimeline(session), sharedNativeTimeline(fakeSession()));
 });
+
+test('an attachment shows from its uploaded source while it is unconfirmed', async () => {
+  const session = fakeSession({ backend_send_event: (args) => `$sent-${args.txnId}` });
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  const sending = timeline.sendContent('!r:hs', {
+    msgtype: 'm.image',
+    body: 'p.png',
+    filename: 'p.png',
+    info: { w: 4, h: 3, mimetype: 'image/png', size: 9 },
+    url: 'mxc://hs/p',
+  });
+  const echo = timeline.visibleMessages().at(-1);
+  assert.equal(echo.msgtype, 'm.image');
+  assert.deepEqual(JSON.parse(JSON.stringify(echo.media)), {
+    url: 'mxc://hs/p',
+    info: { w: 4, h: 3, mimetype: 'image/png', size: 9 },
+    filename: 'p.png',
+  });
+  await sending;
+});
+
+test('a thread reply is an echo of its thread, and a sticker goes out as m.sticker with the relation', async () => {
+  const session = fakeSession({ backend_send_event: (args) => `$sent-${args.txnId}` });
+  const timeline = new NativeRoomTimeline(session, 10);
+  await timeline.open('!r:hs');
+  const reply = timeline.sendContent(
+    '!r:hs',
+    { msgtype: 'm.text', body: 'in the thread' },
+    { eventId: '$last', threadRootId: '$root', fallback: true }
+  );
+  const echo = timeline.visibleMessages().at(-1);
+  assert.equal(echo.relation.relType, 'm.thread');
+  assert.equal(echo.relation.eventId, '$root');
+  assert.equal(echo.relation.inReplyTo, '$last');
+  assert.equal(echo.relation.isFallingBack, true);
+  await reply;
+
+  const sticker = timeline.sendEvent(
+    '!r:hs',
+    'm.sticker',
+    { body: 'wave', url: 'mxc://hs/s', info: { w: 1, h: 1 } },
+    'wave',
+    { eventId: '$last', threadRootId: '$root', fallback: true }
+  );
+  const stickerEcho = timeline.visibleMessages().at(-1);
+  assert.equal(stickerEcho.eventType, 'm.sticker');
+  assert.equal(stickerEcho.media.url, 'mxc://hs/s');
+  await sticker;
+  const sends = session.calls.filter((c) => c.cmd === 'backend_send_event');
+  const last = sends.at(-1);
+  assert.equal(last.args.eventType, 'm.sticker');
+  assert.equal(last.args.content.url, 'mxc://hs/s');
+  assert.equal(last.args.content['m.relates_to'].rel_type, 'm.thread');
+  assert.ok(last.args.txnId);
+});

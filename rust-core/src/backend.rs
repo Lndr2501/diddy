@@ -230,6 +230,23 @@ pub struct RelationSummary {
     event_id: Option<String>,
     key: Option<String>,
     in_reply_to: Option<String>,
+    /// `m.relates_to.is_falling_back`: a thread message's `m.in_reply_to` only
+    /// keeps old clients working, it is no real reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_falling_back: Option<bool>,
+}
+
+/// The server's bundled aggregation of a thread root (`unsigned.m.relations.m.thread`):
+/// how many replies the thread has, who answered last and when, and whether we took part.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSummary {
+    count: u64,
+    participated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_sender: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_ts: Option<u64>,
 }
 
 /// One page of history: messages oldest first, and the token for the page
@@ -267,6 +284,9 @@ pub struct MessageSummary {
     /// `file`, `info` and `filename` as sent, the source for `backend_media_download` (#298).
     #[serde(skip_serializing_if = "Option::is_none")]
     media: Option<serde_json::Value>,
+    /// Present on a thread root: the server's reply count and last reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread: Option<ThreadSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     new_content: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1026,12 +1046,33 @@ fn summarize_fields(
         state_key: None,
         txn_id: None,
         media: content.and_then(media_of),
+        thread: None,
         new_content: content
             .and_then(|c| c.get("m.new_content"))
             .filter(|v| v.is_object())
             .cloned(),
         redacts: None,
     }
+}
+
+/// Reads the bundled thread aggregation of a root event. `None` for an event
+/// without replies in a thread.
+fn thread_of(unsigned: &serde_json::Value) -> Option<ThreadSummary> {
+    let thread = unsigned.get("m.relations")?.get("m.thread")?;
+    let count = thread.get("count")?.as_u64()?;
+    let latest = thread.get("latest_event");
+    Some(ThreadSummary {
+        count,
+        participated: thread
+            .get("current_user_participated")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        latest_sender: latest
+            .and_then(|e| e.get("sender"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        latest_ts: latest.and_then(|e| e.get("origin_server_ts")).and_then(|v| v.as_u64()),
+    })
 }
 
 /// The attachment part of a content: present when it has a `url` or a `file`.
@@ -1057,6 +1098,7 @@ fn relation_of(content: &serde_json::Value) -> Option<RelationSummary> {
         event_id: text(relates.get("event_id")),
         key: text(relates.get("key")),
         in_reply_to: text(relates.get("m.in_reply_to").and_then(|r| r.get("event_id"))),
+        is_falling_back: relates.get("is_falling_back").and_then(|v| v.as_bool()),
     };
     (relation != RelationSummary::default()).then_some(relation)
 }
@@ -1090,12 +1132,13 @@ fn summarize_value(event: &serde_json::Value, timestamp_ms: Option<u64>, utd: bo
         .and_then(|u| u.get("transaction_id"))
         .and_then(|v| v.as_str())
         .map(str::to_owned);
+    summary.thread = unsigned.and_then(thread_of);
     summary
 }
 
 /// Reduces one timeline event to display fields. Works off the raw JSON so it
 /// survives event types the facade does not model yet.
-fn summarize_event(event: &TimelineEvent) -> MessageSummary {
+pub(crate) fn summarize_event(event: &TimelineEvent) -> MessageSummary {
     let value = event
         .kind
         .raw()
@@ -2314,6 +2357,7 @@ mod account_tests;
 #[cfg(test)]
 mod tests {
     mod presence;
+    mod threads;
 
     use super::*;
     use serde_json::{json, Value};
@@ -2953,6 +2997,7 @@ mod tests {
             state_key: None,
             txn_id: None,
             media: None,
+            thread: None,
             new_content: None,
             redacts: None,
         }
@@ -2980,6 +3025,51 @@ mod tests {
             let redaction = summarize_value(&event, Some(2), false);
             assert_eq!(json!(redaction)["redacts"], "$old");
         }
+    }
+
+    #[test]
+    fn a_thread_root_carries_the_servers_reply_count() {
+        let root = summarize_value(
+            &json!({
+                "event_id": "$root", "sender": "@a:hs", "type": "m.room.message",
+                "content": { "msgtype": "m.text", "body": "start" },
+                "unsigned": { "m.relations": { "m.thread": {
+                    "count": 3, "current_user_participated": true,
+                    "latest_event": { "sender": "@b:hs", "origin_server_ts": 99 }
+                } } }
+            }),
+            Some(5),
+            false,
+        );
+        assert_eq!(
+            root.thread,
+            Some(ThreadSummary {
+                count: 3,
+                participated: true,
+                latest_sender: Some("@b:hs".to_owned()),
+                latest_ts: Some(99),
+            })
+        );
+        let plain = summarize_value(
+            &json!({ "event_id": "$p", "sender": "@a:hs", "type": "m.room.message",
+                     "content": { "body": "x" }, "unsigned": { "m.relations": {} } }),
+            None,
+            false,
+        );
+        assert_eq!(plain.thread, None);
+        let reply = summarize_value(
+            &json!({
+                "event_id": "$r", "sender": "@b:hs", "type": "m.room.message",
+                "content": { "body": "re", "m.relates_to": {
+                    "rel_type": "m.thread", "event_id": "$root", "is_falling_back": true,
+                    "m.in_reply_to": { "event_id": "$root" } } }
+            }),
+            None,
+            false,
+        );
+        let relation = reply.relation.expect("a relation");
+        assert_eq!(relation.rel_type.as_deref(), Some("m.thread"));
+        assert_eq!(relation.is_falling_back, Some(true));
     }
 
     #[test]

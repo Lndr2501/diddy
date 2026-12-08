@@ -21,6 +21,7 @@ import {
   RelationMessageContent,
   ReplyTarget,
   buildReplyContent,
+  replyRelation,
   sendEdit,
   sendReaction,
 } from './nativeRelations';
@@ -49,6 +50,8 @@ export type LocalEcho = {
    * text and goes out through `backend_send_message`.
    */
   content?: Record<string, unknown>;
+  /** The event type of a rich send; `m.room.message` without it (a sticker is `m.sticker`). */
+  eventType?: string;
   status: 'sending' | 'failed';
   /** The text of the failure, kept with the echo so the view can show why it did not go out. */
   error?: string;
@@ -232,6 +235,24 @@ export class NativeRoomTimeline {
     return this.deliver(echo);
   }
 
+  /**
+   * Sends an event of another type than a message (a sticker) with a local echo. The reply or
+   * thread relation is added to the content. `body` is the text the echo shows.
+   */
+  sendEvent(
+    roomId: string,
+    eventType: string,
+    content: Record<string, unknown>,
+    body: string,
+    reply?: ReplyTarget
+  ): Promise<string> {
+    const txnId = newTxnId();
+    const built = reply ? { ...content, 'm.relates_to': replyRelation(reply) } : { ...content };
+    const echo: LocalEcho = { txnId, roomId, body, content: built, eventType, status: 'sending' };
+    this.set({ ...this.state, pending: withKey(this.state.pending, txnId, echo) });
+    return this.deliver(echo);
+  }
+
   /** Replaces the text of one of our messages (`m.replace`); the new content shows with the next read. */
   async edit(roomId: string, eventId: string, content: RelationMessageContent): Promise<string> {
     const id = await sendEdit(this.session, roomId, eventId, content, newTxnId());
@@ -284,10 +305,20 @@ export class NativeRoomTimeline {
         const relates = content['m.relates_to'] as Record<string, unknown> | undefined;
         const inReplyTo = (relates?.['m.in_reply_to'] as { event_id?: string } | undefined)
           ?.event_id;
+        // An attachment shows from its uploaded source while the send is unconfirmed.
+        const media =
+          content.url !== undefined || content.file !== undefined
+            ? {
+                ...(content.url !== undefined ? { url: content.url } : {}),
+                ...(content.file !== undefined ? { file: content.file } : {}),
+                ...(content.info !== undefined ? { info: content.info } : {}),
+                ...(content.filename !== undefined ? { filename: content.filename } : {}),
+              }
+            : undefined;
         return {
           eventId: `${LOCAL_PREFIX}${echo.txnId}`,
           sender: '',
-          eventType: 'm.room.message',
+          eventType: echo.eventType ?? 'm.room.message',
           msgtype: typeof content.msgtype === 'string' ? content.msgtype : 'm.text',
           body: echo.body,
           timestampMs: null,
@@ -296,6 +327,7 @@ export class NativeRoomTimeline {
           ...(typeof content.formatted_body === 'string'
             ? { formattedBody: content.formatted_body }
             : {}),
+          ...(media ? { media } : {}),
           ...(inReplyTo
             ? {
                 relation: {
@@ -303,6 +335,9 @@ export class NativeRoomTimeline {
                   eventId: typeof relates?.event_id === 'string' ? relates.event_id : null,
                   key: null,
                   inReplyTo,
+                  ...(typeof relates?.is_falling_back === 'boolean'
+                    ? { isFallingBack: relates.is_falling_back }
+                    : {}),
                 },
               }
             : {}),
@@ -318,7 +353,7 @@ export class NativeRoomTimeline {
       eventId = echo.content
         ? await this.session.call<string>('backend_send_event', {
             roomId: echo.roomId,
-            eventType: 'm.room.message',
+            eventType: echo.eventType ?? 'm.room.message',
             content: echo.content,
             txnId: echo.txnId,
           })

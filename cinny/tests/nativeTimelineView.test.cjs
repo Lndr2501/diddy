@@ -264,3 +264,125 @@ test('the receipt goes to the newest confirmed event', () => {
   assert.equal(receiptTarget([msg('local:x', null)]), undefined);
   assert.equal(receiptTarget([]), undefined);
 });
+
+// --- threads --------------------------------------------------------------------------------------
+
+const reply = (id, ts, root, extra = {}) =>
+  msg(id, ts, {
+    sender: '@b:hs',
+    relation: {
+      relType: 'm.thread',
+      eventId: root,
+      key: null,
+      inReplyTo: '$prev',
+      isFallingBack: true,
+    },
+    ...extra,
+  });
+
+test('the main timeline leaves thread replies out and the root carries the reply count', () => {
+  const messages = [
+    msg('$root', 1, { thread: { count: 5, participated: false, latestSender: '@c:hs', latestTs: 90 } }),
+    msg('$other', 2),
+    reply('$r1', 10, '$root'),
+    reply('$r2', 20, '$root'),
+  ];
+  const main = build(messages, { scope: 'main' });
+  assert.deepEqual(ids(main), ['$root', '$other']);
+  assert.deepEqual(plain(main[0].threadSummary), {
+    count: 5,
+    participated: false,
+    latestSender: '@c:hs',
+    latestTs: 90,
+  });
+  assert.equal(main[1].threadSummary, undefined);
+  // The default keeps every message, as before.
+  assert.deepEqual(ids(build(messages)), ['$root', '$other', '$r1', '$r2']);
+});
+
+test('without the server count the loaded replies make the summary, and ours mark participation', () => {
+  const items = build(
+    [
+      msg('$root', 1),
+      reply('$r1', 10, '$root'),
+      reply('$r2', 20, '$root', { sender: ME }),
+    ],
+    { scope: 'main' }
+  );
+  assert.deepEqual(plain(items[0].threadSummary), {
+    count: 2,
+    participated: true,
+    latestSender: ME,
+    latestTs: 20,
+  });
+});
+
+test('a loaded reply newer than the bundled summary updates it; a deleted one does not count', () => {
+  const [root] = build(
+    [
+      msg('$root', 1, { thread: { count: 1, participated: false, latestSender: '@b:hs', latestTs: 10 } }),
+      reply('$r1', 10, '$root'),
+      reply('$r2', 30, '$root', { sender: '@d:hs' }),
+      reply('$r3', 40, '$root', { redacted: true, relation: undefined }),
+    ],
+    { scope: 'main' }
+  );
+  assert.equal(root.threadSummary.count, 2);
+  assert.equal(root.threadSummary.latestSender, '@d:hs');
+  assert.equal(root.threadSummary.latestTs, 30);
+});
+
+test('a thread scope holds the root and its replies, with their edits and reactions folded in', () => {
+  const items = build(
+    [
+      msg('$root', 1, { body: 'start' }),
+      msg('$other', 2),
+      reply('$r1', 10, '$root', { body: 'one' }),
+      reply('$r9', 11, '$elsewhere'),
+      msg('$e', 12, {
+        sender: '@b:hs',
+        body: '* one!',
+        newContent: { body: 'one!' },
+        relation: { relType: 'm.replace', eventId: '$r1' },
+      }),
+      msg('$rx', 13, {
+        eventType: 'm.reaction',
+        msgtype: null,
+        body: null,
+        relation: { relType: 'm.annotation', eventId: '$r1', key: '👍' },
+      }),
+    ],
+    { scope: { threadRootId: '$root' } }
+  );
+  assert.deepEqual(ids(items), ['$root', '$r1']);
+  assert.equal(items[1].body, 'one!');
+  assert.equal(items[1].edited, true);
+  assert.equal(items[1].reactions[0].key, '👍');
+  assert.equal(items[1].threadRootId, '$root');
+});
+
+test('in a thread the fallback reply relation is no reply; a chosen message is', () => {
+  const items = build(
+    [
+      msg('$root', 1),
+      reply('$r1', 10, '$root'),
+      reply('$r2', 20, '$root', {
+        relation: { relType: 'm.thread', eventId: '$root', key: null, inReplyTo: '$r1', isFallingBack: false },
+      }),
+    ],
+    { scope: { threadRootId: '$root' } }
+  );
+  assert.equal(items[1].replyTo, undefined);
+  assert.equal(items[2].replyTo.eventId, '$r1');
+  assert.equal(items[2].replyTo.body, '$r1');
+});
+
+test('an unconfirmed thread reply belongs to its thread and not to the main timeline', () => {
+  const echo = reply('local:t1', null, '$root', { sender: '', txnId: 't1' });
+  const pending = { t1: { txnId: 't1', roomId: '!r', body: 'x', status: 'sending' } };
+  const main = build([msg('$root', 1), echo], { scope: 'main', pending });
+  assert.deepEqual(ids(main), ['$root']);
+  const inThread = build([msg('$root', 1), echo], { scope: { threadRootId: '$root' }, pending });
+  assert.deepEqual(ids(inThread), ['$root', 'local:t1']);
+  assert.equal(inThread[1].status, 'sending');
+});

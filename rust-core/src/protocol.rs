@@ -47,7 +47,7 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 43] = [
+pub const COMMANDS: [&str; 44] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -91,6 +91,7 @@ pub const COMMANDS: [&str; 43] = [
     "backend_devices",
     "backend_rename_device",
     "backend_delete_devices",
+    "backend_room_thread",
 ];
 
 /// Size and concurrency bounds of one [`serve_with`] loop.
@@ -327,6 +328,17 @@ struct ToDeviceArgs {
 #[serde(rename_all = "camelCase")]
 struct RoomHistoryArgs {
     room_id: String,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoomThreadArgs {
+    room_id: String,
+    root_id: String,
     #[serde(default)]
     from: Option<String>,
     #[serde(default)]
@@ -619,6 +631,10 @@ impl Backend {
                 // The password is in `auth`: no serde detail that could quote it.
                 let a: DeleteDevicesArgs = parse_args(cmd, args, true)?;
                 crate::devices::backend_delete_devices(state, &a.device_ids, a.auth).await
+            }
+            "backend_room_thread" => {
+                let a: RoomThreadArgs = parse_args(cmd, args, false)?;
+                to_value(crate::threads::backend_room_thread(state, &a.room_id, &a.root_id, a.from.as_deref(), a.limit).await?)
             }
             _ => Err(format!("unknown command: {cmd}")),
         }

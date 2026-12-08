@@ -46,6 +46,11 @@ export type NativeMessageActions = {
   onReact: (item: NativeTimelineItem, key: string) => void;
   onRetry: (item: NativeTimelineItem) => void;
   onDiscard: (item: NativeTimelineItem) => void;
+  /**
+   * Opens the thread of a message (a new one, or the one the message starts). Left out in the
+   * thread panel itself, where there is no thread inside a thread.
+   */
+  onOpenThread?: (item: NativeTimelineItem) => void;
 };
 
 type NativeMessageProps = NativeMessageActions & {
@@ -153,6 +158,7 @@ export function NativeMessage({
   onReact,
   onRetry,
   onDiscard,
+  onOpenThread,
 }: NativeMessageProps) {
   const [hover, setHover] = useState(false);
   const [reactMenu, setReactMenu] = useState(false);
@@ -257,6 +263,32 @@ export function NativeMessage({
       </Box>
     ) : null;
 
+  const summary = item.threadSummary;
+  const threadJSX =
+    summary && onOpenThread && actionable ? (
+      <Box style={{ marginTop: toRem(4) }}>
+        <Button
+          size="300"
+          variant="Secondary"
+          fill="Soft"
+          radii="300"
+          before={<Icon src={Icons.Thread} size="100" />}
+          onClick={() => onOpenThread(item)}
+          aria-label={`Open thread, ${summary.count} ${summary.count === 1 ? 'reply' : 'replies'}`}
+          data-thread-summary
+        >
+          <Text size="B300">
+            {summary.count} {summary.count === 1 ? 'reply' : 'replies'}
+          </Text>
+          {summary.latestSender && (
+            <Text size="T200" priority="300" truncate>
+              {` · last by ${nameOf(summary.latestSender)}`}
+            </Text>
+          )}
+        </Button>
+      </Box>
+    ) : null;
+
   const failed = item.status === 'failed';
   const statusJSX =
     item.status === undefined ? null : (
@@ -296,6 +328,7 @@ export function NativeMessage({
         linkifyOpts={linkifyOpts}
       />
       {reactions}
+      {threadJSX}
       {statusJSX}
     </Box>
   );
@@ -345,6 +378,17 @@ export function NativeMessage({
               >
                 <Icon src={Icons.ReplyArrow} size="100" />
               </IconButton>
+              {onOpenThread && (
+                <IconButton
+                  onClick={() => onOpenThread(item)}
+                  variant="SurfaceVariant"
+                  size="300"
+                  radii="300"
+                  aria-label={summary ? 'Open thread' : 'Reply in thread'}
+                >
+                  <Icon src={Icons.ThreadPlus} size="100" />
+                </IconButton>
+              )}
               {canEdit && (
                 <IconButton
                   onClick={() => onEdit(item)}
