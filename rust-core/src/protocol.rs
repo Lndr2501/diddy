@@ -47,7 +47,7 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 43] = [
+pub const COMMANDS: [&str; 48] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -91,6 +91,11 @@ pub const COMMANDS: [&str; 43] = [
     "backend_devices",
     "backend_rename_device",
     "backend_delete_devices",
+    "backend_search_messages",
+    "backend_public_rooms",
+    "backend_search_users",
+    "backend_get_profile",
+    "backend_set_profile",
 ];
 
 /// Size and concurrency bounds of one [`serve_with`] loop.
@@ -619,6 +624,26 @@ impl Backend {
                 // The password is in `auth`: no serde detail that could quote it.
                 let a: DeleteDevicesArgs = parse_args(cmd, args, true)?;
                 crate::devices::backend_delete_devices(state, &a.device_ids, a.auth).await
+            }
+            "backend_search_messages" => {
+                let a = parse_args(cmd, args, false)?;
+                crate::directory::search_messages(state, a).await
+            }
+            "backend_public_rooms" => {
+                let a = parse_args(cmd, args, false)?;
+                crate::directory::public_rooms(state, a).await
+            }
+            "backend_search_users" => {
+                let a = parse_args(cmd, args, false)?;
+                crate::directory::search_users(state, a).await
+            }
+            "backend_get_profile" => {
+                let a = parse_args(cmd, args, false)?;
+                crate::directory::get_profile(state, a).await
+            }
+            "backend_set_profile" => {
+                let a = parse_args(cmd, args, false)?;
+                to_value(crate::directory::set_profile(state, a).await?)
             }
             _ => Err(format!("unknown command: {cmd}")),
         }

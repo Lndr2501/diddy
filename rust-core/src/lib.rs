@@ -5,6 +5,7 @@
 mod account;
 pub mod backend;
 pub mod devices;
+mod directory;
 mod diag;
 pub mod media;
 mod presence;
