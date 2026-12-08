@@ -68,11 +68,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.diddy.R
 import app.diddy.app.ChatSettings
 import app.diddy.app.OwnStatusOptions
 import app.diddy.app.SyncBannerKind
@@ -148,9 +151,9 @@ private fun PhoneTabBar(account: MatrixAccount, navigator: Navigator) {
     Column(Modifier.fillMaxWidth().background(Theme.rail).navigationBarsPadding()) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Theme.text.copy(alpha = 0.07f)))
         Row(Modifier.fillMaxWidth().padding(top = 4.dp, start = 8.dp, end = 8.dp)) {
-            TabItem("Chats", if (navigator.tab == PhoneTab.CHATS) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Outlined.Chat, navigator.tab == PhoneTab.CHATS, chatsBadge) { select(PhoneTab.CHATS) }
-            TabItem("Servers", if (navigator.tab == PhoneTab.SERVERS) Icons.Filled.GridView else Icons.Outlined.GridView, navigator.tab == PhoneTab.SERVERS, serversBadge) { select(PhoneTab.SERVERS) }
-            TabItem("Activity", if (navigator.tab == PhoneTab.ACTIVITY) Icons.Filled.Notifications else Icons.Outlined.Notifications, navigator.tab == PhoneTab.ACTIVITY, activityBadge) { select(PhoneTab.ACTIVITY) }
+            TabItem(stringResource(R.string.tab_chats), if (navigator.tab == PhoneTab.CHATS) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Outlined.Chat, navigator.tab == PhoneTab.CHATS, chatsBadge) { select(PhoneTab.CHATS) }
+            TabItem(stringResource(R.string.tab_servers), if (navigator.tab == PhoneTab.SERVERS) Icons.Filled.GridView else Icons.Outlined.GridView, navigator.tab == PhoneTab.SERVERS, serversBadge) { select(PhoneTab.SERVERS) }
+            TabItem(stringResource(R.string.tab_activity), if (navigator.tab == PhoneTab.ACTIVITY) Icons.Filled.Notifications else Icons.Outlined.Notifications, navigator.tab == PhoneTab.ACTIVITY, activityBadge) { select(PhoneTab.ACTIVITY) }
             val you = navigator.tab == PhoneTab.YOU
             Column(
                 Modifier.weight(1f).height(52.dp).clickable { select(PhoneTab.YOU) },
@@ -161,7 +164,7 @@ private fun PhoneTabBar(account: MatrixAccount, navigator: Navigator) {
                     Modifier.size(28.dp).border(1.5.dp, if (you) Theme.text else androidx.compose.ui.graphics.Color.Transparent, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) { AvatarView(account.avatarUrl, account.title, 24.dp, account) }
-                Text("You", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = if (you) Theme.text else Theme.faint)
+                Text(stringResource(R.string.tab_you), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = if (you) Theme.text else Theme.faint)
             }
         }
     }
@@ -190,6 +193,7 @@ private fun androidx.compose.foundation.layout.RowScope.TabItem(title: String, i
  */
 @Composable
 fun ChannelList(account: MatrixAccount, navigator: Navigator, server: String?) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -200,7 +204,8 @@ fun ChannelList(account: MatrixAccount, navigator: Navigator, server: String?) {
     var joiningAll by remember { mutableStateOf(false) }
     val query = filter.trim()
     fun matches(name: String) = query.isEmpty() || name.contains(query, ignoreCase = true)
-    val serverName = server?.let { s -> account.spaces.firstOrNull { it.roomId == s }?.displayName ?: "Server" } ?: "Direct Messages"
+    val serverName = server?.let { s -> account.spaces.firstOrNull { it.roomId == s }?.displayName ?: stringResource(R.string.home_server_fallback) }
+        ?: stringResource(R.string.home_direct_messages)
 
     LaunchedEffect(Unit) { account.watchNotificationSettingsSafe() }
     LaunchedEffect(account.rooms.size) { account.refreshNotifyLevelsSafe() }
@@ -222,21 +227,21 @@ fun ChannelList(account: MatrixAccount, navigator: Navigator, server: String?) {
                             scope.launch {
                                 val failed = account.joinAllChannels(server)
                                 joiningAll = false
-                                if (failed > 0) error = "$failed channel(s) could not be joined. They may need an invite."
+                                if (failed > 0) error = context.getString(R.string.home_join_all_failed, failed)
                             }
                         }
                     }, onLeave = { leavingServer = server })
                 }
-                RoundIconButton(Icons.Filled.Search, "Search") { navigator.show(Sheet.QuickSwitch) }
-                RoundIconButton(Icons.Filled.Group, "Members") { navigator.show(Sheet.Members(server, serverName)) }
+                RoundIconButton(Icons.Filled.Search, stringResource(R.string.common_search)) { navigator.show(Sheet.QuickSwitch) }
+                RoundIconButton(Icons.Filled.Group, stringResource(R.string.home_members)) { navigator.show(Sheet.Members(server, serverName)) }
             } else {
-                Text("Chats", color = Theme.text, fontSize = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(stringResource(R.string.tab_chats), color = Theme.text, fontSize = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 Box {
-                    RoundIconButton(Icons.Filled.Edit, "New Message or Room") { composeMenu = true }
+                    RoundIconButton(Icons.Filled.Edit, stringResource(R.string.home_new_message_or_room)) { composeMenu = true }
                     DropdownMenu(composeMenu, { composeMenu = false }) {
-                        DropdownMenuItem(text = { Text("New Message") }, leadingIcon = { Icon(Icons.Filled.Edit, null) }, onClick = { composeMenu = false; navigator.show(Sheet.NewMessage) })
-                        DropdownMenuItem(text = { Text("Create Room") }, leadingIcon = { Icon(Icons.Filled.AddComment, null) }, onClick = { composeMenu = false; navigator.show(Sheet.CreateRoom) })
-                        DropdownMenuItem(text = { Text("Explore") }, leadingIcon = { Icon(Icons.Filled.Explore, null) }, onClick = { composeMenu = false; navigator.show(Sheet.Explore) })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.home_new_message)) }, leadingIcon = { Icon(Icons.Filled.Edit, null) }, onClick = { composeMenu = false; navigator.show(Sheet.NewMessage) })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.home_create_room)) }, leadingIcon = { Icon(Icons.Filled.AddComment, null) }, onClick = { composeMenu = false; navigator.show(Sheet.CreateRoom) })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.home_explore)) }, leadingIcon = { Icon(Icons.Filled.Explore, null) }, onClick = { composeMenu = false; navigator.show(Sheet.Explore) })
                     }
                 }
             }
@@ -250,7 +255,7 @@ fun ChannelList(account: MatrixAccount, navigator: Navigator, server: String?) {
             ) {
                 Icon(Icons.Filled.Lock, null, tint = Theme.text, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Verify this device to read encrypted messages", color = Theme.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.home_verify_banner), color = Theme.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(6.dp))
         }
@@ -261,8 +266,8 @@ fun ChannelList(account: MatrixAccount, navigator: Navigator, server: String?) {
         ) {
             Icon(Icons.Filled.Search, null, tint = Theme.faint, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Box(Modifier.weight(1f)) { InputField(filter, { filter = it }, "Search") }
-            if (filter.isNotEmpty()) Icon(Icons.Filled.Cancel, "Clear", tint = Theme.faint, modifier = Modifier.size(18.dp).clickable { filter = "" })
+            Box(Modifier.weight(1f)) { InputField(filter, { filter = it }, stringResource(R.string.common_search)) }
+            if (filter.isNotEmpty()) Icon(Icons.Filled.Cancel, stringResource(R.string.common_clear), tint = Theme.faint, modifier = Modifier.size(18.dp).clickable { filter = "" })
         }
         if (server == null) CallHomeCard(account, navigator)
 
@@ -271,7 +276,7 @@ fun ChannelList(account: MatrixAccount, navigator: Navigator, server: String?) {
                 if (server == null) {
                     val invites = account.invites.filter { matches(it.name) }
                     if (invites.isNotEmpty()) {
-                        item { SectionHeader("Invites") }
+                        item { SectionHeader(stringResource(R.string.home_invites)) }
                         items(invites, key = { "invite" + it.id }) { InviteRow(account, it, navigator) { e -> error = e } }
                     }
                     val all = (account.directMessages + account.roomsOutsideServers).filter { matches(it.name) }
@@ -285,8 +290,8 @@ fun ChannelList(account: MatrixAccount, navigator: Navigator, server: String?) {
                     if (all.isEmpty()) item {
                         if (query.isEmpty()) {
                             Column(Modifier.padding(18.dp)) {
-                                Text("No chats yet.", color = Theme.muted, fontSize = 15.sp)
-                                TextButton(onClick = { navigator.show(Sheet.NewMessage) }) { Text("New Message", fontWeight = FontWeight.SemiBold) }
+                                Text(stringResource(R.string.home_no_chats), color = Theme.muted, fontSize = 15.sp)
+                                TextButton(onClick = { navigator.show(Sheet.NewMessage) }) { Text(stringResource(R.string.home_new_message), fontWeight = FontWeight.SemiBold) }
                             }
                         } else NoResults(query)
                     }
@@ -296,7 +301,7 @@ fun ChannelList(account: MatrixAccount, navigator: Navigator, server: String?) {
                         scope.launch {
                             val failed = account.joinAllChannels(server)
                             joiningAll = false
-                            if (failed > 0) error = "$failed channel(s) could not be joined. They may need an invite."
+                            if (failed > 0) error = context.getString(R.string.home_join_all_failed, failed)
                         }
                     }, onError = { error = it }, onLeave = { leaveRequest = it })
                 }
@@ -313,7 +318,7 @@ fun ChannelList(account: MatrixAccount, navigator: Navigator, server: String?) {
             Box(Modifier.weight(1f)) { content() }
         }
     }
-    MessageDialog("Could not join", error) { error = null }
+    MessageDialog(stringResource(R.string.home_could_not_join), error) { error = null }
     leaveRequest?.let { id -> LeaveRoomDialog(account, navigator, id, { error = it }) { leaveRequest = null } }
     leavingServer?.let { id -> LeaveServerDialog(account, navigator, id, { error = it }) { leavingServer = null } }
 }
@@ -335,8 +340,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.serverChannels(
         item {
             if (server in account.loadedServers) {
                 Column(Modifier.padding(18.dp)) {
-                    Text("This server has no channels yet.", color = Theme.muted, fontSize = 15.sp)
-                    TextButton(onClick = { navigator.show(Sheet.CreateChannel(server)) }) { Text("Create a channel", fontWeight = FontWeight.SemiBold) }
+                    Text(stringResource(R.string.home_no_channels), color = Theme.muted, fontSize = 15.sp)
+                    TextButton(onClick = { navigator.show(Sheet.CreateChannel(server)) }) { Text(stringResource(R.string.home_create_channel), fontWeight = FontWeight.SemiBold) }
                 }
             } else {
                 Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Theme.accent) }
@@ -352,9 +357,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.serverChannels(
                         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(6.dp))
                     }
-                    Text("Join all ${unjoined.size} channels", color = Theme.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.home_join_all_channels, unjoined.size), color = Theme.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
-                Text("See messages and who is in voice everywhere.", color = Theme.muted, fontSize = 12.sp)
+                Text(stringResource(R.string.home_join_all_channels_hint), color = Theme.muted, fontSize = 12.sp)
             }
         }
     }
@@ -384,7 +389,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.serverChannels(
 
 @Composable
 private fun NoResults(query: String) {
-    Text("No results for “$query”", color = Theme.muted, fontSize = 15.sp, modifier = Modifier.padding(18.dp))
+    Text(stringResource(R.string.home_no_results, query), color = Theme.muted, fontSize = 15.sp, modifier = Modifier.padding(18.dp))
 }
 
 /** A room row with its long-press menu. */
@@ -415,12 +420,20 @@ private fun LeaveRoomDialog(account: MatrixAccount, navigator: Navigator, roomId
     val summary = account.summary(roomId)
     val isDirect = summary?.isDirect == true
     val inServer = account.server(roomId) != null
-    val name = summary?.name ?: "this room"
+    val name = summary?.name ?: stringResource(R.string.home_this_room)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (isDirect) "Close $name?" else "Leave $name?") },
+        title = { Text(stringResource(if (isDirect) R.string.home_close_room_title else R.string.home_leave_room_title, name)) },
         text = {
-            Text(if (isDirect) "The conversation disappears from your list." else "Are you sure you want to leave this ${RoomMenuWording.noun(false, inServer).lowercase()}?")
+            Text(
+                stringResource(
+                    when {
+                        isDirect -> R.string.home_close_dm_message
+                        inServer -> R.string.home_leave_channel_message
+                        else -> R.string.home_leave_room_message
+                    },
+                ),
+            )
         },
         confirmButton = {
             TextButton(onClick = {
@@ -433,9 +446,20 @@ private fun LeaveRoomDialog(account: MatrixAccount, navigator: Navigator, roomId
                         onError(e.friendlyMessage)
                     }
                 }
-            }) { Text(RoomMenuWording.leaveTitle(isDirect, inServer), color = Theme.danger) }
+            }) {
+                Text(
+                    stringResource(
+                        when {
+                            isDirect -> R.string.home_close_chat_action
+                            inServer -> R.string.home_leave_channel_action
+                            else -> R.string.home_leave_room_action
+                        },
+                    ),
+                    color = Theme.danger,
+                )
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -446,13 +470,13 @@ fun LeaveServerDialog(account: MatrixAccount, navigator: Navigator, serverId: St
     var withChannels by remember { mutableStateOf(true) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Leave $name?") },
+        title = { Text(stringResource(R.string.home_leave_room_title, name)) },
         text = {
             Column {
-                Text("You can join again later with an invite or the server's address.")
+                Text(stringResource(R.string.home_leave_server_message))
                 Row(Modifier.padding(top = 12.dp).clickable { withChannels = !withChannels }, verticalAlignment = Alignment.CenterVertically) {
                     androidx.compose.material3.Checkbox(checked = withChannels, onCheckedChange = { withChannels = it })
-                    Text("Also leave its channels")
+                    Text(stringResource(R.string.home_leave_server_with_channels))
                 }
             }
         },
@@ -467,9 +491,9 @@ fun LeaveServerDialog(account: MatrixAccount, navigator: Navigator, serverId: St
                         onError(e.friendlyMessage)
                     }
                 }
-            }) { Text("Leave Server", color = Theme.danger) }
+            }) { Text(stringResource(R.string.home_leave_server_action), color = Theme.danger) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -485,8 +509,15 @@ private fun SyncBanner(account: MatrixAccount) {
     }
     val kind = SyncBannerLogic.banner(state, account.started, account.syncEverRan) ?: return
     val color = if (kind == SyncBannerKind.ERROR) Theme.danger else Theme.warning
+    val text = stringResource(
+        when (kind) {
+            SyncBannerKind.CONNECTING -> R.string.sync_connecting
+            SyncBannerKind.RECONNECTING -> R.string.sync_reconnecting
+            SyncBannerKind.ERROR -> R.string.sync_homeserver_unreachable
+        },
+    )
     Text(
-        kind.text,
+        text,
         color = androidx.compose.ui.graphics.Color.Black,
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
@@ -537,15 +568,16 @@ fun ChatListRow(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val text = account.shownLastMessage(room) ?: if (room.hasCall) "Call in progress" else ""
+                val callInProgress = stringResource(R.string.home_call_in_progress)
+                val text = account.shownLastMessage(room) ?: if (room.hasCall) callInProgress else ""
                 val preview = if (context == null) text else if (text.isEmpty()) context else "$context · $text"
                 Text(
                     app.diddy.matrix.MentionText.readable(preview) { account.name(it) },
                     color = if (unread) Theme.text else Theme.muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (room.hasCall) Icon(Icons.Filled.VolumeUp, "Call in progress", tint = Theme.online, modifier = Modifier.padding(start = 4.dp).size(14.dp))
-                if (muted) Icon(Icons.Filled.NotificationsOff, "Muted", tint = Theme.faint, modifier = Modifier.padding(start = 4.dp).size(12.dp))
+                if (room.hasCall) Icon(Icons.Filled.VolumeUp, callInProgress, tint = Theme.online, modifier = Modifier.padding(start = 4.dp).size(14.dp))
+                if (muted) Icon(Icons.Filled.NotificationsOff, stringResource(R.string.home_muted), tint = Theme.faint, modifier = Modifier.padding(start = 4.dp).size(12.dp))
                 if (room.mentions > 0) {
                     Spacer(Modifier.width(4.dp))
                     TabBadge(room.mentions.toInt())
@@ -590,10 +622,10 @@ fun ChannelRow(account: MatrixAccount, channel: SpaceRoom, selected: Boolean, is
                 fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (account.notifyLevel(channel.roomId) == RoomNotifyLevel.MUTE) Icon(Icons.Filled.NotificationsOff, "Muted", tint = Theme.faint, modifier = Modifier.size(12.dp))
+            if (account.notifyLevel(channel.roomId) == RoomNotifyLevel.MUTE) Icon(Icons.Filled.NotificationsOff, stringResource(R.string.home_muted), tint = Theme.faint, modifier = Modifier.size(12.dp))
             when {
                 isJoining -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                !account.isJoined(channel) -> Text("Join", color = Theme.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                !account.isJoined(channel) -> Text(stringResource(R.string.home_join), color = Theme.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 (summary?.mentions ?: 0) > 0 -> UnreadBadge(summary!!.mentions)
             }
         }
@@ -629,9 +661,10 @@ fun InviteRow(account: MatrixAccount, invite: RoomSummary, navigator: Navigator,
             Spacer(Modifier.width(10.dp))
             Column {
                 Text(invite.name, color = Theme.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                val what = if (invite.isSpace) "Server invite" else "Room invite"
+                val what = stringResource(if (invite.isSpace) R.string.home_server_invite else R.string.home_room_invite)
                 Text(
-                    if (invite.isDirect) "Wants to message you" else invite.inviterName?.let { "$what from $it" } ?: what,
+                    if (invite.isDirect) stringResource(R.string.home_invite_dm)
+                    else invite.inviterName?.let { stringResource(R.string.home_invite_from, what, it) } ?: what,
                     color = Theme.muted, fontSize = 12.sp, maxLines = 1,
                 )
             }
@@ -640,8 +673,8 @@ fun InviteRow(account: MatrixAccount, invite: RoomSummary, navigator: Navigator,
             androidx.compose.material3.Button(
                 onClick = { respond(true) }, enabled = !busy,
                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Theme.online, contentColor = androidx.compose.ui.graphics.Color.White),
-            ) { Text("Accept", fontWeight = FontWeight.SemiBold) }
-            androidx.compose.material3.OutlinedButton(onClick = { respond(false) }, enabled = !busy) { Text("Decline", color = Theme.text) }
+            ) { Text(stringResource(R.string.common_accept), fontWeight = FontWeight.SemiBold) }
+            androidx.compose.material3.OutlinedButton(onClick = { respond(false) }, enabled = !busy) { Text(stringResource(R.string.common_decline), color = Theme.text) }
         }
     }
 }
@@ -671,8 +704,8 @@ private fun ServersTab(account: MatrixAccount, navigator: Navigator) {
             Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Icon(Icons.Outlined.GridView, null, tint = Theme.faint, modifier = Modifier.size(40.dp))
                 Spacer(Modifier.height(10.dp))
-                Text("No servers yet", color = Theme.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text("Join or create one with + above, or find one with Explore.", color = Theme.muted, fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text(stringResource(R.string.home_no_servers_title), color = Theme.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.home_no_servers_message), color = Theme.muted, fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
         }
     }
@@ -742,11 +775,11 @@ private fun ServerRailRow(account: MatrixAccount, navigator: Navigator, selected
                 }
             }
         }
-        RailRoundButton(Icons.Filled.Add, "Add a Server") { navigator.show(Sheet.AddServer) }
-        RailRoundButton(Icons.Filled.Explore, "Explore") { navigator.show(Sheet.Explore) }
+        RailRoundButton(Icons.Filled.Add, stringResource(R.string.home_add_server)) { navigator.show(Sheet.AddServer) }
+        RailRoundButton(Icons.Filled.Explore, stringResource(R.string.home_explore)) { navigator.show(Sheet.Explore) }
     }
     leaving?.let { LeaveServerDialog(account, navigator, it, { e -> error = e }) { leaving = null } }
-    MessageDialog("Server", error) { error = null }
+    MessageDialog(stringResource(R.string.home_server_fallback), error) { error = null }
 }
 
 @Composable
@@ -772,26 +805,26 @@ fun ServerMenu(
     val context = androidx.compose.ui.platform.LocalContext.current
     DropdownMenu(expanded, onDismiss) {
         DropdownMenuItem(
-            text = { Text("Mark as Read") },
+            text = { Text(stringResource(R.string.home_menu_mark_read)) },
             enabled = account.unreadCount(serverId) > 0 || account.mentionCount(serverId) > 0,
             onClick = { onDismiss(); scope.launch { account.markServerAsRead(serverId) } },
         )
-        DropdownMenuItem(text = { Text("Invite People") }, onClick = { onDismiss(); navigator.show(Sheet.Invite(serverId)) })
-        DropdownMenuItem(text = { Text("Copy Link") }, onClick = {
+        DropdownMenuItem(text = { Text(stringResource(R.string.home_menu_invite_people)) }, onClick = { onDismiss(); navigator.show(Sheet.Invite(serverId)) })
+        DropdownMenuItem(text = { Text(stringResource(R.string.home_menu_copy_link)) }, onClick = {
             onDismiss()
             scope.launch { account.roomLink(serverId)?.let { copyToClipboard(context, it) } }
         })
         androidx.compose.material3.HorizontalDivider()
-        DropdownMenuItem(text = { Text("Create Channel") }, onClick = { onDismiss(); navigator.show(Sheet.CreateChannel(serverId)) })
-        if (onJoinAll != null) DropdownMenuItem(text = { Text("Join All Channels") }, onClick = { onDismiss(); onJoinAll() })
-        DropdownMenuItem(text = { Text("Manage Channels") }, onClick = { onDismiss(); navigator.show(Sheet.ManageServer(serverId)) })
-        DropdownMenuItem(text = { Text("Server Settings") }, onClick = { onDismiss(); navigator.show(Sheet.RoomSettings(serverId)) })
+        DropdownMenuItem(text = { Text(stringResource(R.string.home_menu_create_channel)) }, onClick = { onDismiss(); navigator.show(Sheet.CreateChannel(serverId)) })
+        if (onJoinAll != null) DropdownMenuItem(text = { Text(stringResource(R.string.home_menu_join_all_channels)) }, onClick = { onDismiss(); onJoinAll() })
+        DropdownMenuItem(text = { Text(stringResource(R.string.home_menu_manage_channels)) }, onClick = { onDismiss(); navigator.show(Sheet.ManageServer(serverId)) })
+        DropdownMenuItem(text = { Text(stringResource(R.string.home_menu_server_settings)) }, onClick = { onDismiss(); navigator.show(Sheet.RoomSettings(serverId)) })
         if (onArrange != null) {
             androidx.compose.material3.HorizontalDivider()
-            DropdownMenuItem(text = { Text("Arrange Servers") }, onClick = { onDismiss(); onArrange() })
+            DropdownMenuItem(text = { Text(stringResource(R.string.home_menu_arrange_servers)) }, onClick = { onDismiss(); onArrange() })
         }
         androidx.compose.material3.HorizontalDivider()
-        DropdownMenuItem(text = { Text("Leave Server", color = Theme.danger) }, onClick = { onDismiss(); onLeave() })
+        DropdownMenuItem(text = { Text(stringResource(R.string.home_leave_server_action), color = Theme.danger) }, onClick = { onDismiss(); onLeave() })
     }
 }
 
@@ -801,19 +834,19 @@ fun ServerMenu(
 private fun ActivityTab(account: MatrixAccount, navigator: Navigator) {
     val rooms = ChatListLogic.sortedByActivity(account.rooms.filter { it.isJoined && !it.isSpace && (it.mentions > 0 || it.notifications > 0) }) { it.lastActivity }
     Column(Modifier.fillMaxSize()) {
-        Text("Activity", color = Theme.text, fontSize = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 18.dp, top = 6.dp, bottom = 8.dp))
+        Text(stringResource(R.string.tab_activity), color = Theme.text, fontSize = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 18.dp, top = 6.dp, bottom = 8.dp))
         if (rooms.isEmpty() && account.invites.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Icon(Icons.Outlined.Notifications, null, tint = Theme.faint, modifier = Modifier.size(40.dp))
                 Spacer(Modifier.height(10.dp))
-                Text("You're all caught up", color = Theme.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text("Mentions and new messages that notify you show up here.", color = Theme.muted, fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text(stringResource(R.string.home_activity_empty_title), color = Theme.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.home_activity_empty_message), color = Theme.muted, fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
         } else {
             var error by remember { mutableStateOf<String?>(null) }
             LazyColumn(Modifier.fillMaxSize()) {
                 if (account.invites.isNotEmpty()) {
-                    item { SectionHeader("Invites") }
+                    item { SectionHeader(stringResource(R.string.home_invites)) }
                     items(account.invites, key = { "i" + it.id }) { InviteRow(account, it, navigator) { e -> error = e } }
                 }
                 items(rooms, key = { it.id }) { room ->
@@ -821,7 +854,7 @@ private fun ActivityTab(account: MatrixAccount, navigator: Navigator) {
                         onClick = { navigator.open(room.id, account) }, onLongClick = {})
                 }
             }
-            MessageDialog("Could not join", error) { error = null }
+            MessageDialog(stringResource(R.string.home_could_not_join), error) { error = null }
         }
     }
 }
@@ -839,12 +872,18 @@ private fun YouTab(account: MatrixAccount, navigator: Navigator) {
             OwnStatusButton(account, navigator, 84.dp)
             DiddyNameText(account.title, account.diddyProfiles[account.userId], 22.sp, FontWeight.Bold, Theme.text)
             Text(account.userId, color = Theme.muted, fontSize = 15.sp, maxLines = 1)
-            Text(OwnStatusOptions.info(account.diddyProfiles[account.userId]?.status).shownLabel, color = Theme.faint, fontSize = 13.sp)
-            Text("Tap your picture to change your status or edit your profile.", color = Theme.faint, fontSize = 12.sp)
+            val statusLabel = when (OwnStatusOptions.info(account.diddyProfiles[account.userId]?.status).status) {
+                "idle" -> stringResource(R.string.status_idle)
+                "dnd" -> stringResource(R.string.status_busy)
+                "invisible" -> stringResource(R.string.status_invisible)
+                else -> stringResource(R.string.status_online)
+            }
+            Text(statusLabel, color = Theme.faint, fontSize = 13.sp)
+            Text(stringResource(R.string.home_you_profile_hint), color = Theme.faint, fontSize = 12.sp)
         }
         VoiceStatusBar(account, navigator, rounded = true)
         Card {
-            ListRow(Icons.Filled.Settings, "Settings", trailing = { Icon(Icons.Filled.ChevronRight, null, tint = Theme.faint) }) { navigator.show(Sheet.Settings) }
+            ListRow(Icons.Filled.Settings, stringResource(R.string.settings_title), trailing = { Icon(Icons.Filled.ChevronRight, null, tint = Theme.faint) }) { navigator.show(Sheet.Settings) }
         }
         app.diddy.ui.plugins.PluginDockSection(account, navigator)
     }

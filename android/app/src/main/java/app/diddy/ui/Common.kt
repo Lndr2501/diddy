@@ -32,11 +32,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.diddy.R
 import app.diddy.matrix.MatrixAccount
 import app.diddy.media.MxcImage
 import app.diddy.ui.theme.Theme
@@ -209,7 +211,7 @@ fun MessageDialog(title: String, message: String?, onDismiss: () -> Unit) {
     if (message == null) return
     AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_ok)) } },
         title = { Text(title) },
         text = { Text(message) },
     )
@@ -234,7 +236,7 @@ fun Divider(modifier: Modifier = Modifier) {
 fun FullSheet(
     title: String,
     onClose: () -> Unit,
-    closeLabel: String = "Close",
+    closeLabel: String = stringResource(R.string.common_close),
     action: String? = null,
     actionEnabled: Boolean = true,
     onAction: () -> Unit = {},

@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -121,7 +122,7 @@ fun LoginScreen(isAddingAccount: Boolean, onClose: () -> Unit = {}) {
         ) {
             if (isAddingAccount) {
                 Row(Modifier.fillMaxWidth()) {
-                    TextButton(onClick = { login.reset(); onClose() }) { Text("Cancel", color = Theme.accent) }
+                    TextButton(onClick = { login.reset(); onClose() }) { Text(stringResource(R.string.common_cancel), color = Theme.accent) }
                 }
             }
             Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -129,20 +130,24 @@ fun LoginScreen(isAddingAccount: Boolean, onClose: () -> Unit = {}) {
                 Image(painterResource(R.drawable.diddy_logo), contentDescription = null, modifier = Modifier.size(88.dp))
                 Spacer(Modifier.size(22.dp))
                 Text(
-                    when {
-                        creating -> "Create an Account"
-                        isAddingAccount -> "Add an Account"
-                        else -> "Welcome to Diddy"
-                    },
+                    stringResource(
+                        when {
+                            creating -> R.string.login_create_account_title
+                            isAddingAccount -> R.string.login_add_account_title
+                            else -> R.string.login_welcome_title
+                        },
+                    ),
                     color = Theme.text, fontSize = 28.sp, fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.size(6.dp))
                 Text(
-                    when {
-                        creating -> "Pick a server, a name and a password. Your account lives on that server."
-                        isAddingAccount -> "Sign in on another homeserver. Your current account stays signed in."
-                        else -> "Sign in with your Matrix account."
-                    },
+                    stringResource(
+                        when {
+                            creating -> R.string.login_create_account_subtitle
+                            isAddingAccount -> R.string.login_add_account_subtitle
+                            else -> R.string.login_welcome_subtitle
+                        },
+                    ),
                     color = Theme.muted, fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
                 Spacer(Modifier.size(22.dp))
@@ -150,7 +155,7 @@ fun LoginScreen(isAddingAccount: Boolean, onClose: () -> Unit = {}) {
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Theme.sidebar).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Field("HOMESERVER") {
+                    Field(stringResource(R.string.login_homeserver_label)) {
                         InputField(
                             value = login.homeserver, onChange = login::updateHomeserver, placeholder = "matrix.org",
                             enabled = login.method == null, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go,
@@ -158,7 +163,7 @@ fun LoginScreen(isAddingAccount: Boolean, onClose: () -> Unit = {}) {
                         )
                     }
                     when (login.method) {
-                        null -> FilledButton("Continue", busy = login.busy) { scope.launch { login.discover() } }
+                        null -> FilledButton(stringResource(R.string.common_continue), busy = login.busy) { scope.launch { login.discover() } }
                         LoginService.Method.PASSWORD -> {
                             ServerLine(login) { login.reset(); registration.reset(null) }
                             if (creating) {
@@ -168,43 +173,39 @@ fun LoginScreen(isAddingAccount: Boolean, onClose: () -> Unit = {}) {
                                     onOpenWeb = { webStep = it }, onOpenLink = { uri.openUri(it) },
                                 )
                             } else {
-                                Field("USERNAME") {
-                                    InputField(login.username, login::updateUsername, "@you:server", keyboardType = KeyboardType.Email)
+                                Field(stringResource(R.string.login_username_label)) {
+                                    InputField(login.username, login::updateUsername, stringResource(R.string.login_username_placeholder), keyboardType = KeyboardType.Email)
                                 }
-                                Field("PASSWORD") {
-                                    InputField(login.password, login::updatePassword, "Password", password = true, imeAction = ImeAction.Go,
+                                Field(stringResource(R.string.login_password_label)) {
+                                    InputField(login.password, login::updatePassword, stringResource(R.string.login_password_placeholder), password = true, imeAction = ImeAction.Go,
                                         onGo = { scope.launch { finish(login.loginWithPassword()) } })
                                 }
-                                FilledButton("Log In", busy = login.busy) { scope.launch { finish(login.loginWithPassword()) } }
+                                FilledButton(stringResource(R.string.login_log_in), busy = login.busy) { scope.launch { finish(login.loginWithPassword()) } }
                             }
                         }
                         LoginService.Method.OAUTH -> {
                             ServerLine(login) { login.reset(); registration.reset(null) }
                             Text(
-                                if (creating) "This server creates accounts on its own page. Diddy signs you in when you are done."
-                                else "This server signs you in on its own page. Diddy never sees your password.",
+                                stringResource(if (creating) R.string.login_oauth_create_hint else R.string.login_oauth_signin_hint),
                                 color = Theme.muted, fontSize = 13.sp,
                             )
-                            FilledButton(if (creating) "Create Account" else "Continue to Sign In", busy = login.busy) {
+                            FilledButton(stringResource(if (creating) R.string.login_create_account_button else R.string.login_continue_signin), busy = login.busy) {
                                 scope.launch { finish(login.loginWithOAuth(create = creating)) }
                             }
                         }
                     }
                     login.error?.let { Text(it, color = Theme.danger, fontSize = 13.sp) }
                     if (AppModel.restoreErrors.isNotEmpty() && !isAddingAccount) {
-                        Text("Some saved logins could not be restored:\n" + AppModel.restoreErrors.joinToString("\n"), color = Theme.faint, fontSize = 12.sp)
+                        Text(stringResource(R.string.login_restore_errors_header, AppModel.restoreErrors.joinToString("\n")), color = Theme.faint, fontSize = 12.sp)
                     }
                 }
                 Spacer(Modifier.size(22.dp))
+                val switchPrompt = stringResource(if (creating) R.string.login_already_have_account else R.string.login_new_here)
+                val switchAction = stringResource(if (creating) R.string.login_log_in_inline else R.string.login_create_account_inline)
                 Text(
                     buildAnnotatedString {
-                        if (creating) {
-                            append("Already have an account? ")
-                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Log in") }
-                        } else {
-                            append("New here? ")
-                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Create an account") }
-                        }
+                        append(switchPrompt)
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(switchAction) }
                     },
                     color = Theme.text, fontSize = 15.sp,
                     modifier = Modifier.clickable(enabled = !login.busy && !registration.busy) {
@@ -239,9 +240,10 @@ private fun RegistrationForm(
 ) {
     val scope = rememberCoroutineScope()
     val busy = registration.busy || login.busy
+    val passwordsMismatch = stringResource(R.string.login_register_passwords_mismatch)
     when (val step = registration.step) {
         is Registration.Step.Form, is Registration.Step.Done -> {
-            Field("USERNAME") { InputField(newUsername, setUsername, "name") }
+            Field(stringResource(R.string.login_username_label)) { InputField(newUsername, setUsername, stringResource(R.string.login_register_name_placeholder)) }
             LaunchedEffect(newUsername) {
                 delay(500)
                 registration.checkAvailability(newUsername)
@@ -250,29 +252,31 @@ private fun RegistrationForm(
                 is Registration.Availability.Free -> Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.CheckCircle, null, tint = Theme.online, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
-                    Text("This username is free.", color = Theme.online, fontSize = 13.sp)
+                    Text(stringResource(R.string.login_register_username_free), color = Theme.online, fontSize = 13.sp)
                 }
                 is Registration.Availability.Problem -> Text(availability.text, color = Theme.danger, fontSize = 13.sp)
                 null -> {}
             }
-            Field("PASSWORD") { InputField(newPassword, setPassword, "Password", password = true) }
-            Field("CONFIRM PASSWORD") { InputField(confirmPassword, setConfirm, "Password again", password = true) }
-            if (confirmPassword.isNotEmpty() && confirmPassword != newPassword) {
-                Text("The passwords do not match.", color = Theme.danger, fontSize = 13.sp)
+            Field(stringResource(R.string.login_password_label)) { InputField(newPassword, setPassword, stringResource(R.string.login_password_placeholder), password = true) }
+            Field(stringResource(R.string.login_register_confirm_password_label)) {
+                InputField(confirmPassword, setConfirm, stringResource(R.string.login_register_confirm_password_placeholder), password = true)
             }
-            FilledButton("Create Account", busy = busy) {
+            if (confirmPassword.isNotEmpty() && confirmPassword != newPassword) {
+                Text(passwordsMismatch, color = Theme.danger, fontSize = 13.sp)
+            }
+            FilledButton(stringResource(R.string.login_create_account_button), busy = busy) {
                 if (newPassword != confirmPassword) {
-                    registration.error = "The passwords do not match."
+                    registration.error = passwordsMismatch
                 } else scope.launch { registration.start(newUsername, newPassword, LoginService.deviceName) }
             }
         }
         is Registration.Step.Token -> {
-            Text("This server needs a registration token. You get it from whoever runs the server.", color = Theme.muted, fontSize = 13.sp)
-            Field("REGISTRATION TOKEN") { InputField(token, setToken, "Token") }
-            FilledButton("Continue", busy = busy) { scope.launch { registration.submitToken(token) } }
+            Text(stringResource(R.string.login_register_token_hint), color = Theme.muted, fontSize = 13.sp)
+            Field(stringResource(R.string.login_register_token_label)) { InputField(token, setToken, stringResource(R.string.login_register_token_placeholder)) }
+            FilledButton(stringResource(R.string.common_continue), busy = busy) { scope.launch { registration.submitToken(token) } }
         }
         is Registration.Step.Terms -> {
-            Text("Please read and accept the server's terms.", color = Theme.muted, fontSize = 13.sp)
+            Text(stringResource(R.string.login_register_terms_hint), color = Theme.muted, fontSize = 13.sp)
             step.policies.forEach { policy ->
                 Row(Modifier.clickable { onOpenLink(policy.url) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Description, null, tint = Theme.accent, modifier = Modifier.size(18.dp))
@@ -280,26 +284,28 @@ private fun RegistrationForm(
                     Text(policy.name, color = Theme.accent, fontSize = 15.sp)
                 }
             }
-            FilledButton("I Agree", busy = busy) { scope.launch { registration.acceptTerms() } }
+            FilledButton(stringResource(R.string.login_register_agree), busy = busy) { scope.launch { registration.acceptTerms() } }
         }
         is Registration.Step.Email -> {
-            Text("This server confirms new accounts by email.", color = Theme.muted, fontSize = 13.sp)
-            Field("EMAIL") { InputField(email, setEmail, "you@example.com", keyboardType = KeyboardType.Email) }
-            FilledButton("Send Link", busy = busy) { scope.launch { registration.sendEmail(email) } }
+            Text(stringResource(R.string.login_register_email_hint), color = Theme.muted, fontSize = 13.sp)
+            Field(stringResource(R.string.login_register_email_label)) {
+                InputField(email, setEmail, stringResource(R.string.login_register_email_placeholder), keyboardType = KeyboardType.Email)
+            }
+            FilledButton(stringResource(R.string.login_register_send_link), busy = busy) { scope.launch { registration.sendEmail(email) } }
         }
         is Registration.Step.WaitingForEmail -> {
-            Text("We sent a link to ${step.address}. Open it, then come back and tap Continue.", color = Theme.muted, fontSize = 13.sp)
-            FilledButton("Continue", busy = busy) { scope.launch { registration.confirmEmail() } }
-            TextButton(onClick = { scope.launch { registration.sendEmail(step.address) } }) { Text("Send the Email Again", fontSize = 13.sp) }
+            Text(stringResource(R.string.login_register_waiting_email, step.address), color = Theme.muted, fontSize = 13.sp)
+            FilledButton(stringResource(R.string.common_continue), busy = busy) { scope.launch { registration.confirmEmail() } }
+            TextButton(onClick = { scope.launch { registration.sendEmail(step.address) } }) { Text(stringResource(R.string.login_register_send_again), fontSize = 13.sp) }
         }
         is Registration.Step.Web -> {
-            Text("The server asks for one more step on its own page.", color = Theme.muted, fontSize = 13.sp)
-            FilledButton("Open Page", busy = busy) { onOpenWeb(step.url) }
+            Text(stringResource(R.string.login_register_web_hint), color = Theme.muted, fontSize = 13.sp)
+            FilledButton(stringResource(R.string.login_register_open_page), busy = busy) { onOpenWeb(step.url) }
         }
     }
     registration.error?.let { Text(it, color = Theme.danger, fontSize = 13.sp) }
     if (registration.step != Registration.Step.Form) {
-        TextButton(onClick = { registration.reset(login.resolvedServer) }) { Text("Start Over", fontSize = 13.sp) }
+        TextButton(onClick = { registration.reset(login.resolvedServer) }) { Text(stringResource(R.string.login_register_start_over), fontSize = 13.sp) }
     }
 }
 
@@ -309,7 +315,7 @@ private fun ServerLine(login: LoginService, onChange: () -> Unit) {
         Icon(Icons.Filled.Verified, null, tint = Theme.online, modifier = Modifier.size(18.dp))
         Spacer(Modifier.size(6.dp))
         Text(login.resolvedServer ?: login.homeserver, color = Theme.muted, fontSize = 13.sp, maxLines = 1, modifier = Modifier.weight(1f))
-        TextButton(onClick = onChange) { Text("Change", fontSize = 13.sp) }
+        TextButton(onClick = onChange) { Text(stringResource(R.string.common_change), fontSize = 13.sp) }
     }
 }
 
@@ -368,8 +374,8 @@ private fun RegistrationWebDialog(url: String, onFinish: () -> Unit) {
     Dialog(onDismissRequest = onFinish, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(Theme.sidebar).statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(android.net.Uri.parse(url).host ?: "Server", color = Theme.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
-                TextButton(onClick = onFinish) { Text("Done") }
+                Text(android.net.Uri.parse(url).host ?: stringResource(R.string.home_server_fallback), color = Theme.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                TextButton(onClick = onFinish) { Text(stringResource(R.string.common_done)) }
             }
             AndroidView(
                 factory = { context ->

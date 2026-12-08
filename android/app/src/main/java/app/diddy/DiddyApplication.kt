@@ -1,6 +1,7 @@
 package app.diddy
 
 import android.app.Application
+import app.diddy.app.AppLanguageStore
 import app.diddy.app.ChatSettings
 import app.diddy.app.CustomSounds
 import app.diddy.app.DiagLog
@@ -17,6 +18,7 @@ class DiddyApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
+        AppLanguageStore.init(this)
         DiagLog.setUp(this)
         SessionStore.context = this
         ChatSettings.appContext = this

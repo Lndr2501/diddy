@@ -16,8 +16,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.diddy.R
 import app.diddy.app.AppModel
 import app.diddy.matrix.Destination
 import app.diddy.matrix.MatrixAccount
@@ -109,6 +111,6 @@ fun MainScreen(account: MatrixAccount) {
 @Composable
 private fun EmptyDetailPane() {
     Box(Modifier.fillMaxSize().background(app.diddy.ui.theme.Theme.chat), contentAlignment = androidx.compose.ui.Alignment.Center) {
-        androidx.compose.material3.Text("Choose a chat or channel", color = app.diddy.ui.theme.Theme.muted)
+        androidx.compose.material3.Text(stringResource(R.string.main_empty_detail), color = app.diddy.ui.theme.Theme.muted)
     }
 }

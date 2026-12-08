@@ -4,14 +4,15 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.lifecycleScope
+import app.diddy.app.AppLanguageStore
 import app.diddy.app.AppModel
 import app.diddy.matrix.OAuthRedirects
 import app.diddy.ui.RootScreen
@@ -20,12 +21,13 @@ import app.diddy.ui.theme.ThemeStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
     /** Set while the OAuth page is open in a Custom Tab. */
     private var waitingForOAuth = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLanguageStore.syncFromSystem(this)
         applySystemBars()
         ThemeStore.systemAppearanceChanged(!isNightMode())
         OAuthRedirects.open = { url ->
@@ -57,6 +59,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        AppLanguageStore.syncFromSystem(this)
         ThemeStore.systemAppearanceChanged(!isNightMode())
     }
 
@@ -68,6 +71,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppLanguageStore.syncFromSystem(this)
         AppModel.resumeAll()
         app.diddy.call.SoundboardSync.refresh()
         if (waitingForOAuth) {
