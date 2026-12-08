@@ -180,7 +180,7 @@ test('an exit without the pipes ever closing still fails, after a bounded wait',
 });
 test('system audio support: Linux always, Windows from build 19041 with the helper, never elsewhere', () => {
   assert.deepEqual(systemAudioSupport({ platform: 'linux' }), { available: true });
-  assert.deepEqual(systemAudioSupport({ platform: 'darwin' }), { available: false });
+  assert.deepEqual(systemAudioSupport({ platform: 'freebsd' }), { available: false });
   for (const release of ['10.0.19041', '10.0.19045', '10.0.22631', '10.0.26100']) {
     assert.deepEqual(systemAudioSupport({ platform: 'win32', release }), { available: true });
   }

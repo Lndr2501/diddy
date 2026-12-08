@@ -59,8 +59,7 @@ import { diag } from '../plugins/diagnostics';
 import { IncomingCall, IncomingCallInfo } from './incoming-call/IncomingCall';
 import { callBannerShownAtom } from '../state/toasts';
 import { INCOMING_CALL_LEAVE_MS } from '../plugins/call/incomingCallText';
-import { canInvoke, invoke } from '../plugins/tauri';
-import { isMacOS } from '../utils/user-agent';
+import { canInvoke, invoke, isTauriMacShell } from '../plugins/tauri';
 
 type IncomingCallListenerProps = {
   callEmbed?: CallEmbed;
@@ -466,7 +465,7 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   // shell keeps its own setting and has no such command).
   const inCall = !!callEmbed;
   useEffect(() => {
-    if (!canInvoke() || isMacOS()) return;
+    if (!canInvoke() || isTauriMacShell()) return;
     invoke('set_in_call', { active: inCall }).catch(() => undefined);
   }, [inCall]);
 

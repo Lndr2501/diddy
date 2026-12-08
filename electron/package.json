@@ -3,7 +3,7 @@
   "productName": "Diddy",
   "desktopName": "Diddy.desktop",
   "version": "1.15.3",
-  "description": "Diddy - a Matrix chat client (Linux and Windows shell, Electron)",
+  "description": "Diddy - a Matrix chat client (Linux, Windows and macOS shell, Electron)",
   "private": true,
   "main": "main.cjs",
   "license": "AGPL-3.0-only",
@@ -12,8 +12,10 @@
     "build:audio": "mkdir -p native/bin && cc -std=c11 -O2 -Wall -Wextra -Werror native/system-audio.c -o native/bin/diddy-system-audio $(pkg-config --cflags --libs libpulse) -lm",
     "build:shortcut": "mkdir -p native/bin && cc -std=c11 -O2 -Wall -Wextra -Werror native/global-shortcut.c -o native/bin/diddy-global-shortcut $(pkg-config --cflags --libs gio-2.0)",
     "build:audio:win": "node native/build-windows-audio.cjs",
+    "build:audio:mac": "node native/build-macos-audio.cjs",
     "dist:linux": "npm run build:audio && npm run build:shortcut && electron-builder --linux AppImage deb rpm --publish never",
-    "dist:win": "npm run build:audio:win && electron-builder --win nsis --x64 --publish never"
+    "dist:win": "npm run build:audio:win && electron-builder --win nsis --x64 --publish never",
+    "dist:mac": "npm run build:audio:mac && electron-builder --mac dmg zip --publish never"
   },
   "devDependencies": {
     "electron": "45.3.4",
@@ -70,6 +72,42 @@
         {
           "from": "native/bin/diddy-global-shortcut",
           "to": "diddy-global-shortcut"
+        }
+      ]
+    },
+    "mac": {
+      "category": "public.app-category.social-networking",
+      "icon": "../src-tauri/icons/icon.icns",
+      "artifactName": "Diddy_${version}_${arch}.${ext}",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Diddy needs the microphone for voice chats and calls.",
+        "NSCameraUsageDescription": "Diddy needs the camera for video calls.",
+        "NSAudioCaptureUsageDescription": "Diddy shares the sound of other apps while you share your screen."
+      },
+      "extraResources": [
+        {
+          "from": "native/bin/diddy-system-audio",
+          "to": "diddy-system-audio"
         }
       ]
     },

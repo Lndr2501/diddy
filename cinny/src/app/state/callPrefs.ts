@@ -18,9 +18,9 @@ type Prefs = {
   noiseSuppression: boolean;
   /**
    * "Automatic mic volume": the browser's automatic gain, also while "Voice processing" is off.
-   * Windows and Linux (Chromium): on by default, many microphones are very quiet without it.
-   * macOS: off and not offered; the microphone is taken natively there, and WebKit's gain would
-   * bring back the system voice mode.
+   * Windows, Linux and macOS in the Electron shell (Chromium): on by default, many microphones are very quiet without it.
+   * macOS (Tauri/WebKit): off and not offered; the microphone is taken natively there, and WebKit's
+   * gain would bring back the system voice mode. macOS in the Electron shell is Chromium: offered.
    */
   autoGain: boolean;
 };
@@ -29,7 +29,10 @@ const KEY = 'diddyCallPrefs';
 
 /** Automatic gain is offered where Chromium captures the microphone (Windows, Linux). */
 export const autoGainSupported = (): boolean =>
-  typeof navigator !== 'undefined' && !/Macintosh|Mac OS X|iPhone|iPad/.test(navigator.userAgent);
+  typeof navigator !== 'undefined' &&
+  (!/Macintosh|Mac OS X|iPhone|iPad/.test(navigator.userAgent) ||
+    // Chromium on a Mac (Electron shell) captures the microphone itself, WebKit does not
+    (/Macintosh|Mac OS X/.test(navigator.userAgent) && /Chrome\//.test(navigator.userAgent)));
 
 const DEFAULTS: Prefs = {
   echoCancellation: false,

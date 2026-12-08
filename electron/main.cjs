@@ -1,4 +1,4 @@
-// Diddy on Linux: the same frontend as the Tauri build, in Electron (Chromium) instead of WebKitGTK.
+// Diddy on Linux, Windows and macOS: the same frontend as the Tauri build, in Electron (Chromium) instead of WebKitGTK.
 //
 // Why: WebKitGTK does WebRTC through GStreamer instead of libwebrtc and cannot run Element Call
 // properly: offers without a BUNDLE group (rejected by LiveKit), a deadlock in its network process
@@ -50,6 +50,7 @@ const { sanitizeHotkey } = require('./lib/globalHotkey.cjs');
 const { startPortalShortcut, startShortcutProcess } = require('./lib/portalShortcut.cjs');
 const { installShellInput } = require('./lib/shellInput.cjs');
 const { setUiLanguage } = require('./lib/uiStrings.cjs');
+const { buildMacMenuTemplate } = require('./lib/macMenu.cjs');
 
 const APP_PORT = 44548;
 const VERSION = (() => {
@@ -169,6 +170,8 @@ const appIcons = createAppIcons({
   configDir,
   nativeImage,
   windows,
+  // macOS has no window icons, the choice goes to the Dock
+  setDockIcon: process.platform === 'darwin' ? (image) => app.dock?.setIcon(image) : undefined,
   log: (line) => diag.writeLine(line),
 });
 
@@ -569,7 +572,15 @@ if (!app.requestSingleInstanceLock()) {
     diag.writeLine(
       `---- Diddy ${VERSION} started (${process.platform} ${process.arch}, electron ${process.versions.electron}, chromium ${process.versions.chrome}) ----`
     );
-    Menu.setApplicationMenu(null);
+    // macOS needs a menu for Cmd+C/V/X/A/Z/Q/H/M/W; elsewhere the windows have none.
+    Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate(buildMacMenuTemplate('Diddy')) : null);
+    if (process.platform === 'darwin') {
+      // The Dock shows the bundle icon until told otherwise; the window system may reset it while
+      // the app finishes launching (as in the Tauri build), so apply the saved choice a few times.
+      [0, 1500, 5000].forEach((delay) => setTimeout(() => {
+        try { appIcons.applySaved(); } catch (error) { diag.writeLine(`app icon: ${error.message}`); }
+      }, delay));
+    }
     // Windows: a microphone blocked in the privacy settings is the first thing to rule out.
     if (process.platform === 'win32') microphoneAccess();
     if (!process.env.DIDDY_DEV_URL) {
@@ -598,5 +609,11 @@ if (!app.requestSingleInstanceLock()) {
     watchDisplays();
   });
 
-  app.on('window-all-closed', () => app.quit());
+  // macOS keeps the app alive without windows (Dock icon reopens one); elsewhere closing ends it.
+  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('activate', () => {
+    if (!app.isReady() || quitting) return;
+    if (BrowserWindow.getAllWindows().length === 0) focusOrReopenMain();
+    else if (windows.has('main')) focusWindow(windows.get('main'));
+  });
 }

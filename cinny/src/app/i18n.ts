@@ -7,8 +7,7 @@ import dayjs from 'dayjs';
 import en from '../../locales/en.json';
 import { LocaleFile, LocaleMeta, flattenLocale, matchSystemLanguage } from './utils/localeFiles';
 import { SYSTEM_LANGUAGE, readCustomLanguages, readLanguagePref } from './state/language';
-import { canInvoke, invoke } from './plugins/tauri';
-import { isMacOS } from './utils/user-agent';
+import { canInvoke, invoke, isTauriMacShell } from './plugins/tauri';
 
 export const SOURCE_LANGUAGE = 'en';
 
@@ -104,7 +103,7 @@ const applyDateLocale = (code: string) => {
 // The Linux/Windows shell (Electron) shows its own right-click menu and screen picker; it gets
 // the texts of the `native` area with the language.
 const tellShell = (code: string) => {
-  if (!canInvoke() || isMacOS()) return;
+  if (!canInvoke() || isTauriMacShell()) return;
   const prefix = 'native.';
   const strings: Record<string, string> = {};
   Object.keys(sourceTexts())
