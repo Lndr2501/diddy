@@ -1,12 +1,13 @@
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
-import React from 'react';
-import FileSaver from 'file-saver';
+import React, { useCallback } from 'react';
 import classNames from 'classnames';
 import { Box, Chip, Icon, IconButton, Icons, Text, as } from 'folds';
 import * as css from './ImageViewer.css';
 import { useZoom } from '../../hooks/useZoom';
 import { usePan } from '../../hooks/usePan';
 import { downloadMedia } from '../../utils/matrix';
+import { saveAttachment } from '../../utils/saveAttachment';
+import { AsyncStatus, useAsyncCallback, ignoreRejection } from '../../hooks/useAsyncCallback';
 
 export type ImageViewerProps = {
   alt: string;
@@ -19,10 +20,12 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
     const { pan, cursor, onMouseDown } = usePan(zoom !== 1);
 
-    const handleDownload = async () => {
-      const fileContent = await downloadMedia(src);
-      FileSaver.saveAs(fileContent, alt);
-    };
+    // Not FileSaver directly: in the macOS app it can navigate the whole window to the image,
+    // which ends sync and a running call (#265).
+    const [downloadState, download] = useAsyncCallback(
+      useCallback(async () => saveAttachment(await downloadMedia(src), alt), [src, alt])
+    );
+    const downloadFailed = downloadState.status === AsyncStatus.Error;
 
     return (
       <Box
@@ -100,11 +103,12 @@ export const ImageViewer = as<'div', ImageViewerProps>(
             className={css.Control}
             size="300"
             radii="Pill"
-            onClick={handleDownload}
-            aria-label="Download"
-            title="Download"
+            onClick={ignoreRejection(download)}
+            disabled={downloadState.status === AsyncStatus.Loading}
+            aria-label={downloadFailed ? 'Download failed. Retry' : 'Download'}
+            title={downloadFailed ? 'Download failed. Retry' : 'Download'}
           >
-            <Icon size="50" src={Icons.Download} />
+            <Icon size="50" src={downloadFailed ? Icons.Warning : Icons.Download} />
           </IconButton>
         </div>
       </Box>
