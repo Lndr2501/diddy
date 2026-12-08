@@ -2287,7 +2287,12 @@ mod tests {
             std::thread::spawn(move || {
                 while !thread_stop.load(Ordering::SeqCst) {
                     match listener.accept() {
-                        Ok((mut stream, _)) => mock_serve_one(&mut stream, &thread_responses),
+                        Ok((mut stream, _)) => {
+                            // macOS/BSD hand out accepted sockets with the listener's O_NONBLOCK;
+                            // a read racing the request would then see WouldBlock and answer `{}`.
+                            stream.set_nonblocking(false).ok();
+                            mock_serve_one(&mut stream, &thread_responses)
+                        }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(5));
                         }
