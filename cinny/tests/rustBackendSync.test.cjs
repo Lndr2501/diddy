@@ -10,13 +10,17 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-const filename = path.join(__dirname, '../src/client/backendSyncLoop.ts');
-const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-}).outputText;
-const mod = {};
-vm.runInNewContext(compiled, { exports: mod }, { filename });
-const { runBackendSyncLoop } = mod;
+const loadModule = (name, dependencies = {}) => {
+  const filename = path.join(__dirname, '../src/client', name);
+  const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const mod = {};
+  vm.runInNewContext(compiled, { exports: mod, require: (id) => dependencies[id] }, { filename });
+  return mod;
+};
+const syncLoop = loadModule('backendSyncLoop.ts');
+const { runBackendSyncLoop } = syncLoop;
 
 // A wait that answers from a scripted list; the last answer repeats.
 const scripted = (answers) => {
@@ -59,6 +63,50 @@ test('a failed-sync error delta is handed to the handler (the loop recovers)', a
   assert.equal(deltas.length, 1);
   assert.equal(deltas[0].error, 'connection reset');
   assert.equal(state.calls, 2);
+});
+
+test('sync forwards typing clears and receipts alongside call updates', async () => {
+  const roomId = '!room:example.org';
+  const userId = '@a:example.org';
+  const live = {
+    nextBatch: 'b1',
+    rooms: [{ roomId, newEvents: 1, limited: false }],
+    toDevice: [{ type: 'm.call.test', sender: userId, senderDevice: null, encrypted: false, content: {} }],
+    rtcEvents: [{ roomId, event: { type: 'org.matrix.msc3401.call.member' } }],
+    ephemeral: [{ roomId, typingUserIds: [] }, {
+      roomId: '!other:example.org',
+      receipts: [{ eventId: '$read', userId, receiptType: 'm.read.private', threadId: 'main' }],
+    }],
+  };
+  const deltas = [];
+  const { wait } = scripted([live, { stopped: true }]);
+  await runBackendSyncLoop({ wait, onDelta: (delta) => deltas.push(delta), isActive: () => true });
+  assert.deepEqual(deltas, [live]);
+});
+
+test('the bridge uses the sidecar room commands and their camelCase arguments', async () => {
+  const roomId = '!room:example.org';
+  const members = [{ userId: '@a:example.org', displayName: null, avatarUrl: null, membership: 'join', powerLevel: 50 }];
+  const calls = [];
+  const bridge = loadModule('rustBackend.ts', {
+    './backendSyncLoop': syncLoop,
+    '../app/plugins/tauri': {
+      invoke: async (cmd, args) => {
+        calls.push([cmd, JSON.parse(JSON.stringify(args))]);
+        return cmd === 'backend_room_members' ? members : null;
+      },
+    },
+  });
+  await bridge.backendSendReceipt(roomId, '$read', 'm.read.private');
+  await bridge.backendSetTyping(roomId, true, 2500);
+  await bridge.backendSetTyping(roomId, false);
+  assert.deepEqual(await bridge.backendRoomMembers(roomId), members);
+  assert.deepEqual(calls, [
+    ['backend_send_receipt', { roomId, eventId: '$read', receiptType: 'm.read.private' }],
+    ['backend_set_typing', { roomId, typing: true, timeoutMs: 2500 }],
+    ['backend_set_typing', { roomId, typing: false }],
+    ['backend_room_members', { roomId }],
+  ]);
 });
 
 test('stopped ends the loop without calling the handler', async () => {

@@ -37,6 +37,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Semaphore};
 
 use crate::backend::{self, BackendState};
+use crate::presence::{self, ReadReceiptType};
 
 /// Version of the command contract (`backend_info`). 1 is the ten stage-1
 /// commands the Tauri shell also has; 2 adds `backend_info` and the `session`
@@ -46,7 +47,7 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 37] = [
+pub const COMMANDS: [&str; 40] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -84,6 +85,9 @@ pub const COMMANDS: [&str; 37] = [
     "backend_set_room_notification_mode",
     "backend_create_room",
     "backend_invite",
+    "backend_send_receipt",
+    "backend_set_typing",
+    "backend_room_members",
 ];
 
 /// Size and concurrency bounds of one [`serve_with`] loop.
@@ -274,6 +278,22 @@ struct RedactArgs {
     event_id: String,
     #[serde(default)]
     reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendReceiptArgs {
+    room_id: String,
+    event_id: String,
+    receipt_type: ReadReceiptType,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetTypingArgs {
+    room_id: String,
+    typing: bool,
+    timeout_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -559,6 +579,18 @@ impl Backend {
             "backend_invite" => {
                 let a: InviteArgs = parse_args(cmd, args, false)?;
                 to_value(crate::account::invite(state, a.room_id, a.user_id).await?)
+            }
+            "backend_send_receipt" => {
+                let a: SendReceiptArgs = parse_args(cmd, args, false)?;
+                to_value(presence::backend_send_receipt(state, &a.room_id, &a.event_id, a.receipt_type).await?)
+            }
+            "backend_set_typing" => {
+                let a: SetTypingArgs = parse_args(cmd, args, false)?;
+                to_value(presence::backend_set_typing(state, &a.room_id, a.typing, a.timeout_ms).await?)
+            }
+            "backend_room_members" => {
+                let a: RoomIdArgs = parse_args(cmd, args, false)?;
+                to_value(presence::backend_room_members(state, &a.room_id).await?)
             }
             _ => Err(format!("unknown command: {cmd}")),
         }

@@ -56,6 +56,9 @@ const BACKEND_COMMANDS = Object.freeze([
   'backend_set_room_notification_mode',
   'backend_create_room',
   'backend_invite',
+  'backend_send_receipt',
+  'backend_set_typing',
+  'backend_room_members',
 ]);
 const COMMAND_SET = new Set(BACKEND_COMMANDS);
 

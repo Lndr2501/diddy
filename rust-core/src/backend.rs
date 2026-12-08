@@ -876,6 +876,10 @@ async fn sync_loop(client: Client, feed: Arc<SyncFeed>) {
                     if !rtc.is_empty() {
                         delta["rtcEvents"] = serde_json::Value::Array(rtc);
                     }
+                    let ephemeral = crate::presence::ephemeral_deltas(&response.rooms.joined);
+                    if !ephemeral.is_empty() {
+                        delta["ephemeral"] = serde_json::json!(ephemeral);
+                    }
                     feed.push(delta);
                 }
                 Err(error) => {
@@ -2281,6 +2285,8 @@ mod account_tests;
 
 #[cfg(test)]
 mod tests {
+    mod presence;
+
     use super::*;
     use serde_json::{json, Value};
     use std::sync::atomic::AtomicU32;
@@ -3071,6 +3077,13 @@ mod tests {
     impl MockHomeserver {
         fn start(login_responses: Vec<serde_json::Value>) -> Self {
             Self::with_routes(login_responses, |_, _, _| None)
+        }
+
+        fn with_responses(
+            login_responses: Vec<Value>,
+            response_override: impl Fn(&str) -> Option<Value> + Send + 'static,
+        ) -> Self {
+            Self::with_routes(login_responses, move |_, path, _| response_override(path).map(|value| (200, value)))
         }
 
         pub(super) fn with_routes(

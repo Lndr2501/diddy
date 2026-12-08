@@ -146,6 +146,35 @@ test('account and room administration commands are routed and keep Matrix errors
   }
 });
 
+test('room commands complete while the sidecar is waiting for ephemeral updates', async () => {
+  const { backend, children } = setup();
+  const waiting = backend.invoke('backend_wait_sync');
+  await tick();
+  const child = children[0];
+  const waitRequest = child.requests[0] ?? (await child.nextRequest());
+  const roomId = '!room:example.org';
+  const cases = [
+    ['backend_send_receipt', { roomId, eventId: '$read', receiptType: 'm.read.private' }, null],
+    ['backend_set_typing', { roomId, typing: true, timeoutMs: 2500 }, null],
+    ['backend_room_members', { roomId }, [{ userId: '@a:example.org', powerLevel: 50 }]],
+  ];
+  for (const [cmd, args, value] of cases) {
+    const request = child.nextRequest();
+    const result = backend.invoke(cmd, args);
+    const sent = await request;
+    assert.equal(sent.cmd, cmd);
+    assert.deepEqual(sent.args, args);
+    child.reply({ id: sent.id, ok: true, value });
+    assert.deepEqual(await result, value);
+  }
+  assert.equal(waitRequest.cmd, 'backend_wait_sync');
+  const delta = { nextBatch: 'b1', rooms: [], ephemeral: [{ roomId, typingUserIds: [] }] };
+  child.reply({ id: waitRequest.id, ok: true, value: delta });
+  assert.deepEqual(await waiting, delta);
+  child.exit(0);
+  await backend.close();
+});
+
 test('the sidecar starts lazily, once, with the data dir and app version', async () => {
   const { backend, children, spawns } = setup();
   await tick();
@@ -576,6 +605,8 @@ test('the real diddy-backend answers through this client', { skip: !realBinary &
   const logs = [];
   const backend = createRustBackend({ binary: realBinary, dataDir, appVersion: 'test', log: (l) => logs.push(l) });
   try {
+    const info = await backend.invoke('backend_info');
+    assert.deepEqual([...info.commands].sort(), [...BACKEND_COMMANDS].sort());
     await assert.rejects(backend.invoke('backend_whoami'), { message: 'backend not started' });
     await assert.rejects(backend.invoke('backend_wait_sync'), { message: 'backend not started' });
     assert.equal(await backend.invoke('backend_logout'), null);

@@ -13,11 +13,11 @@
  */
 import type { ICreateRoomOpts, IPushRules } from 'matrix-js-sdk';
 import { canInvoke, invoke } from '../app/plugins/tauri';
-import type { BackendSyncDelta } from './backendSyncLoop';
+import type { BackendReceiptType, BackendSyncDelta } from './backendSyncLoop';
 import { runBackendSyncLoop } from './backendSyncLoop';
 import { asNativeError } from './nativeBackendError';
 
-export type { BackendSyncDelta } from './backendSyncLoop';
+export type { BackendReceiptType, BackendRoomEphemeral, BackendSyncDelta } from './backendSyncLoop';
 
 export type BackendSession = {
   userId: string;
@@ -345,3 +345,28 @@ export const backendCreateRoom = (options: BackendCreateRoomOptions): Promise<st
 
 export const backendInvite = (roomId: string, userId: string): Promise<void> =>
   withNativeError(invoke('backend_invite', { roomId, userId }));
+
+export type BackendRoomMember = {
+  userId: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  membership: string;
+  /** Room creators can have infinite power starting with room version 12. */
+  powerLevel: number | 'infinite';
+};
+
+export const backendSendReceipt = (
+  roomId: string,
+  eventId: string,
+  receiptType: BackendReceiptType
+): Promise<void> => invoke('backend_send_receipt', { roomId, eventId, receiptType });
+
+/** Starts typing for the given duration (default 4 s), or clears typing. */
+export const backendSetTyping = (
+  roomId: string,
+  typing: boolean,
+  timeoutMs?: number
+): Promise<void> => invoke('backend_set_typing', { roomId, typing, timeoutMs });
+
+export const backendRoomMembers = (roomId: string): Promise<BackendRoomMember[]> =>
+  invoke('backend_room_members', { roomId });
