@@ -258,21 +258,51 @@ und UI-Rendering bleiben unverändert.
       Login/Restore/Logout eines Kontos lassen die Dateien des anderen
       unberührt.
 
-## Plattformen — wichtigstes Finding
+## Plattformen — Rust-Kern und Sidecar
 
-- `src-tauri` ist die Tauri-Shell und betrifft praktisch nur **macOS**.
-  Linux/Windows laufen in **Electron** (`electron/main.cjs`): gleiches
-  Frontend, gleiches `__TAURI_INTERNALS__.invoke` via `preload.cjs`, aber der
-  Backend-Teil sitzt im Node-Main-Prozess — dort läuft matrix-rust-sdk nur,
-  wenn man es einbettet (Sidecar-Binary oder NAPI-Addon).
-- **Der Backend-Ersatz wirkt sich damit nur auf macOS aus.** Electron
-  (Linux/Windows), iOS (Swift) und Android (Kotlin) behalten ihren bisherigen
-  Stack; Element Call und der Rest bleiben dort unverändert.
-- Damit Electron ebenfalls profitiert: matrix-rust-sdk als Sidecar oder
-  NAPI-Addon in den Electron-Main-Prozess — noch nicht bewertet,
-  Entscheidung offen.
+- Das Backend liegt als eigenständiges Crate in **`rust-core/`** (Bibliothek
+  `diddy_core`, ohne Tauri-Abhängigkeit) mit dem Sidecar-Binary
+  **`diddy-backend`**. `src-tauri/src/backend.rs` bleibt bis zum Umstieg
+  (Stufe 3, `src-tauri/` fällt weg) als Kopie bestehen; Änderungen am Backend
+  gehören ab jetzt nach `rust-core/` (und bis dahin in beide).
+- **Electron** (Linux/Windows, später auch macOS) bedient die zehn
+  `backend_*`-Kommandos über das Sidecar: `electron/lib/rustBackend.cjs`
+  startet `diddy-backend` **beim ersten** `backend_*`-Aufruf (ein normaler
+  Start kostet keinen Extra-Prozess), parallele erste Aufrufe teilen sich einen
+  Start, ein Absturz lehnt alle offenen Aufrufe ab und der nächste Aufruf
+  startet neu. Argumente (Passwort!) werden nie geloggt.
+- **Protokoll** (`rust-core/src/protocol.rs`): NDJSON über stdin/stdout,
+  Anfrage `{"id","cmd","args"}`, Antwort `{"id","ok":true,"value"}` bzw.
+  `{"id","ok":false,"error"}`. Argument-Schlüssel genau wie die Seite sie an
+  `invoke` gibt (`camelCase`: `deviceName`, `roomId`). Jede Anfrage läuft in
+  einem eigenen Task, Antworten gehen in Fertig-Reihenfolge über einen
+  Writer-Task raus — ein hängendes `backend_wait_sync` (bis 60 s) blockiert
+  kein `backend_send_message`/`backend_logout`. Höchstens 64 Anfragen
+  gleichzeitig, Zeilen über 16 MiB werden beim Einlesen verworfen und
+  abgelehnt. `READY` und Logzeilen auf stderr, stdout nur Antworten.
+  stdin-EOF, SIGTERM oder SIGINT: Sync stoppen und abwarten, Store schließen,
+  Exit 0 (die Session bleibt für den nächsten Start).
+- **Datenordner**: ein Sidecar für die ganze App (wie Tauris eine
+  `BackendState`; Verbindungsfenster teilen es), `--data-dir` ist der
+  App-Datenordner neben den Browserdaten — unter Linux
+  `$XDG_DATA_HOME/app.diddy.desktop` (= Tauris `app_data_dir`), unter Windows
+  `%LOCALAPPDATA%\app.diddy.desktop` (lokal, nicht roamend: Geräteschlüssel).
+  Stores liegen in `<data-dir>/backend/`.
+- **TLS**: macOS und Windows nutzen den System-TLS-Stack (`native-tls`), Linux
+  rustls mit den System-CAs plus webpki-Roots — kein Linken gegen die
+  OpenSSL der Distribution (AppImage, Nix). SQLite ist gebündelt
+  (`bundled-sqlite`, Windows hat keins).
+- **Bauen**: `cd electron && node native/build-backend.cjs` (Release nach
+  `electron/native/bin/`), Tests `cargo test --manifest-path rust-core/Cargo.toml`
+  (CI-Workflow `Rust core` auf Linux, macOS und Windows). Gesucht wird das
+  Binary über `DIDDY_BACKEND_HELPER`, dann `process.resourcesPath`, dann
+  `electron/native/bin/`. Ins Paket (electron-builder `extraResources`, Nix)
+  kommt es erst mit Stufe 2/3 — bis dahin antworten die Kommandos ohne
+  Binary mit `Rust backend helper is not installed`.
+- iOS (Swift) und Android (Kotlin) behalten ihren bisherigen Stack; Element
+  Call bleibt unverändert.
 - Das Wait-Kommando-Design (statt Tauri-Events) hält den
-  Frontend-Vertrag über beide Shells hinweg identisch.
+  Frontend-Vertrag über alle Shells hinweg identisch.
 
 ## Element Call
 
@@ -313,7 +343,9 @@ gegen Synapse und nicht im Keychain gegengeprüft):
    angefasst haben.
 
 Diese Checkliste ist die automatisierte Abnahme
-`src-tauri/src/backend_acceptance.rs` (Workflow
+`src-tauri/src/backend_acceptance.rs` (gleichlautend in
+`rust-core/src/backend_acceptance.rs`, dort ohne Platzhalter-Web-Build:
+`cargo test --locked --lib backend_acceptance` in `rust-core/`) (Workflow
 `.github/workflows/backend-acceptance.yml`): Sie läuft auf einem GitHub-
 `macos-latest`-Runner gegen ein echtes, Wegwerf-Synapse und die echte
 macOS-Keychain — und dieselben Schritte lassen sich auf einem
