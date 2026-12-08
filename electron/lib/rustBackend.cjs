@@ -62,6 +62,11 @@ const BACKEND_COMMANDS = Object.freeze([
   'backend_devices',
   'backend_rename_device',
   'backend_delete_devices',
+  'backend_search_messages',
+  'backend_public_rooms',
+  'backend_search_users',
+  'backend_get_profile',
+  'backend_set_profile',
 ]);
 const COMMAND_SET = new Set(BACKEND_COMMANDS);
 
