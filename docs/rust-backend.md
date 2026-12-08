@@ -450,6 +450,50 @@ Beide Backends sprechen sie, und die UI muss nicht wissen, welches läuft.
   (Startzeit, gleichzeitige Requests, Speicher) und das Nachladen älterer
   UTD-Seiten nach `room_keys` (bisher nur die neueste Seite).
 
+## Medien und Anhänge (#298)
+
+- **Transport:** Eine Datei passt nie in eine Protokollzeile (16 MiB). Der
+  Sidecar hält sie deshalb in einem *Transfer* (`rust-core/src/media.rs`) und
+  gibt sie in Base64-Stücken von höchstens 4 MiB heraus
+  (`backend_media_read`). Uploads kommen stückweise mit Offset herein
+  (`backend_media_upload_append`). Ein wiederholtes Stück wird einmal
+  angenommen, eine Lücke abgelehnt. Alle offenen Transfers zusammen dürfen
+  512 MiB halten, ein Abbruch gibt den Speicher sofort frei
+  (`backend_media_close`).
+- **Konto-Bindung:** Transfers gehören der Sitzung, die sie geöffnet hat. Ein
+  Login, Restore, Logout oder Shutdown verwirft alle, und ein Handle einer
+  anderen Sitzung ist unbekannt. Konto A bekommt so nie Bytes, die mit dem
+  Token von B geholt wurden. Ein Download, der erst nach einem
+  Sitzungswechsel fertig wird, liefert `stale session`. Den Medien-Cache
+  führt das SDK im verschlüsselten Store des Kontos. Für den Seiten-Cache gilt
+  `accountMediaCacheKey` (luis, `nativeMediaContract.ts`). Es gibt keine
+  temporären Dateien und kein Token in einer URL.
+- **Download:** `backend_media_download { source, thumbnail? }` nimmt `url`
+  oder das verschlüsselte `file` des Events. Das SDK entschlüsselt und prüft
+  den SHA-256 der Daten.
+- **Upload:** `backend_media_upload_finish { handle, encrypt }` antwortet mit
+  `url` oder, für verschlüsselte Räume, mit `file`. Das Event geht über
+  `backend_send_event { roomId, eventType, content, txnId }` raus. Ein Retry
+  mit derselben Transaktions-ID erzeugt keine zweite Nachricht. Die
+  Nachrichtenzusammenfassung trägt `media` (`url`/`file`/`info`/`filename`)
+  als Quelle für den Download.
+- **Seite:** `cinny/src/client/nativeMedia.ts` lädt in Stücken mit Fortschritt
+  und AbortSignal herunter und hoch und gibt bei Abbruch oder Fehler den
+  Transfer frei. Ein Stück, das wegen eines vorübergehenden Fehlers
+  scheiterte, schickt es einmal am selben Offset neu. Fehler bildet
+  `mapMediaHttpError` ab: 401/403, 404, 413 und M_TOO_LARGE sind endgültig,
+  Zeitüberschreitung, 429 und 5xx wiederholbar.
+- **Abnahme Phase 6:** A lädt 20 MiB (über der Zeilengrenze) im Klartext und
+  verschlüsselt hoch und sendet die Datei-Events. Der Retry behält die
+  Event-ID. B findet beide im Verlauf und lädt sie byte-genau herunter. Eine
+  fehlende Datei liefert `404 / M_NOT_FOUND`, A's Handle ist für B unbekannt.
+  Lokal auf macOS gegen Synapse 1.166.0 grün.
+- **Offen:** das Einhängen in `useMediaAuthentication`, `upload-board` und die
+  Inhaltskomponenten hinter dem Fähigkeitsschalter, Speichern unter
+  (`saveAttachment`) mit dem Blob, Thumbnails beim Upload, fehlender
+  Plattenplatz als eigener Fehlerfall und echte Streaming-Downloads ohne
+  Pufferung im Sidecar für sehr große Dateien.
+
 ## Element Call
 
 - `CallEmbed` (`cinny/src/app/plugins/call/`) nutzt den **Eltern**-MatrixClient

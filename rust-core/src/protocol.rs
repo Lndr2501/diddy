@@ -46,7 +46,7 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 19] = [
+pub const COMMANDS: [&str; 26] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -56,6 +56,13 @@ pub const COMMANDS: [&str; 19] = [
     "backend_bootstrap_cross_signing",
     "backend_room_history",
     "backend_invites",
+    "backend_media_download",
+    "backend_media_read",
+    "backend_media_close",
+    "backend_media_upload_begin",
+    "backend_media_upload_append",
+    "backend_media_upload_finish",
+    "backend_send_event",
     "backend_login",
     "backend_restore",
     "backend_whoami",
@@ -172,6 +179,61 @@ struct RoomMessagesArgs {
 struct SendMessageArgs {
     room_id: String,
     body: String,
+    #[serde(default)]
+    txn_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaDownloadArgs {
+    source: matrix_sdk::ruma::events::room::MediaSource,
+    #[serde(default)]
+    thumbnail: Option<crate::media::ThumbnailRequest>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaReadArgs {
+    handle: u64,
+    offset: u64,
+    length: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HandleArgs {
+    handle: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadBeginArgs {
+    mimetype: String,
+    size: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadAppendArgs {
+    handle: u64,
+    offset: u64,
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadFinishArgs {
+    handle: u64,
+    #[serde(default)]
+    encrypt: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendEventArgs {
+    room_id: String,
+    event_type: String,
+    content: Value,
     #[serde(default)]
     txn_id: Option<String>,
 }
@@ -331,6 +393,38 @@ impl Backend {
                 to_value(backend::backend_room_history(state, &a.room_id, a.from.as_deref(), a.limit).await?)
             }
             "backend_invites" => to_value(backend::backend_invites(state).await?),
+            "backend_media_download" => {
+                // The source carries the file's decryption key.
+                let a: MediaDownloadArgs = parse_args(cmd, args, true)?;
+                to_value(backend::backend_media_download(state, a.source, a.thumbnail.as_ref()).await?)
+            }
+            "backend_media_read" => {
+                let a: MediaReadArgs = parse_args(cmd, args, false)?;
+                to_value(backend::backend_media_read(state, a.handle, a.offset, a.length)?)
+            }
+            "backend_media_close" => {
+                let a: HandleArgs = parse_args(cmd, args, false)?;
+                to_value(backend::backend_media_close(state, a.handle)?)
+            }
+            "backend_media_upload_begin" => {
+                let a: UploadBeginArgs = parse_args(cmd, args, false)?;
+                to_value(backend::backend_media_upload_begin(state, &a.mimetype, a.size)?)
+            }
+            "backend_media_upload_append" => {
+                // File bytes are private: no serde detail that could quote them.
+                let a: UploadAppendArgs = parse_args(cmd, args, true)?;
+                to_value(backend::backend_media_upload_append(state, a.handle, a.offset, &a.data)?)
+            }
+            "backend_media_upload_finish" => {
+                let a: UploadFinishArgs = parse_args(cmd, args, false)?;
+                backend::backend_media_upload_finish(state, a.handle, a.encrypt).await
+            }
+            "backend_send_event" => {
+                let a: SendEventArgs = parse_args(cmd, args, true)?;
+                to_value(
+                    backend::backend_send_event(state, &a.room_id, &a.event_type, a.content, a.txn_id.as_deref()).await?,
+                )
+            }
             "backend_encryption_state" => to_value(backend::backend_encryption_state(state).await?),
             "backend_recover" => {
                 let a: RecoverArgs = parse_args(cmd, args, true)?;

@@ -4,4 +4,5 @@
 
 pub mod backend;
 mod diag;
+pub mod media;
 pub mod protocol;
