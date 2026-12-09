@@ -15,6 +15,7 @@ import {
   searchableRoomIds,
 } from '../../../client/nativeDirectory';
 import { roomDisplayName } from '../../../client/nativeRoomListStore';
+import { parseRoomsSearchParam } from '../../../client/nativeHeaderHelpers';
 import type { BackendRoom, BackendSearchHit, BackendSearchPage } from '../../../client/rustBackend';
 import { formatNativeError } from '../../../client/nativeErrorText';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
@@ -141,7 +142,19 @@ export function NativeMessageSearch({ scopeRoomIds, scopeName }: NativeMessageSe
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const term = searchParams.get('term')?.trim() ?? '';
-  const global = searchParams.get('global') === 'true' || !scopeRoomIds;
+  const roomsParam = searchParams.get('rooms');
+  const filteredRoomIds = useMemo(() => parseRoomsSearchParam(roomsParam), [roomsParam]);
+  const hasRoomFilter = filteredRoomIds.length > 0;
+  const effectiveScopeRoomIds = hasRoomFilter ? filteredRoomIds : scopeRoomIds;
+  const effectiveScopeName = useMemo(() => {
+    if (!hasRoomFilter) return scopeName;
+    if (filteredRoomIds.length === 1) {
+      const target = state?.roomsById[filteredRoomIds[0]];
+      return target ? roomDisplayName(target) : filteredRoomIds[0];
+    }
+    return `${filteredRoomIds.length} rooms`;
+  }, [hasRoomFilter, filteredRoomIds, scopeName, state?.roomsById]);
+  const global = searchParams.get('global') === 'true' || !effectiveScopeRoomIds;
   const order = searchParams.get('order') === 'rank' ? 'rank' : 'recent';
 
   const rooms = useMemo(
@@ -149,8 +162,8 @@ export function NativeMessageSearch({ scopeRoomIds, scopeName }: NativeMessageSe
     [state?.roomIds, state?.roomsById]
   );
   const { roomIds, encrypted } = useMemo(
-    () => searchableRoomIds(rooms, global ? undefined : scopeRoomIds),
-    [rooms, global, scopeRoomIds]
+    () => searchableRoomIds(rooms, global ? undefined : effectiveScopeRoomIds),
+    [rooms, global, effectiveScopeRoomIds]
   );
 
   const { state: pager, more, restart } = useNativePager(() => {
@@ -217,7 +230,7 @@ export function NativeMessageSearch({ scopeRoomIds, scopeName }: NativeMessageSe
           >
             <Text size="B300">{t('nativeBackend.search.orderRank')}</Text>
           </Chip>
-          {scopeRoomIds && (
+          {effectiveScopeRoomIds && (
             <Chip
               variant={global ? 'Primary' : 'SurfaceVariant'}
               radii="Pill"
@@ -229,9 +242,9 @@ export function NativeMessageSearch({ scopeRoomIds, scopeName }: NativeMessageSe
           )}
         </Box>
         <Text size="T200" priority="300">
-          {global || !scopeName
+          {global || !effectiveScopeName
             ? t('nativeBackend.search.scopeAll')
-            : t('nativeBackend.search.scopeIn', { name: scopeName })}
+            : t('nativeBackend.search.scopeIn', { name: effectiveScopeName })}
         </Text>
         {encrypted > 0 && (
           <Box
