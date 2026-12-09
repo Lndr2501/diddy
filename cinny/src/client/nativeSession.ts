@@ -89,6 +89,13 @@ export const CAPABILITY_COMMANDS: Readonly<
     'backend_enable_recovery',
     'backend_bootstrap_cross_signing',
   ],
+  verification: [
+    'backend_verification_request',
+    'backend_verification_accept',
+    'backend_verification_start_sas',
+    'backend_verification_confirm_sas',
+    'backend_verification_cancel',
+  ],
 });
 
 /** What the probe found: whether the native backend is usable here and what it serves. */
@@ -131,6 +138,7 @@ export const capabilitiesOf = (commands: ReadonlySet<string>): BackendCapabiliti
     calls: has(CAPABILITY_COMMANDS.calls),
     sso: has(CAPABILITY_COMMANDS.sso),
     recovery: has(CAPABILITY_COMMANDS.recovery),
+    verification: has(CAPABILITY_COMMANDS.verification),
     history: has(CAPABILITY_COMMANDS.history),
   };
 };
@@ -495,6 +503,12 @@ export class NativeSession implements DesktopMatrixSession {
     }
     if (delta.toDevice?.length) this.emit({ type: 'to_device', messages: delta.toDevice });
     if (delta.rtcEvents?.length) this.emit({ type: 'rtc', events: delta.rtcEvents });
+    if (delta.presence?.length) this.emit({ type: 'presence', users: delta.presence });
+    if (delta.verification?.length) {
+      this.emit({ type: 'verification', flows: delta.verification });
+      // A verification delta is not a sync response: it has no rooms to refresh.
+      if (!delta.nextBatch) return;
+    }
     if (delta.roomKeys) {
       // Not a sync response: the backend saw new room keys (late keys, backup, other device).
       this.emit({ type: 'room_keys', roomIds: delta.roomKeys });

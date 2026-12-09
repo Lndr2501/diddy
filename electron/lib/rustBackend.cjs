@@ -79,6 +79,17 @@ const BACKEND_COMMANDS = Object.freeze([
   'backend_pushers',
   'backend_set_pusher',
   'backend_account_data_types',
+  'backend_set_presence',
+  'backend_get_presence',
+  'backend_verification_request',
+  'backend_verification_accept',
+  'backend_verification_start_sas',
+  'backend_verification_confirm_sas',
+  'backend_verification_cancel',
+  'backend_export_room_keys',
+  'backend_import_room_keys',
+  'backend_clear_cache',
+  'backend_access_token',
 ]);
 // Keep structured sidecar errors intact when main forwards them across Electron IPC.
 class SidecarCommandError extends Error {

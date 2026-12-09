@@ -256,6 +256,33 @@ test('sync deltas become events, idle answers are skipped, stopped ends the sess
   assert.equal(session.getState(), 'stopped');
 });
 
+test('verification and presence deltas become their own events; a verification delta is no sync', async () => {
+  const sidecar = fakeSidecar();
+  const session = sessionWith(sidecar);
+  const events = [];
+  session.subscribe((event) => events.push(event));
+  await session.login('https://hs', 'a', 'pw', 'Diddy');
+  const flow = { flowId: 'f1', userId: '@a:hs', isSelf: true, initiatedByMe: false, phase: 'requested' };
+  sidecar.waits.shift().resolve({ verification: [flow] });
+  await tick();
+  const presence = { userId: '@b:hs', presence: 'online', statusMsg: null, lastActiveAgo: 5, currentlyActive: true };
+  sidecar.waits.shift().resolve({ nextBatch: 's3', rooms: [], presence: [presence] });
+  await tick();
+  assert.deepEqual(plain(events.find((e) => e.type === 'verification')), { type: 'verification', flows: [flow] });
+  assert.deepEqual(plain(events.find((e) => e.type === 'presence')), { type: 'presence', users: [presence] });
+  // only the delta with a nextBatch is a sync: the verification one has no rooms to refresh
+  assert.equal(events.filter((e) => e.type === 'sync').length, 1);
+});
+
+test('the verification capability needs all five commands', () => {
+  const { capabilitiesOf, CAPABILITY_COMMANDS } = load('nativeSession');
+  const all = new Set(CAPABILITY_COMMANDS.verification);
+  assert.equal(all.size, 5);
+  assert.equal(capabilitiesOf(all).verification, true);
+  all.delete('backend_verification_cancel');
+  assert.equal(capabilitiesOf(all).verification, false);
+});
+
 test('a crashed sidecar restores the session once, then reports the error', async () => {
   let restores = 0;
   const sidecar = fakeSidecar({

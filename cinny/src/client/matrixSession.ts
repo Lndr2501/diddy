@@ -58,6 +58,7 @@ export const JS_CAPABILITIES: Readonly<BackendCapabilities> = Object.freeze({
   calls: true,
   sso: true,
   recovery: true,
+  verification: true,
   history: true,
 });
 

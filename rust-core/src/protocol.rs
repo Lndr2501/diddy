@@ -48,7 +48,7 @@ pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 60] = [
+pub const COMMANDS: [&str; 71] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -109,6 +109,17 @@ pub const COMMANDS: [&str; 60] = [
     "backend_pushers",
     "backend_set_pusher",
     "backend_account_data_types",
+    "backend_set_presence",
+    "backend_get_presence",
+    "backend_verification_request",
+    "backend_verification_accept",
+    "backend_verification_start_sas",
+    "backend_verification_confirm_sas",
+    "backend_verification_cancel",
+    "backend_export_room_keys",
+    "backend_import_room_keys",
+    "backend_clear_cache",
+    "backend_access_token",
 ];
 
 /// Size and concurrency bounds of one [`serve_with`] loop.
@@ -453,6 +464,47 @@ struct InviteArgs {
     user_id: matrix_sdk::ruma::OwnedUserId,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetPresenceArgs {
+    presence: crate::user_presence::Presence,
+    #[serde(default)]
+    status_msg: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UserIdArgs {
+    user_id: matrix_sdk::ruma::OwnedUserId,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlowArgs {
+    flow_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelVerificationArgs {
+    flow_id: String,
+    /// The emojis did not match.
+    #[serde(default)]
+    mismatch: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestVerificationArgs {
+    #[serde(default)]
+    device_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ImportRoomKeysArgs {
+    keys: String,
+}
+
 /// Parses the arguments of `cmd`. `null` (no arguments) counts as `{}`.
 /// With `redact`, a type error does not repeat serde's message: it quotes the
 /// offending value (`invalid type: integer 1234`), and for `backend_login`
@@ -761,6 +813,49 @@ impl Backend {
             "backend_unban" => {
                 let a: MemberActionArgs = parse_args(cmd, args, false)?;
                 to_value(crate::moderation::backend_unban(state, a.room_id, a.user_id, a.reason).await?)
+            }
+            "backend_set_presence" => {
+                let a: SetPresenceArgs = parse_args(cmd, args, false)?;
+                to_value(crate::user_presence::backend_set_presence(state, a.presence, a.status_msg).await?)
+            }
+            "backend_get_presence" => {
+                let a: UserIdArgs = parse_args(cmd, args, false)?;
+                to_value(crate::user_presence::backend_get_presence(state, a.user_id).await?)
+            }
+            "backend_verification_request" => {
+                let a: RequestVerificationArgs = parse_args(cmd, args, false)?;
+                let flow_id = crate::verification::backend_verification_request(state, a.device_id.as_deref()).await?;
+                Ok(json!({ "flowId": flow_id }))
+            }
+            "backend_verification_accept" => {
+                let a: FlowArgs = parse_args(cmd, args, false)?;
+                to_value(crate::verification::backend_verification_accept(state, &a.flow_id).await?)
+            }
+            "backend_verification_start_sas" => {
+                let a: FlowArgs = parse_args(cmd, args, false)?;
+                to_value(crate::verification::backend_verification_start_sas(state, &a.flow_id).await?)
+            }
+            "backend_verification_confirm_sas" => {
+                let a: FlowArgs = parse_args(cmd, args, false)?;
+                to_value(crate::verification::backend_verification_confirm_sas(state, &a.flow_id).await?)
+            }
+            "backend_verification_cancel" => {
+                let a: CancelVerificationArgs = parse_args(cmd, args, false)?;
+                to_value(crate::verification::backend_verification_cancel(state, &a.flow_id, a.mismatch).await?)
+            }
+            "backend_export_room_keys" => {
+                // The answer is the key material: never logged, and it only travels back to the page.
+                let keys = crate::room_keys::backend_export_room_keys(state, &self.data_dir).await?;
+                Ok(json!({ "keys": keys }))
+            }
+            "backend_import_room_keys" => {
+                // The keys are secret: no serde detail that could quote them.
+                let a: ImportRoomKeysArgs = parse_args(cmd, args, true)?;
+                to_value(crate::room_keys::backend_import_room_keys(state, &self.data_dir, &a.keys).await?)
+            }
+            "backend_clear_cache" => to_value(crate::maintenance::backend_clear_cache(state).await?),
+            "backend_access_token" => {
+                Ok(json!({ "accessToken": crate::maintenance::backend_access_token(state)? }))
             }
             _ => Err(format!("unknown command: {cmd}").into()),
         }

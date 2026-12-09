@@ -623,6 +623,62 @@ test.describe('native shell (Rust backend) UI', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });
+  test('verification: this device asks, compares emojis and is verified; an incoming request is accepted and refused', async () => {
+    await page.evaluate(() => window.__mock.setDeviceVerified(false));
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('Devices', { exact: true }).first().click();
+    await dialog.getByRole('button', { name: 'Refresh' }).click();
+    // this device asks the others
+    await dialog.getByRole('button', { name: 'Verify with another device' }).click();
+    await expect.poll(() => page.evaluate(() => window.__mock.verificationCalls())).toEqual(['request']);
+    const flow = { flowId: 'flow-own', deviceId: 'OTHER', initiatedByMe: true };
+    const verification = (extra) => page.evaluate((f) => window.__mock.verification(f), { ...flow, ...extra });
+    await verification({ phase: 'requested' });
+    await expect(page.getByText('Please accept the request from other device.')).toBeVisible();
+    await healthy('verification requested');
+    // the other device answered: this side starts the emoji flow by itself
+    await verification({ phase: 'ready' });
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.verificationCalls()))
+      .toContain('start_sas flow-own');
+    const emojis = [['🐶', 'Dog'], ['🐱', 'Cat'], ['🦁', 'Lion'], ['🐴', 'Horse'], ['🦄', 'Unicorn'], ['🐷', 'Pig'], ['🐘', 'Elephant']];
+    await verification({ phase: 'started', emojis });
+    await expect(page.getByText('Unicorn')).toBeVisible();
+    await expect(page.getByText('Confirm the emoji below')).toBeVisible();
+    await page.getByRole('button', { name: 'They Match' }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.verificationCalls()))
+      .toContain('confirm_sas flow-own');
+    await verification({ phase: 'done' });
+    await expect(page.getByText('Your device is verified.')).toBeVisible();
+    await healthy('verification done');
+    await page.getByRole('button', { name: 'Okay' }).click();
+    await expect(page.getByText('Your device is verified.')).toHaveCount(0);
+
+    // another device asks: accept, then the emojis differ
+    const incoming = { flowId: 'flow-in', deviceId: 'PHONE', initiatedByMe: false };
+    const incomingUpdate = (extra) => page.evaluate((f) => window.__mock.verification(f), { ...incoming, ...extra });
+    await incomingUpdate({ phase: 'requested' });
+    await page.getByRole('button', { name: 'Accept', exact: true }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.verificationCalls()))
+      .toContain('accept flow-in');
+    await incomingUpdate({ phase: 'ready' });
+    await expect(page.getByText('Verification request has been accepted.')).toBeVisible();
+    await incomingUpdate({ phase: 'started', emojis });
+    await page.getByRole('button', { name: 'Do not Match' }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.verificationCalls()))
+      .toContain('cancel flow-in mismatch');
+    await incomingUpdate({ phase: 'cancelled', cancelReason: 'The emojis did not match' });
+    await expect(page.getByText('Verification has been canceled.')).toBeVisible();
+    await page.getByRole('button', { name: 'Close' }).last().click();
+    await healthy('verification canceled');
+    await page.evaluate(() => window.__mock.setDeviceVerified(true));
+    await page.keyboard.press('Escape');
+  });
+
   test('settings account: display name reset, picture removal asks first', async () => {
     await page.getByRole('button', { name: 'User Settings' }).click();
     const dialog = page.getByRole('dialog');

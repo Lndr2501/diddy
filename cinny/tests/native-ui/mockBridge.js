@@ -29,7 +29,9 @@
     'backend_set_push_rule_actions', 'backend_put_push_rule', 'backend_delete_push_rule',
     'backend_threepids', 'backend_pushers', 'backend_set_pusher', 'backend_clear_cache',
     'backend_set_presence', 'backend_export_room_keys', 'backend_import_room_keys',
-    'backend_access_token', 'backend_account_data_types',
+    'backend_access_token', 'backend_account_data_types', 'backend_get_presence',
+    'backend_verification_request', 'backend_verification_accept', 'backend_verification_start_sas',
+    'backend_verification_confirm_sas', 'backend_verification_cancel',
   ];
 
   const room = (roomId, name, extra) => ({
@@ -87,6 +89,9 @@
   // contact details and pushers (the Matrix shapes of GET /account/3pid and GET /pushers)
   const ownProfile = { displayName: 'Luis', avatarUrl: 'mxc://test.local/pic' };
   let lastPresence;
+  let deviceVerified = true;
+  // calls of the verification commands, as `cmd args` strings, for the test
+  const verificationCalls = [];
   let importedKeys;
   let threepids = [{ medium: 'email', address: 'luis@test.local', validatedAt: now, addedAt: now }];
   let pushers = [];
@@ -165,7 +170,7 @@
     backend_push_rules: () => JSON.parse(JSON.stringify(pushRules)),
     backend_encryption_state: () => ({
       crossSigning: true, crossSigningComplete: true, backup: 'enabled', backupOnServer: true,
-      recovery: 'enabled', deviceVerified: true,
+      recovery: 'enabled', deviceVerified,
     }),
     backend_devices: () => JSON.parse(JSON.stringify(devices)),
     // the sidecar answers the server's password challenge first; `wrong` is refused again
@@ -221,6 +226,17 @@
     backend_access_token: () => ({ accessToken: 'mock-access-token' }),
     backend_account_data_types: () => ({ types: [...Object.keys(store), 'app.diddy.extra'] }),
     // Matrix presence of the chosen status (the last request is kept for the test)
+    backend_get_presence: () => ({
+      presence: lastPresence ? lastPresence.presence : 'online',
+      statusMsg: lastPresence && lastPresence.statusMsg ? lastPresence.statusMsg : null,
+      lastActiveAgo: 0, currentlyActive: true,
+    }),
+    // interactive verification: the commands only record, the test pushes the flow updates
+    backend_verification_request: (a) => { verificationCalls.push(`request ${a.deviceId || ''}`.trim()); return { flowId: 'flow-own' }; },
+    backend_verification_accept: (a) => { verificationCalls.push(`accept ${a.flowId}`); return null; },
+    backend_verification_start_sas: (a) => { verificationCalls.push(`start_sas ${a.flowId}`); return null; },
+    backend_verification_confirm_sas: (a) => { verificationCalls.push(`confirm_sas ${a.flowId}`); return null; },
+    backend_verification_cancel: (a) => { verificationCalls.push(`cancel ${a.flowId}${a.mismatch ? ' mismatch' : ''}`); return null; },
     backend_set_presence: (a) => {
       lastPresence = { presence: a.presence, statusMsg: a.statusMsg };
       return null;
@@ -424,6 +440,12 @@
     calls, unknown,
     lastPresence: () => lastPresence,
     importedKeys: () => importedKeys,
+    verificationCalls: () => [...verificationCalls],
+    setDeviceVerified: (value) => { deviceVerified = value; },
+    // a changed verification flow, as the sidecar announces it
+    verification: (flow) => pending.splice(0).forEach((resolve) => resolve({
+      verification: [{ userId: ME, isSelf: true, ...flow }],
+    })),
     push: (delta) => pending.splice(0).forEach((resolve) => resolve(delta)),
     addIncomingMessage: (roomId, sender, body, highlight = false) => {
       const m = msg(sender, body, 0);

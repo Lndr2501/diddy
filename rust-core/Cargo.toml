@@ -45,6 +45,9 @@ matrix-sdk = { version = "0.16.1", default-features = false, features = [
 ] }
 # Only for `OpenStoreError` (not re-exported by matrix-sdk); same version as its dependency.
 matrix-sdk-sqlite = "0.16.1"
+# Only for the room key export format (`room_keys.rs`: `decrypt_room_key_export`,
+# `encrypt_room_key_export`, `ExportedRoomKey`); not re-exported by matrix-sdk. Same version as its dependency.
+matrix-sdk-crypto = { version = "0.16.1", default-features = false }
 # Store directory keys (backend.rs): sha256 over the normalised homeserver URL
 # and the canonical user id, so two accounts never share a store directory or
 # a Keychain entry.

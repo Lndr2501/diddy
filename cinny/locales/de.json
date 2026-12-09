@@ -3392,7 +3392,13 @@
       "saveKey": "Bewahre diesen Schlüssel sicher auf. Diddy zeigt ihn nur jetzt an.",
       "keySaved": "Ich habe den Schlüssel gespeichert",
       "skip": "Jetzt überspringen",
-      "unverified": "Dieses Gerät ist unverifiziert. Interaktive Geräteverifizierung ist im Rust-Backend noch nicht verfügbar."
+      "unverified": "Dieses Gerät ist unverifiziert. Verifiziere es von einem anderen angemeldeten Gerät aus oder entsperre die Wiederherstellung mit deinem Wiederherstellungsschlüssel."
+    },
+    "verification": {
+      "title": "Dieses Gerät verifizieren",
+      "request": "Mit anderem Gerät verifizieren",
+      "requesting": "Anfrage wird gesendet…",
+      "requestFailed": "Die Verifizierungsanfrage konnte nicht gesendet werden."
     },
     "retry": "Erneut versuchen",
     "search": {

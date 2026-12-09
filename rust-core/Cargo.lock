@@ -674,6 +674,7 @@ dependencies = [
  "futures-util",
  "keyring",
  "matrix-sdk",
+ "matrix-sdk-crypto",
  "matrix-sdk-sqlite",
  "mime",
  "rand 0.9.5",

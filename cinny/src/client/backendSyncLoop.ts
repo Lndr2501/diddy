@@ -48,6 +48,40 @@ export type BackendRoomEphemeral = {
   }>;
 };
 
+/** Matrix presence of one user (sidecar `presence` array of a sync delta, `backend_get_presence`). */
+export type BackendPresenceState = 'online' | 'unavailable' | 'offline';
+
+export type BackendPresenceUpdate = {
+  /** Absent in the answer of `backend_get_presence`, which was asked for one user. */
+  userId?: string;
+  presence: BackendPresenceState;
+  statusMsg: string | null;
+  /** Milliseconds since the user was last active, when the server knows. */
+  lastActiveAgo: number | null;
+  currentlyActive: boolean | null;
+};
+
+export type BackendVerificationPhase = 'requested' | 'ready' | 'started' | 'done' | 'cancelled';
+
+/**
+ * One interactive verification flow (sidecar `verification` array of a delta). Only a change is
+ * announced; `done` and `cancelled` are the last entry of a flow.
+ */
+export type BackendVerificationFlow = {
+  flowId: string;
+  userId: string;
+  /** The device on the other end, once known. */
+  deviceId?: string;
+  /** Verifying one of the own devices (the only kind the sidecar offers). */
+  isSelf: boolean;
+  /** This device asked; otherwise the other side did and waits for `accept`. */
+  initiatedByMe?: boolean;
+  phase: BackendVerificationPhase;
+  /** `[emoji, name]` pairs to compare, only while the short authentication string can be shown. */
+  emojis?: Array<[string, string]>;
+  cancelReason?: string;
+};
+
 export type BackendSyncDelta = {
   nextBatch?: string;
   invites?: number;
@@ -72,6 +106,10 @@ export type BackendSyncDelta = {
   rtcEvents?: Array<{ roomId: string; event: Record<string, unknown> }>;
   /** Rooms with typing or receipt updates in this sync. */
   ephemeral?: BackendRoomEphemeral[];
+  /** Presence events of this sync. */
+  presence?: BackendPresenceUpdate[];
+  /** Changed verification flows. Such a delta carries nothing else. */
+  verification?: BackendVerificationFlow[];
 };
 
 export type BackendSyncLoop = {

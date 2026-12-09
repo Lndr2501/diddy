@@ -116,6 +116,11 @@ pub(crate) struct SyncFeed {
     /// it. Waiters return `{"stopped": true}` instead of hanging on a feed
     /// that is done.
     stopped: AtomicBool,
+    /// The presence the sync loop announces with every request
+    /// (`backend_set_presence`, user_presence.rs); online until the page says otherwise.
+    presence: Mutex<crate::user_presence::Presence>,
+    /// Hand-over of verification requests to the session's tracker task (verification.rs).
+    pub(crate) verification: crate::verification::Tracking,
 }
 
 #[derive(Default)]
@@ -150,6 +155,26 @@ impl SyncFeed {
     fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
+
+    fn presence(&self) -> crate::user_presence::Presence {
+        *self.presence.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The sync feed of the running session (also where verification trackers queue their deltas).
+pub(crate) fn feed_of(state: &BackendState) -> Result<Arc<SyncFeed>, String> {
+    let inner = inner_of(state)?;
+    check_expected_session(&inner)?;
+    inner.sync_feed.clone().ok_or_else(|| "backend not started".to_string())
+}
+
+/// Makes the running sync loop announce `presence` from its next request on.
+pub(crate) fn set_sync_presence(state: &BackendState, presence: crate::user_presence::Presence) -> Result<(), String> {
+    let inner = inner_of(state)?;
+    check_expected_session(&inner)?;
+    let feed = inner.sync_feed.as_ref().ok_or_else(|| "backend not started".to_string())?;
+    *feed.presence.lock().unwrap_or_else(|e| e.into_inner()) = presence;
+    Ok(())
 }
 
 /// What the frontend needs to know about the current session. `session` is
@@ -748,7 +773,8 @@ fn start_session_tasks(
             tokio::select! {
                 _ = sync_loop(client.clone(), feed.clone()) => {}
                 _ = save_refreshed_tokens(client.clone(), dir) => {}
-                _ = watch_room_keys(client, feed) => {}
+                _ = watch_room_keys(client.clone(), feed.clone()) => {}
+                _ = crate::verification::watch(client, feed) => {}
             }
         });
     })
@@ -831,16 +857,19 @@ fn is_soft_logout(error: &matrix_sdk::Error) -> bool {
 
 async fn sync_loop(client: Client, feed: Arc<SyncFeed>) {
     {
-        // Lazy-loading members keeps sync responses small: the server only
-        // sends membership events for the rooms that actually changed.
-        let settings = SyncSettings::default()
-            .timeout(Duration::from_secs(30))
-            .filter(SyncFilter::from(FilterDefinition::with_lazy_loading()));
         let mut backoff = Duration::from_secs(5);
         loop {
             if feed.is_stopped() {
                 break;
             }
+            // Lazy-loading members keeps sync responses small: the server only
+            // sends membership events for the rooms that actually changed. The
+            // presence is read per request, so a status change reaches the server
+            // with the next sync.
+            let settings = SyncSettings::default()
+                .timeout(Duration::from_secs(30))
+                .filter(SyncFilter::from(FilterDefinition::with_lazy_loading()))
+                .set_presence(feed.presence().state());
             let mut session_changes = client.subscribe_to_session_changes();
             match client.sync_once(settings.clone()).await {
                 Ok(response) => {
@@ -882,6 +911,10 @@ async fn sync_loop(client: Client, feed: Arc<SyncFeed>) {
                         event.get_field::<String>("type").ok().flatten()
                     }).collect::<Vec<_>>();
                     delta["accountData"] = serde_json::json!(account_data);
+                    let presence = crate::user_presence::presence_deltas(&response.presence);
+                    if !presence.is_empty() {
+                        delta["presence"] = serde_json::json!(presence);
+                    }
                     feed.push(delta);
                 }
                 Err(error) => {
@@ -2481,6 +2514,10 @@ mod account_tests;
 #[cfg(test)]
 #[path = "account_settings_tests.rs"]
 mod account_settings_tests;
+
+#[cfg(test)]
+#[path = "session_tools_tests.rs"]
+mod session_tools_tests;
 
 #[cfg(test)]
 #[path = "directory_tests.rs"]

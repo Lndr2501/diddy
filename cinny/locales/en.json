@@ -3392,7 +3392,13 @@
       "saveKey": "Store this key somewhere safe. Diddy only shows it now.",
       "keySaved": "I saved the key",
       "skip": "Skip for now",
-      "unverified": "This device is unverified. Interactive device verification is not available in the Rust backend yet."
+      "unverified": "This device is unverified. Verify it from another signed-in device, or unlock recovery with your recovery key."
+    },
+    "verification": {
+      "title": "Verify this device",
+      "request": "Verify with another device",
+      "requesting": "Sending request…",
+      "requestFailed": "Could not send the verification request."
     },
     "retry": "Try again",
     "search": {
