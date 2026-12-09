@@ -76,7 +76,9 @@ import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { DiddyName } from '../../components/diddy/DiddyName';
 import { NameEffectRoom } from '../../components/diddy/DiddyName.css';
+import { useMxcUrl } from '../../plugins/diddy/media';
 import { readProfileForView, useDiddyProfile } from '../../plugins/diddy/profiles';
+import { useNativeDiddyProfile } from '../../plugins/diddy/nativeProfiles';
 import { useMyStatus } from '../../plugins/diddy/status';
 import { useRoomBots } from '../../hooks/useRoomBots';
 import {
@@ -162,7 +164,9 @@ type MemberItemProps = {
   /** announced itself as a bot (dev.diddy.bot / dev.diddy.commands): "Bot" as the status line */
   bot?: boolean;
 };
-type MemberRowViewProps = Omit<MemberItemProps, 'room' | 'member'> & {
+type MemberRowViewProps = Omit<MemberItemProps, 'room' | 'member' | 'mx' | 'useAuthentication'> & {
+  mx?: MatrixClient;
+  useAuthentication?: boolean;
   userId: string;
   name: string;
   avatarMxc?: string;
@@ -187,11 +191,17 @@ function MemberRowViewBase({
   bot,
 }: MemberRowViewProps) {
   const { t } = useTranslation();
-  const avatarUrl = avatarMxc
-    ? mx.mxcUrlToHttp(avatarMxc, 100, 100, 'crop', undefined, false, useAuthentication)
-    : undefined;
+  const nativeSession = useNativeSession();
+  const nativeAvatarUrl = useMxcUrl(mx ? undefined : avatarMxc, { w: 100, h: 100 });
+  const jsAvatarUrl =
+    mx && avatarMxc
+      ? mx.mxcUrlToHttp(avatarMxc, 100, 100, 'crop', undefined, false, useAuthentication)
+      : undefined;
+  const avatarUrl = mx ? jsAvatarUrl : nativeAvatarUrl;
   const presence = usePresenceState(userId);
-  const diddyProfile = useDiddyProfile(mx, userId);
+  const jsProfile = useDiddyProfile(mx, userId);
+  const nativeProfile = useNativeDiddyProfile(mx ? undefined : nativeSession, userId);
+  const diddyProfile = mx ? jsProfile : nativeProfile;
   const nameplate = diddyProfile?.nameplate;
   const animateNameplate = useNameplateAnimation();
   const withNameplate = hasNameplate(nameplate);

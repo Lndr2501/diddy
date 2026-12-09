@@ -7,6 +7,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { Avatar, Text, toRem } from 'folds';
+import { useTranslation } from 'react-i18next';
 import { CallEmbed, useCallControlState } from '../../plugins/call';
 import {
   EMPTY_STAGE,
@@ -19,11 +20,11 @@ import {
   stageMutationMatters,
   stageSignature,
 } from '../../plugins/call/callStage';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { useMatrixClient, useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { useMxcUrl } from '../../plugins/diddy/media';
 import { useRoom } from '../../hooks/useRoom';
 import { getMemberAvatarMxc } from '../../utils/room';
-import { mxcUrlToHttp } from '../../utils/matrix';
 import { UserAvatar } from '../../components/user-avatar';
 import { openCallUserMenu } from '../../plugins/callFrameMenu';
 import { useLocalSpeaking } from '../../plugins/call/localSpeaking';
@@ -41,7 +42,6 @@ import { isZoomed, ZOOM_MAX, zoomPercent, zoomTransform } from '../../plugins/ca
 import { cachedLiveKitRooms } from '../../plugins/call/callMute';
 import { isOwnShare, localIdentities, shareWatch } from '../../plugins/call/shareWatch';
 import * as css from './styles.css';
-import { useTranslation } from 'react-i18next';
 
 /** Who is on the call, read from Element Call and kept up to date (cheap: only on change). */
 function useCallStage(callEmbed: CallEmbed): StageModel {
@@ -218,11 +218,10 @@ export function PersonTileView({
   onContextMenu?: (evt: MouseEvent) => void;
 }) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const avatarUrl = avatarMxc
-    ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 192, 192, 'crop') ?? undefined
-    : undefined;
+  const mx = useMatrixClientOptional();
+  const nativeSession = useNativeSession();
+  const myUserId = nativeSession?.identity()?.userId ?? mx?.getUserId() ?? undefined;
+  const avatarUrl = useMxcUrl(avatarMxc, { w: 192, h: 192 });
   const handleContextMenu = onContextMenu;
   const camera = person.video?.getVideoTracks()[0]?.getSettings?.();
   const ratio = camera?.width && camera?.height ? camera.width / camera.height : 16 / 9;
@@ -246,7 +245,7 @@ export function PersonTileView({
         </span>
       )}
       {person.video ? (
-        <StageVideo stream={person.video} fit="cover" mirror={person.userId === mx.getUserId()} />
+        <StageVideo stream={person.video} fit="cover" mirror={person.userId === myUserId} />
       ) : (
         <Avatar className={css.StageAvatar} radii="Pill">
           <UserAvatar

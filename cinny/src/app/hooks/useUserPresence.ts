@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { User, UserEvent, UserEventHandlerMap } from 'matrix-js-sdk';
-import { useMatrixClient } from './useMatrixClient';
+import { useMatrixClientOptional } from './useMatrixClient';
 
 export enum Presence {
   Online = 'online',
@@ -44,8 +44,8 @@ type PresenceSnapshot = {
 };
 
 export const useUserPresence = (userId: string | undefined): UserPresence | undefined => {
-  const mx = useMatrixClient();
-  const user = userId ? mx.getUser(userId) : null;
+  const mx = useMatrixClientOptional();
+  const user = mx && userId ? mx.getUser(userId) : null;
 
   const [snapshot, setSnapshot] = useState<PresenceSnapshot>(() => ({
     user,

@@ -1,5 +1,5 @@
 import { useMemo, useRef } from 'react';
-import { useMatrixClient } from './useMatrixClient';
+import { useMatrixClientOptional } from './useMatrixClient';
 import { useUserPresence } from './useUserPresence';
 import { useDiddyProfile } from '../plugins/diddy/profiles';
 import { usePreviewOverride } from '../plugins/diddy/previewOverride';
@@ -21,9 +21,9 @@ export type ShownPresence = {
  * card): Matrix presence combined with the status picked in Diddy. Undefined while unknown.
  */
 export const usePresenceState = (userId: string | undefined): ShownPresence | undefined => {
-  const mx = useMatrixClient();
+  const mx = useMatrixClientOptional();
   const presence = useUserPresence(userId);
-  const chosen = useDiddyProfile(mx, userId)?.status;
+  const chosen = useDiddyProfile(mx ?? undefined, userId)?.status;
   // the profile editor's previews show the state the draft status will give (#105)
   const override = usePreviewOverride(userId)?.presence;
 

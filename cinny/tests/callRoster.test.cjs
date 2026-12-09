@@ -59,6 +59,9 @@ const imports = {
   },
   '../../utils/dom': { getMouseEventCords: () => ({ x: 0, y: 0 }) },
   '../../plugins/callFrameMenu': { openCallUserMenu: () => {} },
+  '../../plugins/diddy/media': {
+    useMxcUrl: (mxc) => (mxc ? `https://cdn.example/${mxc.split('/').pop()}` : undefined),
+  },
   './styles.css': css,
   // #57: @single:x.de is talking to an agent
   '../../state/agentVoice': { useAgentTalking: (userId) => userId === '@single:x.de' },

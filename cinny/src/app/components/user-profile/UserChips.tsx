@@ -21,7 +21,8 @@ import {
   Avatar,
   IconSrc,
 } from 'folds';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClient, useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
 import { getMxIdServer } from '../../utils/matrix';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { stopPropagation } from '../../utils/keyboard';
@@ -51,8 +52,10 @@ import { useTranslation } from 'react-i18next';
 
 export function ServerChip({ server }: { server: string }) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
-  const myServer = getMxIdServer(mx.getSafeUserId());
+  const mx = useMatrixClientOptional();
+  const nativeSession = useNativeSession();
+  const myUserId = nativeSession?.identity()?.userId ?? mx?.getSafeUserId() ?? '';
+  const myServer = myUserId ? getMxIdServer(myUserId) : undefined;
   const navigate = useNavigate();
   const closeProfile = useCloseUserRoomProfile();
   const [copied, setCopied] = useTimeoutToggle();

@@ -1,8 +1,10 @@
 import { CallMembership } from 'matrix-js-sdk/lib/matrixrtc/CallMembership';
 import React, { useState } from 'react';
 import { Avatar, Box, Icon, Icons, Text, toRem } from 'folds';
+import { useTranslation } from 'react-i18next';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { useMxcUrl } from '../../plugins/diddy/media';
 import { useOpenLargeUserProfile, useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { getMemberAvatarMxc, getMemberDisplayName } from '../../utils/room';
 import { useRoom } from '../../hooks/useRoom';
@@ -12,7 +14,6 @@ import { getMouseEventCords } from '../../utils/dom';
 import * as css from './styles.css';
 import { useAgentTalking } from '../../state/agentVoice';
 import { openCallUserMenu } from '../../plugins/callFrameMenu';
-import { useTranslation } from 'react-i18next';
 
 type CallMemberCardProps = {
   member: CallMembership;
@@ -44,11 +45,7 @@ export function CallRosterChipView({
   onContextMenu,
 }: CallRosterChipViewProps) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const avatarUrl = avatarMxc
-    ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 64, 64) ?? undefined
-    : undefined;
+  const avatarUrl = useMxcUrl(avatarMxc, { w: 64, h: 64 });
   return (
     <Box
       as="button"

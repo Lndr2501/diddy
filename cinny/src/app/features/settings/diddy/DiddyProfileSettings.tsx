@@ -11,16 +11,19 @@ import React, {
 import { EventType } from 'matrix-js-sdk';
 import classNames from 'classnames';
 import { Avatar, Box, Button, Icon, Icons, Scroll, Switch, Text, toRem } from 'folds';
+import { useTranslation } from 'react-i18next';
 import { Page } from '../../../components/page';
 import { canSaveWithDialog, saveTextFileAs } from '../../../plugins/tauri';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useNativeSession } from '../../../hooks/useMatrixSession';
-import { InsetGroup, InsetRow, InsetSection, SettingsPage } from '../inset-list';
-import { NATIVE_UNSUPPORTED_NOTES } from '../../../../client/nativeAccountData';
+import { useNativeRoomListState } from '../../../hooks/useNativeRoomList';
+import { roomDisplayName } from '../../../../client/nativeRoomListStore';
+import { getNativeProfile, subscribeNativeOwnProfile } from '../../../../client/nativeDirectory';
+import type { NativeSession } from '../../../../client/nativeSession';
+import type { BackendProfile } from '../../../../client/rustBackend';
 import { useUserProfile } from '../../../hooks/useUserProfile';
 import { useUserPresence } from '../../../hooks/useUserPresence';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
-import { getMxIdLocalPart, mxcUrlToHttp } from '../../../utils/matrix';
+import { getMxIdLocalPart } from '../../../utils/matrix';
 import { nameInitials } from '../../../utils/common';
 import {
   useDiddyProfile,
@@ -28,6 +31,16 @@ import {
   getDiddyDebugInfo,
   useOwnProfileKnown,
 } from '../../../plugins/diddy/profiles';
+import {
+  adoptNativeOptionsRoomAction,
+  createNativeOptionsRoomAction,
+  getNativeDiddyDebugRooms,
+  refreshNativeDiddyStore,
+  setNativeMyProfile,
+  useNativeDiddyProfile,
+  useNativeOptionsRooms,
+  useNativeOwnProfileKnown,
+} from '../../../plugins/diddy/nativeProfiles';
 import {
   DiscoveredRoom,
   discoverSpaceRooms,
@@ -44,13 +57,25 @@ import {
 import {
   uploadDiddyMedia,
   uploadNameplateMedia,
+  uploadNativeDiddyMedia,
+  uploadNativeNameplateMedia,
+  uploadNativeProfileEffect,
+  uploadNativeProfileFrame,
   uploadProfileEffect,
   uploadProfileFrame,
   useMxcUrl,
 } from '../../../plugins/diddy/media';
 import { readNameplateZip } from '../../../plugins/diddy/nameplateZip';
-import { readProfileEffectImage, readProfileEffectZip } from '../../../plugins/diddy/effectZip';
-import { readProfileFrameImage, readProfileFrameZip } from '../../../plugins/diddy/frameZip';
+import {
+  ImportedEffect,
+  readProfileEffectImage,
+  readProfileEffectZip,
+} from '../../../plugins/diddy/effectZip';
+import {
+  ImportedFrame,
+  readProfileFrameImage,
+  readProfileFrameZip,
+} from '../../../plugins/diddy/frameZip';
 import {
   MAX_FRAME_LAYER_BYTES,
   MAX_FRAME_LAYERS,
@@ -72,12 +97,15 @@ import {
 } from '../../../plugins/diddy/nameplate';
 import {
   CardStyle,
+  DiddyProfile,
   ImagePos,
   NAME_FONTS,
   NameEffect,
   NameStyle,
   NameplateStyle,
   OPTIONS_ROOM_NAME,
+  ProfileEffect,
+  ProfileFrame,
 } from '../../../plugins/diddy/types';
 import { BadgeEditor } from './BadgeEditor';
 import { setShareVersion, useShareVersion } from '../../../state/versionShare';
@@ -133,7 +161,6 @@ import { EditorLayout, stickyEditorLayout } from './editorLayout';
 import { STATUS_OPTIONS } from '../../../components/user-panel/UserPanelFace';
 import { StatusIcon } from '../../../components/presence/StatusIcon';
 import { stateOfChosen } from '../../../utils/presenceState';
-import { useTranslation } from 'react-i18next';
 import { translate } from '../../../i18n';
 
 type Draft = ProfileDraft;
@@ -273,25 +300,25 @@ function PositionEditor({ mxc, pos, width, ratio, onChange }: PositionEditorProp
 
 // --- debug info --------------------------------------------------------------------------------
 
-type DebugInfo = Awaited<ReturnType<typeof getDiddyDebugInfo>>;
+type DebugRoomRow = Awaited<ReturnType<typeof getDiddyDebugInfo>>['rooms'][number];
 
-function DebugPanel({ mx }: { mx: Parameters<typeof getDiddyDebugInfo>[0] }) {
+function DebugPanel({ loadRooms }: { loadRooms: () => Promise<DebugRoomRow[]> }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [tick, setTick] = useState(0);
-  const [info, setInfo] = useState<DebugInfo>();
+  const [rooms, setRooms] = useState<DebugRoomRow[]>();
   useEffect(() => {
     if (!open) return undefined;
     let alive = true;
-    Promise.resolve(getDiddyDebugInfo(mx))
+    loadRooms()
       .then((result) => {
-        if (alive) setInfo(result);
+        if (alive) setRooms(result);
       })
       .catch(() => undefined);
     return () => {
       alive = false;
     };
-  }, [mx, open, tick]);
+  }, [loadRooms, open, tick]);
 
   return (
     <details
@@ -310,7 +337,7 @@ function DebugPanel({ mx }: { mx: Parameters<typeof getDiddyDebugInfo>[0] }) {
           variant="Secondary"
           fill="Soft"
           radii="300"
-          onClick={() => setTick((t) => t + 1)}
+          onClick={() => setTick((n) => n + 1)}
         >
           <Text size="B300">{t('settings.diddyProfile.refresh')}</Text>
         </Button>
@@ -330,7 +357,7 @@ function DebugPanel({ mx }: { mx: Parameters<typeof getDiddyDebugInfo>[0] }) {
             </tr>
           </thead>
           <tbody>
-            {(info?.rooms ?? []).map((r) => (
+            {(rooms ?? []).map((r) => (
               <tr key={r.roomId} title={r.roomId}>
                 <td>{r.name}</td>
                 <td>{r.mode}</td>
@@ -348,7 +375,7 @@ function DebugPanel({ mx }: { mx: Parameters<typeof getDiddyDebugInfo>[0] }) {
                 </td>
               </tr>
             ))}
-            {info && info.rooms.length === 0 && (
+            {rooms && rooms.length === 0 && (
               <tr>
                 <td colSpan={8}>{t('settings.diddyProfile.noDataRooms')}</td>
               </tr>
@@ -393,24 +420,50 @@ const usePageLayout = () => {
 
 // --- main --------------------------------------------------------------------------------------
 
+type ProfileSettingsBackend = {
+  myId: string;
+  displayName: string;
+  avatarMxc?: string;
+  livePresenceStatus?: string;
+  optionsRooms: Array<{ roomId: string; name: string; light: boolean }>;
+  stored: DiddyProfile | undefined;
+  profileKnown: boolean;
+  spaces: Array<{ roomId: string; name: string }>;
+  existingRooms: Array<{ roomId: string; name: string; topic?: string }>;
+  isJoinedRoom: (roomId: string) => boolean;
+  discoverSpaceRooms?: () => Promise<DiscoveredRoom[]>;
+  joinRoom?: (roomId: string, via?: string[]) => Promise<void>;
+  createOptionsRoom: (spaceId: string | undefined, name: string) => Promise<void>;
+  adoptOptionsRoom: (roomId: string, tagTopic: boolean) => Promise<void>;
+  uploadMedia: (file: File) => Promise<string>;
+  uploadNameplate: (file: File) => Promise<{ imageMxc: string; videoMxc?: string }>;
+  uploadEffect: (imported: ImportedEffect) => Promise<ProfileEffect>;
+  uploadFrame: (imported: ImportedFrame) => Promise<ProfileFrame>;
+  saveProfile: (profile: DiddyProfile) => Promise<void>;
+  loadDebugRooms: () => Promise<DebugRoomRow[]>;
+};
+
 type DiddyProfileSettingsProps = {
   requestClose: () => void;
 };
-function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
+function DiddyProfileEditor({
+  requestClose,
+  backend,
+}: DiddyProfileSettingsProps & { backend: ProfileSettingsBackend }) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const myId = mx.getSafeUserId();
-  const userProfile = useUserProfile(myId);
-  const livePresence = useUserPresence(myId);
-  const displayName = userProfile.displayName ?? getMxIdLocalPart(myId) ?? myId;
-
-  const optionsRooms = useOptionsRooms(mx);
+  const {
+    myId,
+    displayName,
+    avatarMxc,
+    livePresenceStatus,
+    optionsRooms,
+    stored,
+    profileKnown,
+    spaces,
+    existingRooms,
+  } = backend;
   const hasOptionsRoom = optionsRooms.length > 0;
-  const lightRooms = optionsRooms.filter((room) => isLightOptionsRoom(room));
-  const stored = useDiddyProfile(mx, myId);
-  // saving before the stored profile has loaded would replace it with the editor's empty start
-  const profileKnown = useOwnProfileKnown(mx);
+  const lightRooms = optionsRooms.filter((room) => room.light);
   const shareVersion = useShareVersion();
 
   const storedBase = useMemo(() => toDraft(stored), [stored]);
@@ -446,8 +499,8 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
     [stored, draft, shareVersion]
   );
   const shownPresence = useMemo(
-    () => previewPresence(draft.status, livePresence?.status),
-    [draft.status, livePresence?.status]
+    () => previewPresence(draft.status, livePresenceStatus),
+    [draft.status, livePresenceStatus]
   );
   const nameOverride = useMemo(
     () => ({ userId: myId, profile: shown, presence: shownPresence }),
@@ -468,32 +521,28 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
   const animateEffects = useProfileEffectAnimation();
 
   // setup
-  const spaces = mx
-    .getRooms()
-    .filter((room) => room.isSpaceRoom() && room.getMyMembership() === 'join');
   const [spaceId, setSpaceId] = useState('');
   const [setupMode, setSetupMode] = useState<'new' | 'existing'>('new');
   const [roomName, setRoomName] = useState(OPTIONS_ROOM_NAME);
   const [existingRoomId, setExistingRoomId] = useState('');
   const [tagTopic, setTagTopic] = useState(true);
-  const existingRooms = mx
-    .getRooms()
-    .filter((room) => !room.isSpaceRoom() && room.getMyMembership() === 'join')
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const roomTopic = (roomId: string): string | undefined =>
-    mx.getRoom(roomId)?.currentState.getStateEvents(EventType.RoomTopic, '')?.getContent()?.topic;
-  const isDiddyJoined = (roomId: string, name: string) =>
-    looksLikeDiddyRoom(name, roomTopic(roomId));
+  const isDiddyJoined = (room: { name: string; topic?: string }) =>
+    looksLikeDiddyRoom(room.name, room.topic);
 
   // rooms of the user's spaces (including the ones not joined yet)
   const [discovered, setDiscovered] = useState<DiscoveredRoom[]>([]);
   const [discovering, setDiscovering] = useState(false);
   const discoverToken = useRef(0);
+  const discoverFn = backend.discoverSpaceRooms;
   const loadDiscovered = useCallback(() => {
+    if (!discoverFn) {
+      setDiscovered([]);
+      return;
+    }
     discoverToken.current += 1;
     const token = discoverToken.current;
     setDiscovering(true);
-    discoverSpaceRooms(mx)
+    discoverFn()
       .then((rooms) => {
         if (token === discoverToken.current) setDiscovered(rooms);
       })
@@ -503,13 +552,13 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
       .finally(() => {
         if (token === discoverToken.current) setDiscovering(false);
       });
-  }, [mx]);
+  }, [discoverFn]);
   useEffect(() => {
     if (setupMode === 'existing' && !hasOptionsRoom) loadDiscovered();
   }, [setupMode, hasOptionsRoom, loadDiscovered]);
 
   const unjoinedRooms = discovered
-    .filter((d) => !mx.getRoom(d.roomId) || mx.getRoom(d.roomId)?.getMyMembership() !== 'join')
+    .filter((d) => !backend.isJoinedRoom(d.roomId))
     .sort((a, b) => a.name.localeCompare(b.name));
   const selectedUnjoined = unjoinedRooms.find((d) => d.roomId === existingRoomId);
   const selectedJoined = existingRooms.find((room) => room.roomId === existingRoomId);
@@ -517,13 +566,13 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
   if (selectedUnjoined) {
     selectedIsDiddy = looksLikeDiddyRoom(selectedUnjoined.name, selectedUnjoined.topic);
   } else if (selectedJoined) {
-    selectedIsDiddy = isDiddyJoined(selectedJoined.roomId, selectedJoined.name);
+    selectedIsDiddy = isDiddyJoined(selectedJoined);
   }
 
   // preselect a room that is marked as a Diddy room
   useEffect(() => {
     if (setupMode !== 'existing' || existingRoomId) return;
-    const joinedHit = existingRooms.find((room) => isDiddyJoined(room.roomId, room.name));
+    const joinedHit = existingRooms.find((room) => isDiddyJoined(room));
     const hit = joinedHit
       ? joinedHit.roomId
       : unjoinedRooms.find((d) => looksLikeDiddyRoom(d.name, d.topic))?.roomId;
@@ -541,25 +590,6 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
     setSetupError(undefined);
     setLightUsed(true);
   };
-  const joinAndWait = async (roomId: string, via?: string[]) => {
-    await mx.joinRoom(roomId, { viaServers: via });
-    for (let i = 0; i < 20; i += 1) {
-      const room = mx.getRoom(roomId);
-      if (
-        room?.getMyMembership() === 'join' &&
-        room.currentState.getStateEvents(EventType.RoomPowerLevels, '')
-      ) {
-        return;
-      }
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 500);
-      });
-    }
-    if (mx.getRoom(roomId)?.getMyMembership() !== 'join') {
-      throw new Error('Joining the room takes too long. Try again in a moment.');
-    }
-  };
   const handleCreate = async () => {
     setCreating(true);
     setSetupError(undefined);
@@ -567,10 +597,12 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
     try {
       if (setupMode === 'existing') {
         if (!existingRoomId) throw new Error('Choose a room first.');
-        if (selectedUnjoined) await joinAndWait(existingRoomId, selectedUnjoined.via);
-        await adoptRoomAsOptionsRoom(mx, existingRoomId, tagTopic);
+        if (selectedUnjoined && backend.joinRoom) {
+          await backend.joinRoom(existingRoomId, selectedUnjoined.via);
+        }
+        await backend.adoptOptionsRoom(existingRoomId, tagTopic);
       } else {
-        await createOptionsRoom(mx, spaceId || undefined, roomName);
+        await backend.createOptionsRoom(spaceId || undefined, roomName);
       }
       setCreated(true);
     } catch (e) {
@@ -587,7 +619,7 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
     setBusyKey(key);
     setUploadError(undefined);
     try {
-      apply(await uploadDiddyMedia(mx, file));
+      apply(await backend.uploadMedia(file));
     } catch (e) {
       setUploadError(e instanceof Error ? e.message : t('settings.diddyProfile.uploadFailed'));
     } finally {
@@ -606,7 +638,7 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
         plateFile = new File([zip.data], zip.name, { type: zip.type });
         plateColor = zip.color;
       }
-      const { imageMxc, videoMxc } = await uploadNameplateMedia(mx, plateFile);
+      const { imageMxc, videoMxc } = await backend.uploadNameplate(plateFile);
       patchPlate({
         imageMxc,
         videoMxc,
@@ -629,7 +661,7 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
       const imported = isNameplateZip(file)
         ? await readProfileEffectZip(data.buffer)
         : readProfileEffectImage(file.name, data);
-      const effect = await uploadProfileEffect(mx, imported);
+      const effect = await backend.uploadEffect(imported);
       setDraft((d) => ({ ...d, effect }));
     } catch (e) {
       setUploadError(e instanceof Error ? e.message : t('settings.diddyProfile.uploadFailed'));
@@ -647,7 +679,7 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
       const imported = isNameplateZip(file)
         ? await readProfileFrameZip(data.buffer)
         : readProfileFrameImage(file.name, data);
-      const frame = await uploadProfileFrame(mx, imported);
+      const frame = await backend.uploadFrame(imported);
       setDraft((d) => ({ ...d, frame }));
     } catch (e) {
       setUploadError(e instanceof Error ? e.message : t('settings.diddyProfile.uploadFailed'));
@@ -665,7 +697,7 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
     try {
       const clean = JSON.parse(JSON.stringify(draft)) as Draft;
       // keeps everything the editor does not manage (shownBadges is written by BadgeEditor)
-      await setMyProfile(mx, mergeDraft(stored, clean));
+      await backend.saveProfile(mergeDraft(stored, clean));
       setLocalBase(clean);
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : t('settings.diddyProfile.couldNotSave'));
@@ -804,46 +836,48 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
                 {existingRooms.map((room) => (
                   <option key={room.roomId} value={room.roomId}>
                     {room.name}
-                    {isDiddyJoined(room.roomId, room.name)
-                      ? t('settings.diddyProfile.diddyRoom')
-                      : ''}
+                    {isDiddyJoined(room) ? t('settings.diddyProfile.diddyRoom') : ''}
                   </option>
                 ))}
               </optgroup>
-              <optgroup label={t('settings.diddyProfile.roomsInYourSpaces')}>
-                {unjoinedRooms.map((d) => (
-                  <option key={d.roomId} value={d.roomId}>
-                    {d.name} ({d.spaceName})
-                    {looksLikeDiddyRoom(d.name, d.topic)
-                      ? t('settings.diddyProfile.diddyRoom')
-                      : ''}
-                  </option>
-                ))}
-              </optgroup>
+              {discoverFn && (
+                <optgroup label={t('settings.diddyProfile.roomsInYourSpaces')}>
+                  {unjoinedRooms.map((d) => (
+                    <option key={d.roomId} value={d.roomId}>
+                      {d.name} ({d.spaceName})
+                      {looksLikeDiddyRoom(d.name, d.topic)
+                        ? t('settings.diddyProfile.diddyRoom')
+                        : ''}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
             {selectedIsDiddy && (
               <span className={css.Badge}>{t('settings.diddyProfile.diddyRoom2')}</span>
             )}
           </Field>
-          <Field
-            label={t('settings.diddyProfile.spaces')}
-            hint={
-              (discovering && t('settings.diddyProfile.lookingInYourSpaces')) ||
-              (unjoinedRooms.length === 0 && t('settings.diddyProfile.noUnjoinedRoomsFound')) ||
-              undefined
-            }
-          >
-            <Button
-              size="300"
-              variant="Secondary"
-              fill="Soft"
-              radii="300"
-              disabled={discovering || creating}
-              onClick={loadDiscovered}
+          {discoverFn && (
+            <Field
+              label={t('settings.diddyProfile.spaces')}
+              hint={
+                (discovering && t('settings.diddyProfile.lookingInYourSpaces')) ||
+                (unjoinedRooms.length === 0 && t('settings.diddyProfile.noUnjoinedRoomsFound')) ||
+                undefined
+              }
             >
-              <Text size="B300">{t('settings.diddyProfile.refresh')}</Text>
-            </Button>
-          </Field>
+              <Button
+                size="300"
+                variant="Secondary"
+                fill="Soft"
+                radii="300"
+                disabled={discovering || creating}
+                onClick={loadDiscovered}
+              >
+                <Text size="B300">{t('settings.diddyProfile.refresh')}</Text>
+              </Button>
+            </Field>
+          )}
           <Field
             label={t('settings.diddyProfile.letOthersFindIt')}
             hint={t('settings.diddyProfile.addsDiddyOptionsTo')}
@@ -871,7 +905,7 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
         setupMode === 'existing' &&
         existingRoomId &&
         !created &&
-        mx.getRoom(existingRoomId)?.getMyMembership() === 'join' && (
+        backend.isJoinedRoom(existingRoomId) && (
           <div className={css.Controls}>
             <Button
               size="300"
@@ -1118,9 +1152,7 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
     </>
   );
 
-  const avatarSrc = userProfile.avatarUrl
-    ? mxcUrlToHttp(mx, userProfile.avatarUrl, useAuthentication, 96, 96, 'crop') ?? undefined
-    : undefined;
+  const avatarSrc = useMxcUrl(avatarMxc, { w: 96, h: 96 });
   const avatarTab = (
     <>
       <SettingsCard
@@ -1396,37 +1428,34 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
         }
       >
         <div className={css.Group}>
-          {optionsRooms.map((room) => {
-            const light = isLightOptionsRoom(room);
-            return (
-              <div key={room.roomId} className={css.GroupRow}>
-                <Box direction="Column" grow="Yes" style={{ minWidth: 0 }}>
-                  <Text size="T300" truncate>
-                    {room.name}
-                  </Text>
-                  <Text size="T200" priority="300">
-                    {light
-                      ? t('settings.diddyProfile.messageMode')
-                      : t('settings.diddyProfile.stateMode')}
-                  </Text>
-                </Box>
-                {light && (
-                  <Button
-                    size="300"
-                    variant="Critical"
-                    fill="None"
-                    radii="300"
-                    onClick={() => {
-                      removeLightOptionsRoom(room.roomId);
-                      setLightUsed(false);
-                    }}
-                  >
-                    <Text size="B300">{t('settings.diddyProfile.stopUsingThisRoom')}</Text>
-                  </Button>
-                )}
-              </div>
-            );
-          })}
+          {optionsRooms.map((room) => (
+            <div key={room.roomId} className={css.GroupRow}>
+              <Box direction="Column" grow="Yes" style={{ minWidth: 0 }}>
+                <Text size="T300" truncate>
+                  {room.name}
+                </Text>
+                <Text size="T200" priority="300">
+                  {room.light
+                    ? t('settings.diddyProfile.messageMode')
+                    : t('settings.diddyProfile.stateMode')}
+                </Text>
+              </Box>
+              {room.light && (
+                <Button
+                  size="300"
+                  variant="Critical"
+                  fill="None"
+                  radii="300"
+                  onClick={() => {
+                    removeLightOptionsRoom(room.roomId);
+                    setLightUsed(false);
+                  }}
+                >
+                  <Text size="B300">{t('settings.diddyProfile.stopUsingThisRoom')}</Text>
+                </Button>
+              )}
+            </div>
+          ))}
         </div>
       </SettingsCard>
       <SettingsCard
@@ -1447,7 +1476,7 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
         title={t('settings.diddyProfile.diagnostics')}
         description={t('settings.diddyProfile.technicalDetailsAboutThe')}
       >
-        <DebugPanel mx={mx} />
+        <DebugPanel loadRooms={backend.loadDebugRooms} />
       </SettingsCard>
     </>
   );
@@ -1473,9 +1502,10 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
         hidden
         data-testid="profile-import-input"
         onChange={(evt) => {
-          const file = evt.target.files?.[0];
+          const input = evt.currentTarget;
+          const file = input.files?.[0];
           // the same file can be picked again
-          evt.target.value = '';
+          input.value = '';
           handleImportFile(file).catch(() =>
             setTransfer({ tone: 'error', text: t('settings.diddyProfile.theFileCouldNot2') })
           );
@@ -1545,10 +1575,7 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
             }
           >
             {!hasOptionsRoom && setupCard}
-            <LegacyAvatarNotice
-              legacyMxc={stored?.animatedAvatarMxc}
-              matrixMxc={userProfile.avatarUrl}
-            />
+            <LegacyAvatarNotice legacyMxc={stored?.animatedAvatarMxc} matrixMxc={avatarMxc} />
 
             <div className={css.Layout}>
               <div className={css.Main}>
@@ -1595,7 +1622,7 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
                     <ProfilePreviewPanel
                       userId={myId}
                       displayName={displayName}
-                      avatarMxc={userProfile.avatarUrl}
+                      avatarMxc={avatarMxc}
                       profile={shown}
                       presence={shownPresence}
                       status={draft.status ?? 'online'}
@@ -1650,23 +1677,189 @@ function JsDiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
   );
 }
 
-export function DiddyProfileSettings(props: DiddyProfileSettingsProps) {
-  const { t } = useTranslation();
+function JsDiddyProfileSettings(props: DiddyProfileSettingsProps) {
+  const mx = useMatrixClient();
+  const myId = mx.getSafeUserId();
+  const userProfile = useUserProfile(myId);
+  const livePresence = useUserPresence(myId);
+  const displayName = userProfile.displayName ?? getMxIdLocalPart(myId) ?? myId;
+  const rawOptionsRooms = useOptionsRooms(mx);
+  const stored = useDiddyProfile(mx, myId);
+  const profileKnown = useOwnProfileKnown(mx);
+
+  const optionsRooms = useMemo(
+    () =>
+      rawOptionsRooms.map((room) => ({
+        roomId: room.roomId,
+        name: room.name,
+        light: isLightOptionsRoom(room),
+      })),
+    [rawOptionsRooms]
+  );
+
+  const spaces = mx
+    .getRooms()
+    .filter((room) => room.isSpaceRoom() && room.getMyMembership() === 'join')
+    .map((room) => ({ roomId: room.roomId, name: room.name }));
+
+  const existingRooms = mx
+    .getRooms()
+    .filter((room) => !room.isSpaceRoom() && room.getMyMembership() === 'join')
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((room) => ({
+      roomId: room.roomId,
+      name: room.name,
+      topic: room.currentState.getStateEvents(EventType.RoomTopic, '')?.getContent()?.topic as
+        | string
+        | undefined,
+    }));
+
+  const discoverFn = useCallback(() => discoverSpaceRooms(mx), [mx]);
+  const loadDebugRooms = useCallback(async () => getDiddyDebugInfo(mx).rooms, [mx]);
+  const joinRoom = useCallback(
+    async (roomId: string, via?: string[]) => {
+      await mx.joinRoom(roomId, { viaServers: via });
+      for (let i = 0; i < 20; i += 1) {
+        const room = mx.getRoom(roomId);
+        if (
+          room?.getMyMembership() === 'join' &&
+          room.currentState.getStateEvents(EventType.RoomPowerLevels, '')
+        ) {
+          return;
+        }
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 500);
+        });
+      }
+      if (mx.getRoom(roomId)?.getMyMembership() !== 'join') {
+        throw new Error('Joining the room takes too long. Try again in a moment.');
+      }
+    },
+    [mx]
+  );
+
+  const backend: ProfileSettingsBackend = {
+    myId,
+    displayName,
+    avatarMxc: userProfile.avatarUrl,
+    livePresenceStatus: livePresence?.status,
+    optionsRooms,
+    stored,
+    profileKnown,
+    spaces,
+    existingRooms,
+    isJoinedRoom: (roomId) => mx.getRoom(roomId)?.getMyMembership() === 'join',
+    discoverSpaceRooms: discoverFn,
+    joinRoom,
+    createOptionsRoom: async (spaceId, name) => {
+      await createOptionsRoom(mx, spaceId, name);
+    },
+    adoptOptionsRoom: (roomId, tagTopic) => adoptRoomAsOptionsRoom(mx, roomId, tagTopic),
+    uploadMedia: (file) => uploadDiddyMedia(mx, file),
+    uploadNameplate: (file) => uploadNameplateMedia(mx, file),
+    uploadEffect: (imported) => uploadProfileEffect(mx, imported),
+    uploadFrame: (imported) => uploadProfileFrame(mx, imported),
+    saveProfile: (profile) => setMyProfile(mx, profile),
+    loadDebugRooms,
+  };
+
+  return <DiddyProfileEditor {...props} backend={backend} />;
+}
+
+function NativeDiddyProfileSettings({
+  session,
+  requestClose,
+}: DiddyProfileSettingsProps & { session: NativeSession }) {
+  const myId = session.identity()?.userId ?? '';
+  const [matrixProfile, setMatrixProfile] = useState<BackendProfile>();
+  const [profileRev, setProfileRev] = useState(0);
+
+  useEffect(
+    () => subscribeNativeOwnProfile(session, () => setProfileRev((v) => v + 1)),
+    [session]
+  );
+  useEffect(() => {
+    if (!myId) return undefined;
+    let active = true;
+    getNativeProfile(session, myId)
+      .then((next) => {
+        if (active) setMatrixProfile(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [session, myId, profileRev]);
+
+  const roomState = useNativeRoomListState();
+  const rawOptionsRooms = useNativeOptionsRooms(session);
+  const stored = useNativeDiddyProfile(session, myId);
+  const profileKnown = useNativeOwnProfileKnown(session);
+
+  const optionsRooms = useMemo(
+    () =>
+      rawOptionsRooms.map((room) => ({
+        roomId: room.roomId,
+        name: room.name,
+        light: room.isLight,
+      })),
+    [rawOptionsRooms]
+  );
+
+  const spaces = useMemo(() => {
+    if (!roomState) return [];
+    return Object.values(roomState.roomsById)
+      .filter((r) => r.isSpace)
+      .map((r) => ({ roomId: r.roomId, name: roomDisplayName(r) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [roomState]);
+
+  const existingRooms = useMemo(() => {
+    if (!roomState) return [];
+    return Object.values(roomState.roomsById)
+      .filter((r) => !r.isSpace)
+      .map((r) => ({ roomId: r.roomId, name: roomDisplayName(r), topic: r.topic ?? undefined }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [roomState]);
+
+  const loadDebugRooms = useCallback(async () => {
+    await refreshNativeDiddyStore(session);
+    return getNativeDiddyDebugRooms(session);
+  }, [session]);
+
+  const displayName = matrixProfile?.displayName ?? getMxIdLocalPart(myId) ?? myId;
+
+  const backend: ProfileSettingsBackend = {
+    myId,
+    displayName,
+    avatarMxc: matrixProfile?.avatarUrl ?? undefined,
+    livePresenceStatus: undefined,
+    optionsRooms,
+    stored,
+    profileKnown,
+    spaces,
+    existingRooms,
+    isJoinedRoom: (roomId) => Boolean(roomState?.roomsById[roomId]),
+    createOptionsRoom: async (spaceId, name) => {
+      await createNativeOptionsRoomAction(session, spaceId, name);
+    },
+    adoptOptionsRoom: (roomId, tagTopic) => adoptNativeOptionsRoomAction(session, roomId, tagTopic),
+    uploadMedia: (file) => uploadNativeDiddyMedia(session, file),
+    uploadNameplate: (file) => uploadNativeNameplateMedia(session, file),
+    uploadEffect: (imported) => uploadNativeProfileEffect(session, imported),
+    uploadFrame: (imported) => uploadNativeProfileFrame(session, imported),
+    saveProfile: (profile) => setNativeMyProfile(session, profile),
+    loadDebugRooms,
+  };
+
+  return <DiddyProfileEditor requestClose={requestClose} backend={backend} />;
+}
+
+export function DiddyProfileSettings({ requestClose }: DiddyProfileSettingsProps) {
   const nativeSession = useNativeSession();
   if (nativeSession) {
-    const userId = nativeSession.identity()?.userId ?? '';
-    return (
-      <SettingsPage title={t('settings.page.profile')} requestClose={props.requestClose}>
-        <InsetSection title={t('settings.profile.profile')}>
-          <InsetGroup>
-            <InsetRow
-              title={getMxIdLocalPart(userId) ?? userId}
-              description={NATIVE_UNSUPPORTED_NOTES.profileEdit}
-            />
-          </InsetGroup>
-        </InsetSection>
-      </SettingsPage>
-    );
+    return <NativeDiddyProfileSettings session={nativeSession} requestClose={requestClose} />;
   }
-  return <JsDiddyProfileSettings {...props} />;
+  return <JsDiddyProfileSettings requestClose={requestClose} />;
 }
