@@ -30,7 +30,7 @@ Stand 2026-11-17, aus Code und CI abgeleitet (`src-tauri/`, `electron/`, `ios/`,
 | Plugins und Galerie | ✅ | ✅ | 🧪 | 🧪 (Sandbox-Code/Logiktests; Geräteabnahme offen) |
 | Mehrere Konten | ✅ | ✅ | ✅ | 🧪 |
 | Globale Desktop-Hotkeys | ✅ | ✅ (Wayland eingeschränkt) | – | – |
-| Sprachauswahl/eigene Übersetzungen | ✅ | ✅ | 🧪 (teilweise) | ❌ |
+| Sprachauswahl/eigene Übersetzungen | ✅ | ✅ | 🧪 (teilweise) | 🧪 (System/Deutsch/Englisch) |
 | Gespeicherte Nachrichten | ✅ | ✅ | 🧪 | ❌ |
 | Nachrichten automatisch löschen (`m.room.retention`, #245) | 🧪 | 🧪 | 🧪 | 🧪 |
 | Diagnoseexport | ✅ | ✅ | 🧪 | 🧪 |

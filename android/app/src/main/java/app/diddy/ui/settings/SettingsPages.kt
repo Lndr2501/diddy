@@ -46,11 +46,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.diddy.BuildConfig
+import app.diddy.R
+import app.diddy.app.AppLanguage
+import app.diddy.app.AppLanguageStore
 import app.diddy.app.AppearanceLogic
 import app.diddy.app.ChatSettings
 import app.diddy.app.CustomSounds
@@ -117,6 +121,46 @@ private fun Value(title: String, value: String) {
     }
 }
 
+// MARK: - Language
+
+@Composable
+fun languageEndonym(language: AppLanguage): String = when (language) {
+    AppLanguage.GERMAN -> stringResource(R.string.language_name_de)
+    AppLanguage.ENGLISH, AppLanguage.SYSTEM -> stringResource(R.string.language_name_en)
+}
+
+@Composable
+fun languageLabel(language: AppLanguage): String = when (language) {
+    AppLanguage.SYSTEM -> stringResource(R.string.settings_language_system)
+    AppLanguage.GERMAN -> stringResource(R.string.language_name_de)
+    AppLanguage.ENGLISH -> stringResource(R.string.language_name_en)
+}
+
+@Composable
+fun LanguageSettingsPage() {
+    val selected = AppLanguageStore.current
+    val systemEffective = remember { AppLanguageStore.effectiveSystemLanguage() }
+    Page {
+        FormSection(footer = stringResource(R.string.settings_language_description)) {
+            FormChoice(
+                title = stringResource(R.string.settings_language_system),
+                selected = selected == AppLanguage.SYSTEM,
+                detail = stringResource(R.string.settings_language_system_detail, languageEndonym(systemEffective)),
+            ) { AppLanguageStore.select(AppLanguage.SYSTEM) }
+            FormDivider()
+            FormChoice(
+                title = stringResource(R.string.language_name_de),
+                selected = selected == AppLanguage.GERMAN,
+            ) { AppLanguageStore.select(AppLanguage.GERMAN) }
+            FormDivider()
+            FormChoice(
+                title = stringResource(R.string.language_name_en),
+                selected = selected == AppLanguage.ENGLISH,
+            ) { AppLanguageStore.select(AppLanguage.ENGLISH) }
+        }
+    }
+}
+
 // MARK: - Appearance
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -124,8 +168,12 @@ private fun Value(title: String, value: String) {
 fun AppearancePage(open: (SettingsPage) -> Unit) {
     val themes = DiddyTheme.all + DiddyTheme.custom(ThemeStore.custom)
     Page {
-        FormSection("Theme") {
-            FormToggle("Match System Appearance", ThemeStore.useSystem, "Use a light theme by day and a dark one by night, like the phone.") { ThemeStore.changeUseSystem(it) }
+        FormSection(stringResource(R.string.settings_appearance_theme)) {
+            FormToggle(
+                stringResource(R.string.settings_appearance_match_system),
+                ThemeStore.useSystem,
+                stringResource(R.string.settings_appearance_match_system_detail),
+            ) { ThemeStore.changeUseSystem(it) }
         }
         @Composable
         fun grid(title: String, selected: String, onPick: (DiddyTheme) -> Unit) {
@@ -136,17 +184,19 @@ fun AppearancePage(open: (SettingsPage) -> Unit) {
             }
         }
         if (ThemeStore.useSystem) {
-            grid("Light", ThemeStore.lightId) { ThemeStore.setLight(it) }
-            grid("Dark", ThemeStore.darkId) { ThemeStore.setDark(it) }
+            grid(stringResource(R.string.settings_appearance_light), ThemeStore.lightId) { ThemeStore.setLight(it) }
+            grid(stringResource(R.string.settings_appearance_dark), ThemeStore.darkId) { ThemeStore.setDark(it) }
         } else {
-            grid("Themes", ThemeStore.selectedId) { ThemeStore.select(it) }
+            grid(stringResource(R.string.settings_appearance_themes), ThemeStore.selectedId) { ThemeStore.select(it) }
         }
-        FormSection { FormButton("Custom Theme Colors") { open(SettingsPage.CUSTOM_THEME) } }
-        FormSection("Display", "Page Zoom goes from 75% to 150% and works on top of the font size set in Android.") {
+        FormSection { FormButton(stringResource(R.string.settings_appearance_custom_colors)) { open(SettingsPage.CUSTOM_THEME) } }
+        FormSection(stringResource(R.string.settings_appearance_display), stringResource(R.string.settings_appearance_zoom_footer)) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Page Zoom", color = Theme.text, modifier = Modifier.weight(1f))
+                Text(stringResource(R.string.settings_appearance_zoom), color = Theme.text, modifier = Modifier.weight(1f))
                 Text("${ThemeStore.zoom}%", color = Theme.muted)
-                TextButton(onClick = { ThemeStore.changeZoom(AppearanceLogic.DEFAULT_ZOOM) }, enabled = ThemeStore.zoom != AppearanceLogic.DEFAULT_ZOOM) { Text("Reset") }
+                TextButton(onClick = { ThemeStore.changeZoom(AppearanceLogic.DEFAULT_ZOOM) }, enabled = ThemeStore.zoom != AppearanceLogic.DEFAULT_ZOOM) {
+                    Text(stringResource(R.string.common_reset))
+                }
             }
             Slider(
                 value = ThemeStore.zoom.toFloat(),
@@ -187,7 +237,7 @@ fun CustomThemePage() {
         Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
             ThemeTile(DiddyTheme.custom(draft), ThemeStore.selectedId == AppearanceLogic.CUSTOM_THEME_ID) {}
         }
-        FormSection(footer = "Pick the “Custom” theme in the theme list to use these colors. Colors as hex, like #FF4FA3.") {
+        FormSection(footer = stringResource(R.string.settings_custom_theme_footer)) {
             @Composable
             fun colorRow(title: String, value: String, change: (String) -> Unit) {
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -198,19 +248,19 @@ fun CustomThemePage() {
                     Box(Modifier.width(110.dp)) { InputField(value, change, "#RRGGBB") }
                 }
             }
-            colorRow("Accent", draft.accent) { draft = draft.copy(accent = it) }
+            colorRow(stringResource(R.string.settings_custom_theme_accent), draft.accent) { draft = draft.copy(accent = it) }
             FormDivider()
-            colorRow("Background", draft.background) { draft = draft.copy(background = it) }
+            colorRow(stringResource(R.string.settings_custom_theme_background), draft.background) { draft = draft.copy(background = it) }
             FormDivider()
-            colorRow("Text", draft.text) { draft = draft.copy(text = it) }
+            colorRow(stringResource(R.string.settings_custom_theme_text), draft.text) { draft = draft.copy(text = it) }
         }
         val valid = listOf(draft.accent, draft.background, draft.text).all { AppearanceLogic.parseHex(it) != null }
         FormSection {
-            FormButton("Save Colors", enabled = valid && draft != ThemeStore.custom) {
+            FormButton(stringResource(R.string.settings_custom_theme_save), enabled = valid && draft != ThemeStore.custom) {
                 ThemeStore.changeCustom(CustomThemeConfig.decode(draft.encoded()))
             }
             FormDivider()
-            FormButton("Reset Colors", enabled = draft != CustomThemeConfig.defaults) { draft = CustomThemeConfig.defaults }
+            FormButton(stringResource(R.string.settings_custom_theme_reset), enabled = draft != CustomThemeConfig.defaults) { draft = CustomThemeConfig.defaults }
         }
     }
 }
@@ -232,45 +282,65 @@ fun ChatSettingsPage() {
     val (share, setShare) = rememberBoolPref(ChatSettings.SHARE_ACTIVITY_KEY, true)
     val (nameplates, setNameplates) = rememberBoolPref(DecorationPrefs.NAMEPLATES_KEY, true)
     Page {
-        FormSection("Timeline") { FormToggle("Hide Membership Change", !showMembership) { setShowMembership(!it) } }
-        FormSection("Media & Previews") {
-            FormToggle("Disable Media Auto Load", !autoLoad) { setAutoLoad(!it) }
-            FormDivider()
-            FormToggle("Url Preview", previews, onChange = setPreviews)
-            FormDivider()
-            FormToggle("Url Preview in Encrypted Room", encryptedPreviews, onChange = setEncryptedPreviews)
+        FormSection(stringResource(R.string.settings_chat_timeline)) {
+            FormToggle(stringResource(R.string.settings_chat_hide_membership), !showMembership) { setShowMembership(!it) }
         }
-        FormSection("Time Format") {
+        FormSection(stringResource(R.string.settings_chat_media_previews)) {
+            FormToggle(stringResource(R.string.settings_chat_disable_auto_load), !autoLoad) { setAutoLoad(!it) }
+            FormDivider()
+            FormToggle(stringResource(R.string.settings_chat_url_preview), previews, onChange = setPreviews)
+            FormDivider()
+            FormToggle(stringResource(R.string.settings_chat_url_preview_encrypted), encryptedPreviews, onChange = setEncryptedPreviews)
+        }
+        FormSection(stringResource(R.string.settings_chat_time_format)) {
             ChatSettings.TimeFormat.entries.forEachIndexed { index, format ->
                 if (index > 0) FormDivider()
-                FormChoice(format.title, timeFormat == format.raw) { setTimeFormat(format.raw) }
+                val title = when (format) {
+                    ChatSettings.TimeFormat.SYSTEM -> stringResource(R.string.settings_chat_time_system)
+                    ChatSettings.TimeFormat.TWELVE -> stringResource(R.string.settings_chat_time_12h)
+                    ChatSettings.TimeFormat.TWENTY_FOUR -> stringResource(R.string.settings_chat_time_24h)
+                }
+                FormChoice(title, timeFormat == format.raw) { setTimeFormat(format.raw) }
             }
         }
-        FormSection(
-            "Date Format",
-            "Example: ${ChatSettings.chatTimestamp(Date())}" + if (customDate) "\nCustom format with the desktop's tokens, for example YYYY, MM, DD, D, MMM, MMMM, dddd. Text in [brackets] is shown as it is." else "",
-        ) {
+        val exampleText = stringResource(R.string.settings_chat_date_example, ChatSettings.chatTimestamp(Date()))
+        val dateFooter = if (customDate) "$exampleText\n${stringResource(R.string.settings_chat_date_custom_hint)}" else exampleText
+        FormSection(stringResource(R.string.settings_chat_date_format), dateFooter) {
             DateFormatRules.presets.forEach { preset ->
                 FormChoice(DateFormatRules.string(Date(), preset), !customDate && dateFormat == preset) { customDate = false; setDateFormat(preset) }
                 FormDivider()
             }
-            FormChoice("Custom", customDate) { customDate = true }
+            FormChoice(stringResource(R.string.settings_chat_custom), customDate) { customDate = true }
             if (customDate) {
                 FormDivider()
                 FormField(dateFormat, { setDateFormat(it.take(DateFormatRules.MAX_LENGTH)) }, "D MMM YYYY")
             }
         }
-        FormSection("Editor") {
-            FormToggle("ENTER for Newline", enterNewline, "Use the send button to send and Enter for a new line.", onChange = setEnterNewline)
+        FormSection(stringResource(R.string.settings_chat_editor)) {
+            FormToggle(
+                stringResource(R.string.settings_chat_enter_newline),
+                enterNewline,
+                stringResource(R.string.settings_chat_enter_newline_detail),
+                onChange = setEnterNewline,
+            )
             FormDivider()
-            FormToggle("Markdown Formatting", markdown, onChange = setMarkdown)
+            FormToggle(stringResource(R.string.settings_chat_markdown), markdown, onChange = setMarkdown)
             FormDivider()
-            FormToggle("Editor Toolbar", toolbar, onChange = setToolbar)
+            FormToggle(stringResource(R.string.settings_chat_toolbar), toolbar, onChange = setToolbar)
             FormDivider()
-            FormToggle("Hide Typing & Read Receipts", !share, "Turn off both typing status and read receipts to keep your activity private.") { setShare(!it) }
+            FormToggle(
+                stringResource(R.string.settings_chat_hide_activity),
+                !share,
+                stringResource(R.string.settings_chat_hide_activity_detail),
+            ) { setShare(!it) }
         }
-        FormSection("Profile Decorations", "What other people add to their profile.") {
-            FormToggle("Nameplates", nameplates, "Pictures and gradients behind names in the member and DM lists.", onChange = setNameplates)
+        FormSection(stringResource(R.string.settings_chat_decorations), stringResource(R.string.settings_chat_decorations_footer)) {
+            FormToggle(
+                stringResource(R.string.settings_chat_nameplates),
+                nameplates,
+                stringResource(R.string.settings_chat_nameplates_detail),
+                onChange = setNameplates,
+            )
         }
     }
 }
@@ -332,14 +402,17 @@ fun NotificationsPage(account: MatrixAccount, open: (SettingsPage) -> Unit) {
             onPauseOrDispose {}
         }
         FormSection(
-            "Push",
+            stringResource(R.string.settings_notifications_push),
             when {
-                distributors.isEmpty() -> "Install ntfy (F-Droid or Play Store) or another UnifiedPush app. Then the server wakes Diddy for each message, without a connection that stays open."
-                push.enabled -> push.status ?: "The server wakes Diddy through ${push.savedDistributor ?: "your push app"} for each message."
-                else -> "Uses ${distributors.joinToString()} so the server wakes Diddy for each message. Saves battery compared with the background connection."
+                distributors.isEmpty() -> stringResource(R.string.settings_notifications_push_none)
+                push.enabled -> push.status ?: stringResource(
+                    R.string.settings_notifications_push_active,
+                    push.savedDistributor ?: stringResource(R.string.settings_notifications_push_app_fallback),
+                )
+                else -> stringResource(R.string.settings_notifications_push_available, distributors.joinToString())
             },
         ) {
-            FormToggle("Push Notifications (UnifiedPush)", push.enabled, enabled = distributors.isNotEmpty()) { on ->
+            FormToggle(stringResource(R.string.settings_notifications_push_toggle), push.enabled, enabled = distributors.isNotEmpty()) { on ->
                 if (on) {
                     if (android.os.Build.VERSION.SDK_INT >= 33 &&
                         context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -349,14 +422,14 @@ fun NotificationsPage(account: MatrixAccount, open: (SettingsPage) -> Unit) {
             }
             if (push.enabled && distributors.size > 1) {
                 FormDivider()
-                FormButton("Choose Push App") { push.pick(context) }
+                FormButton(stringResource(R.string.settings_notifications_push_choose)) { push.pick(context) }
             }
         }
         FormSection(
-            "This Device",
-            "Diddy keeps a quiet connection open so new messages, mentions and calls show up as notifications while the app is closed. Android shows a small permanent notification for it.",
+            stringResource(R.string.settings_notifications_this_device),
+            stringResource(R.string.settings_notifications_this_device_footer),
         ) {
-            FormToggle("Background Notifications", pushOn) { on ->
+            FormToggle(stringResource(R.string.settings_notifications_background), pushOn) { on ->
                 if (on && android.os.Build.VERSION.SDK_INT >= 33 &&
                     context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
                 ) {
@@ -367,14 +440,14 @@ fun NotificationsPage(account: MatrixAccount, open: (SettingsPage) -> Unit) {
                 }
             }
             FormDivider()
-            FormButton("Sounds", color = Theme.text) { open(SettingsPage.SOUNDS) }
+            FormButton(stringResource(R.string.settings_sounds), color = Theme.text) { open(SettingsPage.SOUNDS) }
             FormDivider()
-            FormButton("Call Alerts", color = Theme.text) { open(SettingsPage.CALL_ALERTS) }
+            FormButton(stringResource(R.string.settings_call_alerts), color = Theme.text) { open(SettingsPage.CALL_ALERTS) }
         }
         error?.let {
             FormSection {
                 Text(it, color = Theme.danger, fontSize = 13.sp, modifier = Modifier.padding(14.dp))
-                FormButton("Try Again") { reload++ }
+                FormButton(stringResource(R.string.common_try_again)) { reload++ }
             }
         }
         if (!loaded && error == null) Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Theme.accent) }
@@ -383,14 +456,14 @@ fun NotificationsPage(account: MatrixAccount, open: (SettingsPage) -> Unit) {
             val (kind, level) = PushRuleLogic.resolve(spec, rules)
             LevelRow(title, description, level, spec.ruleId in busy || !loaded) { change(spec.ruleId, kind, it, spec.highlight) }
         }
-        FormSection("All Messages", "Counted in the grey badge. Applies on every device of your account.") {
+        FormSection(stringResource(R.string.settings_notifications_all_messages), stringResource(R.string.settings_notifications_all_messages_footer)) {
             PushRuleLogic.allMessages.forEachIndexed { index, row ->
                 if (index > 0) FormDivider()
                 levelRow(row.title, null, row.spec)
             }
         }
         val localpart = MatrixAccount.localpart(account.userId)
-        FormSection("Mentions") {
+        FormSection(stringResource(R.string.settings_notifications_mentions)) {
             PushRuleLogic.mentions.forEachIndexed { index, row ->
                 if (index > 0) FormDivider()
                 val description = when (row.spec.ruleId) {
@@ -402,9 +475,9 @@ fun NotificationsPage(account: MatrixAccount, open: (SettingsPage) -> Unit) {
                 levelRow(row.title, description, row.spec)
             }
         }
-        FormSection("Keywords", "Messages with these words notify you, like mentions.") {
+        FormSection(stringResource(R.string.settings_notifications_keywords), stringResource(R.string.settings_notifications_keywords_footer)) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { InputField(keyword, { keyword = it }, "Keyword") }
+                Box(Modifier.weight(1f)) { InputField(keyword, { keyword = it }, stringResource(R.string.settings_notifications_keyword_placeholder)) }
                 TextButton(onClick = {
                     val word = keyword.trim()
                     if (word.isEmpty()) return@TextButton
@@ -417,7 +490,7 @@ fun NotificationsPage(account: MatrixAccount, open: (SettingsPage) -> Unit) {
                             error = e.friendlyMessage
                         }
                     }
-                }, enabled = keyword.isNotBlank()) { Text("Save") }
+                }, enabled = keyword.isNotBlank()) { Text(stringResource(R.string.common_save)) }
             }
             PushRuleLogic.keywords(rules).forEach { rule ->
                 FormDivider()
@@ -431,19 +504,19 @@ fun NotificationsPage(account: MatrixAccount, open: (SettingsPage) -> Unit) {
                             error = e.friendlyMessage
                         }
                     }
-                }, modifier = Modifier.padding(start = 6.dp)) { Text("Remove", color = Theme.danger, fontSize = 13.sp) }
+                }, modifier = Modifier.padding(start = 6.dp)) { Text(stringResource(R.string.common_remove), color = Theme.danger, fontSize = 13.sp) }
             }
         }
-        FormSection("Email") {
+        FormSection(stringResource(R.string.settings_notifications_email)) {
             val address = email?.email
             FormToggle(
-                "Email Notification",
+                stringResource(R.string.settings_notifications_email_toggle),
                 email?.enabled ?: false,
                 when {
-                    emailFailed -> "The email setting could not be loaded."
-                    email != null && address == null -> "Your account does not have any email attached."
-                    address != null -> "Send notification to your email. (\"$address\")"
-                    else -> "Send notification to your email."
+                    emailFailed -> stringResource(R.string.settings_notifications_email_failed)
+                    email != null && address == null -> stringResource(R.string.settings_notifications_email_none)
+                    address != null -> stringResource(R.string.settings_notifications_email_with_address, address)
+                    else -> stringResource(R.string.settings_notifications_email_generic)
                 },
                 enabled = address != null,
             ) { on ->
@@ -455,7 +528,7 @@ fun NotificationsPage(account: MatrixAccount, open: (SettingsPage) -> Unit) {
                         email = account.emailNotificationState()
                     } catch (_: Exception) {
                         email = before
-                        error = "Failed to update. Please try again."
+                        error = context.getString(R.string.settings_notifications_update_failed)
                     }
                 }
             }
@@ -516,8 +589,8 @@ fun SoundsPage() {
             FormSection(
                 title,
                 when {
-                    Sound.RINGTONE in sounds -> "The ringtone follows the phone's ring volume and also vibrates."
-                    index == Sound.groups.lastIndex -> "Your own sounds stay on this device."
+                    Sound.RINGTONE in sounds -> stringResource(R.string.settings_sounds_ringtone_footer)
+                    index == Sound.groups.lastIndex -> stringResource(R.string.settings_sounds_own_footer)
                     else -> null
                 },
             ) {
@@ -527,20 +600,25 @@ fun SoundsPage() {
                         var on by remember { mutableStateOf(sound.isEnabled) }
                         FormToggle(sound.title, on, sound.detail) { sound.setEnabled(it); on = it }
                         Row(Modifier.padding(start = 6.dp)) {
-                            TextButton(onClick = { Sounds.preview(sound) }) { Text("Listen", fontSize = 13.sp) }
-                            TextButton(onClick = { target = sound; picker.launch("audio/*") }) { Text("Replace", fontSize = 13.sp) }
+                            TextButton(onClick = { Sounds.preview(sound) }) { Text(stringResource(R.string.settings_sounds_listen), fontSize = 13.sp) }
+                            TextButton(onClick = { target = sound; picker.launch("audio/*") }) { Text(stringResource(R.string.settings_sounds_replace), fontSize = 13.sp) }
                             if (CustomSounds.name(sound) != null) TextButton(onClick = { CustomSounds.reset(sound); version++ }) {
-                                Text("Reset", color = Theme.danger, fontSize = 13.sp)
+                                Text(stringResource(R.string.common_reset), color = Theme.danger, fontSize = 13.sp)
                             }
                         }
-                        CustomSounds.name(sound)?.let { Text("Own sound: $it", color = Theme.muted, fontSize = 11.sp, modifier = Modifier.padding(start = 14.dp, bottom = 8.dp)) }
+                        CustomSounds.name(sound)?.let { Text(stringResource(R.string.settings_sounds_own_label, it), color = Theme.muted, fontSize = 11.sp, modifier = Modifier.padding(start = 14.dp, bottom = 8.dp)) }
                     }
                 }
             }
         }
     }
     error?.let { message ->
-        AlertDialog(onDismissRequest = { error = null }, confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } }, title = { Text("Sound") }, text = { Text(message) })
+        AlertDialog(
+            onDismissRequest = { error = null },
+            confirmButton = { TextButton(onClick = { error = null }) { Text(stringResource(R.string.common_ok)) } },
+            title = { Text(stringResource(R.string.settings_sounds_dialog_title)) },
+            text = { Text(message) },
+        )
     }
 }
 
@@ -556,25 +634,27 @@ fun CallAlertsPage() {
     var result by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
     Page {
-        FormSection(footer = "When someone calls you from Diddy while it is closed, you get “Name is calling you” through ntfy. Calls from other apps do not send this.") {
-            FormToggle("Alert me through ntfy", enabled) { setEnabled(it); app.diddy.push.CallPush.publishSoon() }
+        FormSection(footer = stringResource(R.string.settings_call_alerts_footer)) {
+            FormToggle(stringResource(R.string.settings_call_alerts_toggle), enabled) { setEnabled(it); app.diddy.push.CallPush.publishSoon() }
         }
         if (enabled) {
-            FormSection("ntfy", "Install the ntfy app and subscribe to this topic on the same server. Diddy desktop and iOS send the alert there.") {
+            FormSection("ntfy", stringResource(R.string.settings_call_alerts_ntfy_footer)) {
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Server", color = Theme.text, modifier = Modifier.width(80.dp))
+                    Text(stringResource(R.string.settings_call_alerts_server), color = Theme.text, modifier = Modifier.width(80.dp))
                     InputField(server, setServer, app.diddy.push.CallPushSettings.DEFAULT_SERVER, onGo = { app.diddy.push.CallPush.publishSoon() })
                 }
                 FormDivider()
                 Column(Modifier.fillMaxWidth().clickable { copyToClipboard(context, app.diddy.push.CallPushSettings.topic) }.padding(14.dp)) {
-                    Text("Topic (tap to copy)", color = Theme.text)
+                    Text(stringResource(R.string.settings_call_alerts_topic), color = Theme.text)
                     Text(app.diddy.push.CallPushSettings.topic, color = Theme.muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                 }
                 FormDivider()
-                FormButton(if (testing) "Sending…" else "Send Test Alert", enabled = !testing) {
+                FormButton(stringResource(if (testing) R.string.settings_call_alerts_sending else R.string.settings_call_alerts_send_test), enabled = !testing) {
                     testing = true
                     scope.launch {
-                        result = if (app.diddy.push.CallPush.sendTest()) "Sent. It should appear in ntfy within a few seconds." else "Could not reach the server."
+                        result = context.getString(
+                            if (app.diddy.push.CallPush.sendTest()) R.string.settings_call_alerts_sent else R.string.settings_call_alerts_unreachable,
+                        )
                         testing = false
                     }
                 }
@@ -613,7 +693,7 @@ fun DevicesPage(account: MatrixAccount) {
             is DeviceSignOutResult.NeedsPassword -> { challenge = ids to outcome.challenge; passwordError = outcome.error }
             DeviceSignOutResult.Unsupported -> {
                 challenge = null
-                error = "Your server needs a step Diddy cannot do here. Sign the device out in your account page or another client."
+                error = context.getString(R.string.settings_devices_unsupported)
             }
         }
     }
@@ -623,22 +703,22 @@ fun DevicesPage(account: MatrixAccount) {
         if (devices == null && error == null) Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Theme.accent) }
         val list = devices ?: emptyList()
         list.firstOrNull { it.id == current }?.let { device ->
-            FormSection("This Device") { DeviceRow(device, true) { renaming = device } }
+            FormSection(stringResource(R.string.settings_notifications_this_device)) { DeviceRow(device, true) { renaming = device } }
         }
         val others = list.filter { it.id != current }
         if (others.isNotEmpty()) {
-            FormSection("Other Devices", "Tap a device to rename it or sign it out.") {
+            FormSection(stringResource(R.string.settings_devices_other), stringResource(R.string.settings_devices_other_footer)) {
                 others.forEachIndexed { index, device ->
                     if (index > 0) FormDivider()
                     DeviceRow(device, false) { renaming = device }
                 }
                 FormDivider()
-                FormButton("Sign Out All Other Devices", color = Theme.danger) { signOut = others.map { it.id } }
+                FormButton(stringResource(R.string.settings_devices_sign_out_all), color = Theme.danger) { signOut = others.map { it.id } }
             }
         }
         manageUrl?.let { url ->
-            FormSection(footer = "Your server manages devices on its own account page.") {
-                FormButton("Open Account Page") { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+            FormSection(footer = stringResource(R.string.settings_devices_manage_footer)) {
+                FormButton(stringResource(R.string.settings_open_account_page)) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
             }
         }
     }
@@ -649,9 +729,19 @@ fun DevicesPage(account: MatrixAccount) {
             title = { Text(device.name ?: device.id) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${device.id}${device.lastSeen?.let { " · last seen " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(it) } ?: ""}", color = Theme.muted, fontSize = 13.sp)
-                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Theme.input).padding(10.dp)) { InputField(name, { name = it }, "Device name") }
-                    if (device.id != current) TextButton(onClick = { renaming = null; signOut = listOf(device.id) }) { Text("Sign Out This Device", color = Theme.danger) }
+                    val lastSeenSuffix = device.lastSeen?.let {
+                        " · " + stringResource(
+                            R.string.settings_devices_last_seen,
+                            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(it),
+                        )
+                    } ?: ""
+                    Text("${device.id}$lastSeenSuffix", color = Theme.muted, fontSize = 13.sp)
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Theme.input).padding(10.dp)) {
+                        InputField(name, { name = it }, stringResource(R.string.settings_devices_name_placeholder))
+                    }
+                    if (device.id != current) TextButton(onClick = { renaming = null; signOut = listOf(device.id) }) {
+                        Text(stringResource(R.string.settings_devices_sign_out_this), color = Theme.danger)
+                    }
                 }
             },
             confirmButton = {
@@ -660,35 +750,42 @@ fun DevicesPage(account: MatrixAccount) {
                     scope.launch {
                         try { account.renameDevice(device.id, name.trim()); reload++ } catch (e: Exception) { error = e.friendlyMessage }
                     }
-                }, enabled = name.isNotBlank()) { Text("Rename") }
+                }, enabled = name.isNotBlank()) { Text(stringResource(R.string.common_rename)) }
             },
-            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
     signOut?.let { ids ->
         AlertDialog(
             onDismissRequest = { signOut = null },
-            title = { Text(if (ids.size == 1) "Sign out this device?" else "Sign out ${ids.size} devices?") },
-            text = { Text("They lose access to your account and encrypted messages.") },
+            title = {
+                Text(
+                    if (ids.size == 1) stringResource(R.string.settings_devices_sign_out_one_title)
+                    else stringResource(R.string.settings_devices_sign_out_many_title, ids.size),
+                )
+            },
+            text = { Text(stringResource(R.string.settings_devices_sign_out_message)) },
             confirmButton = {
                 TextButton(onClick = {
                     signOut = null
                     scope.launch {
                         try { handle(ids, account.signOutDevices(ids)) } catch (e: Exception) { error = e.friendlyMessage }
                     }
-                }) { Text("Sign Out", color = Theme.danger) }
+                }) { Text(stringResource(R.string.settings_devices_sign_out_action), color = Theme.danger) }
             },
-            dismissButton = { TextButton(onClick = { signOut = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { signOut = null }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
     challenge?.let { (ids, uia) ->
         var password by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { challenge = null },
-            title = { Text("Confirm with your password") },
+            title = { Text(stringResource(R.string.settings_devices_password_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Theme.input).padding(10.dp)) { InputField(password, { password = it }, "Password", password = true) }
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Theme.input).padding(10.dp)) {
+                        InputField(password, { password = it }, stringResource(R.string.login_password_placeholder), password = true)
+                    }
                     passwordError?.let { Text(it, color = Theme.danger, fontSize = 13.sp) }
                 }
             },
@@ -697,9 +794,9 @@ fun DevicesPage(account: MatrixAccount) {
                     scope.launch {
                         try { handle(ids, account.signOutDevices(ids, password, uia)) } catch (e: Exception) { error = e.friendlyMessage; challenge = null }
                     }
-                }, enabled = password.isNotEmpty()) { Text("Sign Out", color = Theme.danger) }
+                }, enabled = password.isNotEmpty()) { Text(stringResource(R.string.settings_devices_sign_out_action), color = Theme.danger) }
             },
-            dismissButton = { TextButton(onClick = { challenge = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { challenge = null }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 }
@@ -734,41 +831,47 @@ fun EncryptionPage(account: MatrixAccount, navigator: Navigator) {
         deviceKey = runCatching { account.client.encryption().ed25519Key() }.getOrNull()
     }
     Page {
-        FormSection("This Device", if (verified) "This device can read your encrypted messages." else "Verify this device to read your encrypted messages and let others trust it.") {
-            Value("Status", if (verified) "Verified" else "Not Verified")
+        FormSection(
+            stringResource(R.string.settings_notifications_this_device),
+            stringResource(if (verified) R.string.settings_encryption_verified_footer else R.string.settings_encryption_unverified_footer),
+        ) {
+            Value(
+                stringResource(R.string.settings_encryption_status),
+                stringResource(if (verified) R.string.settings_verified else R.string.settings_not_verified),
+            )
             if (!verified) {
                 FormDivider()
-                FormButton("Verify with Another Device") { scope.launch { VerificationCenter.of(account).requestDeviceVerification() } }
+                FormButton(stringResource(R.string.settings_recovery_other_device)) { scope.launch { VerificationCenter.of(account).requestDeviceVerification() } }
                 FormDivider()
-                FormButton("Enter Recovery Key") { navigator.show(Sheet.Recovery) }
+                FormButton(stringResource(R.string.settings_enter_recovery_key)) { navigator.show(Sheet.Recovery) }
             }
             deviceKey?.let {
                 FormDivider()
                 Column(Modifier.fillMaxWidth().clickable { copyToClipboard(context, it) }.padding(14.dp)) {
-                    Text("Device Key", color = Theme.text)
+                    Text(stringResource(R.string.settings_encryption_device_key), color = Theme.text)
                     Text(it.chunked(4).joinToString(" "), color = Theme.muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                 }
             }
         }
-        FormSection("Key Backup", "The backup keeps the keys of your encrypted messages on the server, locked with your recovery key.") {
+        FormSection(stringResource(R.string.settings_encryption_backup), stringResource(R.string.settings_encryption_backup_footer)) {
             when {
                 !backupLoaded -> Box(Modifier.fillMaxWidth().padding(14.dp)) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Theme.accent) }
                 backup != null -> {
-                    Value("Backup Version", backup!!.version)
-                    backup!!.count?.let { FormDivider(); Value("Keys", "$it") }
+                    Value(stringResource(R.string.settings_encryption_backup_version), backup!!.version)
+                    backup!!.count?.let { FormDivider(); Value(stringResource(R.string.settings_encryption_keys), "$it") }
                 }
-                else -> FormButton("Create Backup") {
+                else -> FormButton(stringResource(R.string.settings_encryption_create_backup)) {
                     scope.launch {
                         try { account.enableKeyBackup(); backup = account.keyBackupInfo() } catch (e: Exception) { error = e.friendlyMessage }
                     }
                 }
             }
         }
-        FormSection("Recovery", "Save the recovery key somewhere safe, for example in a password manager. Without it, a new device cannot read old messages.") {
-            FormButton("Set Up Recovery") { askPassphrase = true }
+        FormSection(stringResource(R.string.settings_encryption_recovery), stringResource(R.string.settings_encryption_recovery_footer)) {
+            FormButton(stringResource(R.string.settings_encryption_setup_recovery)) { askPassphrase = true }
             FormDivider()
-            FormButton("Change Recovery Key") {
-                progress = "Creating a new key…"
+            FormButton(stringResource(R.string.settings_encryption_change_key)) {
+                progress = context.getString(R.string.settings_encryption_creating_key)
                 scope.launch {
                     try { newKey = account.changeRecoveryKey() } catch (e: Exception) { error = e.friendlyMessage }
                     progress = null
@@ -783,24 +886,26 @@ fun EncryptionPage(account: MatrixAccount, navigator: Navigator) {
         AlertDialog(
             onDismissRequest = { askPassphrase = false },
             properties = SecretDialog,
-            title = { Text("Set up recovery") },
+            title = { Text(stringResource(R.string.settings_encryption_setup_dialog_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Optionally choose a passphrase to use instead of the key. Leave it empty to get only a recovery key.", color = Theme.muted)
-                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Theme.input).padding(10.dp)) { InputField(phrase, { phrase = it }, "Passphrase (optional)", password = true) }
+                    Text(stringResource(R.string.settings_encryption_setup_dialog_message), color = Theme.muted)
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Theme.input).padding(10.dp)) {
+                        InputField(phrase, { phrase = it }, stringResource(R.string.settings_encryption_passphrase_placeholder), password = true)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     askPassphrase = false
-                    progress = "Starting…"
+                    progress = context.getString(R.string.settings_encryption_starting)
                     scope.launch {
                         try { newKey = account.enableRecovery(phrase) { text -> scope.launch { progress = text } } } catch (e: Exception) { error = e.friendlyMessage }
                         progress = null
                     }
-                }) { Text("Continue") }
+                }) { Text(stringResource(R.string.common_continue)) }
             },
-            dismissButton = { TextButton(onClick = { askPassphrase = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { askPassphrase = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
     newKey?.let { key ->
@@ -808,15 +913,15 @@ fun EncryptionPage(account: MatrixAccount, navigator: Navigator) {
         AlertDialog(
             onDismissRequest = {},
             properties = SecretDialog,
-            title = { Text("Your recovery key") },
+            title = { Text(stringResource(R.string.settings_encryption_new_key_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Save it now. Diddy does not show it again.", color = Theme.muted)
+                    Text(stringResource(R.string.settings_encryption_new_key_message), color = Theme.muted)
                     Text(key, color = Theme.text, fontFamily = FontFamily.Monospace, fontSize = 15.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Theme.input).padding(10.dp))
-                    TextButton(onClick = { copyToClipboard(context, key) }) { Text("Copy") }
+                    TextButton(onClick = { copyToClipboard(context, key) }) { Text(stringResource(R.string.common_copy)) }
                 }
             },
-            confirmButton = { TextButton(onClick = { newKey = null }) { Text("I Saved It") } },
+            confirmButton = { TextButton(onClick = { newKey = null }) { Text(stringResource(R.string.settings_encryption_saved_it)) } },
         )
     }
 }
@@ -837,11 +942,11 @@ fun ContactInfoPage(account: MatrixAccount) {
         manageUrl = account.accountManagementUrl()
     }
     Page {
-        FormSection("Email Addresses", "Used to reset your password and for email notifications.") {
+        FormSection(stringResource(R.string.settings_contact_emails), stringResource(R.string.settings_contact_emails_footer)) {
             when {
                 error != null -> Text(error!!, color = Theme.danger, modifier = Modifier.padding(14.dp))
                 emails == null -> Box(Modifier.padding(14.dp)) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Theme.accent) }
-                emails!!.isEmpty() -> Text("No email address on this account.", color = Theme.muted, modifier = Modifier.padding(14.dp))
+                emails!!.isEmpty() -> Text(stringResource(R.string.settings_contact_no_email), color = Theme.muted, modifier = Modifier.padding(14.dp))
                 else -> emails!!.forEachIndexed { index, email ->
                     if (index > 0) FormDivider()
                     Text(email, color = Theme.text, modifier = Modifier.padding(14.dp))
@@ -849,8 +954,8 @@ fun ContactInfoPage(account: MatrixAccount) {
             }
         }
         manageUrl?.let { url ->
-            FormSection(footer = "Change your email and password on your server's account page.") {
-                FormButton("Open Account Page") { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+            FormSection(footer = stringResource(R.string.settings_contact_manage_footer)) {
+                FormButton(stringResource(R.string.settings_open_account_page)) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
             }
         }
     }
@@ -863,10 +968,10 @@ fun BlockedUsersPage(account: MatrixAccount) {
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { users = runCatching { account.client.ignoredUsers() }.getOrElse { error = it.friendlyMessage; emptyList() } }
     Page {
-        FormSection(footer = "You do not see messages and invites from blocked people.") {
+        FormSection(footer = stringResource(R.string.settings_blocked_footer)) {
             when {
                 users == null -> Box(Modifier.padding(14.dp)) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Theme.accent) }
-                users!!.isEmpty() -> Text("You have not blocked anyone.", color = Theme.muted, modifier = Modifier.padding(14.dp))
+                users!!.isEmpty() -> Text(stringResource(R.string.settings_blocked_empty), color = Theme.muted, modifier = Modifier.padding(14.dp))
                 else -> users!!.forEachIndexed { index, userId ->
                     if (index > 0) FormDivider()
                     Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -880,7 +985,7 @@ fun BlockedUsersPage(account: MatrixAccount) {
                                     error = e.friendlyMessage
                                 }
                             }
-                        }) { Text("Unblock") }
+                        }) { Text(stringResource(R.string.common_unblock)) }
                     }
                 }
             }
@@ -896,18 +1001,18 @@ fun AboutPage() {
     val context = LocalContext.current
     fun openUrl(url: String) = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     Page {
-        FormSection("Diddy") {
-            Value("Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        FormSection(stringResource(R.string.app_name)) {
+            Value(stringResource(R.string.settings_about_version), "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             FormDivider()
             Value("Android", "${android.os.Build.VERSION.RELEASE} (${android.os.Build.MODEL})")
         }
-        FormSection(footer = "Diddy for Android is built with matrix-rust-sdk and LiveKit.") {
-            FormButton("Diddy on GitHub") { openUrl("https://github.com/Lndr2501/diddy") }
+        FormSection(footer = stringResource(R.string.settings_about_footer)) {
+            FormButton(stringResource(R.string.settings_about_github)) { openUrl("https://github.com/Lndr2501/diddy") }
             FormDivider()
-            FormButton("Report a Problem") { openUrl("https://github.com/Lndr2501/diddy/issues") }
+            FormButton(stringResource(R.string.settings_about_report)) { openUrl("https://github.com/Lndr2501/diddy/issues") }
         }
-        FormSection("Diagnostics", "A text file with Diddy's log and crash reports, to attach to a bug report. It contains no messages or keys.") {
-            FormButton("Share Diagnostics File") { shareFile(context, DiagLog.export(context), "text/plain") }
+        FormSection(stringResource(R.string.settings_about_diagnostics), stringResource(R.string.settings_about_diagnostics_footer)) {
+            FormButton(stringResource(R.string.settings_about_share_diagnostics)) { shareFile(context, DiagLog.export(context), "text/plain") }
         }
     }
 }
@@ -917,32 +1022,32 @@ fun DeveloperToolsPage(account: MatrixAccount) {
     val context = LocalContext.current
     var confirmToken by remember { mutableStateOf(false) }
     Page {
-        FormSection("Session") {
-            Value("User ID", account.userId)
+        FormSection(stringResource(R.string.settings_developer_session)) {
+            Value(stringResource(R.string.settings_developer_user_id), account.userId)
             FormDivider()
-            Value("Device ID", account.deviceId)
+            Value(stringResource(R.string.settings_developer_device_id), account.deviceId)
             FormDivider()
-            Value("Homeserver", account.record.serverName)
+            Value(stringResource(R.string.settings_developer_homeserver), account.record.serverName)
         }
-        FormSection(footer = "Anyone with the access token can use your account. Never share it.") {
-            FormButton("Copy Access Token", color = Theme.danger) { confirmToken = true }
+        FormSection(footer = stringResource(R.string.settings_developer_token_footer)) {
+            FormButton(stringResource(R.string.settings_developer_copy_token), color = Theme.danger) { confirmToken = true }
         }
         FormSection {
-            FormButton("Share Diagnostics File") { shareFile(context, DiagLog.export(context), "text/plain") }
+            FormButton(stringResource(R.string.settings_about_share_diagnostics)) { shareFile(context, DiagLog.export(context), "text/plain") }
         }
     }
     if (confirmToken) {
         AlertDialog(
             onDismissRequest = { confirmToken = false },
-            title = { Text("Copy the access token?") },
-            text = { Text("It gives full access to your account. Only paste it into tools you trust.") },
+            title = { Text(stringResource(R.string.settings_developer_token_title)) },
+            text = { Text(stringResource(R.string.settings_developer_token_message)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmToken = false
                     account.accessTokenForDeveloper()?.let { copyToClipboard(context, it) }
-                }) { Text("Copy", color = Theme.danger) }
+                }) { Text(stringResource(R.string.common_copy), color = Theme.danger) }
             },
-            dismissButton = { TextButton(onClick = { confirmToken = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmToken = false }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 }
@@ -952,16 +1057,16 @@ fun DeveloperToolsPage(account: MatrixAccount) {
 fun WelcomePage(account: MatrixAccount, onDone: () -> Unit) {
     Page {
         val steps = listOf(
-            "Chats" to "Your direct messages and rooms, newest first. Long-press a chat for more.",
-            "Servers" to "Servers with their text and voice channels, like Discord. Tap a voice channel to join the call.",
-            "Activity" to "Mentions and invites that are for you.",
-            "You" to "Your status, your Diddy profile and all settings.",
-            "Profile" to "Make your profile yours: name colour, banner, about me and badges, seen in every Diddy app.",
+            stringResource(R.string.tab_chats) to stringResource(R.string.settings_welcome_chats_text),
+            stringResource(R.string.tab_servers) to stringResource(R.string.settings_welcome_servers_text),
+            stringResource(R.string.tab_activity) to stringResource(R.string.settings_welcome_activity_text),
+            stringResource(R.string.tab_you) to stringResource(R.string.settings_welcome_you_text),
+            stringResource(R.string.settings_welcome_profile_title) to stringResource(R.string.settings_welcome_profile_text),
         )
-        Text("Welcome to Diddy, ${account.title}!", color = Theme.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(20.dp))
+        Text(stringResource(R.string.settings_welcome_heading, account.title), color = Theme.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(20.dp))
         steps.forEach { (title, text) ->
             FormSection(title) { Text(text, color = Theme.text, modifier = Modifier.padding(14.dp)) }
         }
-        FormSection { FormButton("Done", onClick = onDone) }
+        FormSection { FormButton(stringResource(R.string.common_done), onClick = onDone) }
     }
 }

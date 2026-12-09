@@ -1,6 +1,7 @@
 package app.diddy.ui.settings
 
 import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -60,11 +62,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.diddy.R
+import app.diddy.app.AppLanguageStore
 import app.diddy.app.AppModel
 import app.diddy.app.Prefs
 import app.diddy.matrix.MatrixAccount
@@ -82,11 +87,16 @@ import kotlinx.coroutines.launch
 import org.matrix.rustcomponents.sdk.VerificationState
 
 /** The pages inside Settings (an iOS NavigationStack). */
-enum class SettingsPage(val title: String) {
-    APPEARANCE("Appearance"), CUSTOM_THEME("Custom Theme"), CHAT("Chat"), NOTIFICATIONS("Notifications"),
-    SOUNDS("Sounds"), CALLS("Calls"), CALL_ALERTS("Call Alerts"), WATCH_TOGETHER("Watch Together"), PLUGINS("Plugins"),
-    DEVICES("Devices"), ENCRYPTION("Encryption"), CONTACT("Contact Information"), BLOCKED("Blocked Users"),
-    ABOUT("About Diddy"), DEVELOPER("Developer Tools"), WELCOME("Welcome"),
+enum class SettingsPage(@StringRes val titleRes: Int) {
+    APPEARANCE(R.string.settings_appearance), CUSTOM_THEME(R.string.settings_custom_theme),
+    LANGUAGE(R.string.settings_language), CHAT(R.string.settings_chat),
+    NOTIFICATIONS(R.string.settings_notifications), SOUNDS(R.string.settings_sounds),
+    CALLS(R.string.settings_calls), CALL_ALERTS(R.string.settings_call_alerts),
+    WATCH_TOGETHER(R.string.settings_watch_together), PLUGINS(R.string.settings_plugins),
+    DEVICES(R.string.settings_devices), ENCRYPTION(R.string.settings_encryption),
+    CONTACT(R.string.settings_contact), BLOCKED(R.string.settings_blocked),
+    ABOUT(R.string.settings_about), DEVELOPER(R.string.settings_developer),
+    WELCOME(R.string.settings_welcome),
 }
 
 /** A setting kept on this device, as Compose state for the switch that shows it. */
@@ -109,12 +119,17 @@ fun SettingsSheet(account: MatrixAccount, navigator: Navigator, onClose: () -> U
     val page = pages.lastOrNull()
     val open: (SettingsPage) -> Unit = { pages = pages + it }
     val back = { pages = pages.dropLast(1) }
-    FullSheet(page?.title ?: "Settings", if (page == null) onClose else back, closeLabel = if (page == null) "Done" else "Back") {
+    FullSheet(
+        stringResource(page?.titleRes ?: R.string.settings_title),
+        if (page == null) onClose else back,
+        closeLabel = stringResource(if (page == null) R.string.common_done else R.string.common_back),
+    ) {
         if (page != null) BackHandler(onBack = back)
         when (page) {
             null -> SettingsMain(account, navigator, open, onClose)
             SettingsPage.APPEARANCE -> AppearancePage(open)
             SettingsPage.CUSTOM_THEME -> CustomThemePage()
+            SettingsPage.LANGUAGE -> LanguageSettingsPage()
             SettingsPage.CHAT -> ChatSettingsPage()
             SettingsPage.NOTIFICATIONS -> NotificationsPage(account, open)
             SettingsPage.SOUNDS -> SoundsPage()
@@ -183,7 +198,7 @@ private fun SettingsMain(account: MatrixAccount, navigator: Navigator, open: (Se
     val verified = account.verificationState == VerificationState.VERIFIED
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
         ProfileSection(account, navigator)
-        FormSection("Accounts") {
+        FormSection(stringResource(R.string.settings_section_accounts)) {
             AppModel.accounts.forEachIndexed { index, other ->
                 if (index > 0) FormDivider()
                 Row(
@@ -202,80 +217,97 @@ private fun SettingsMain(account: MatrixAccount, navigator: Navigator, open: (Se
                         Text(other.userId, color = Theme.faint, fontSize = 12.sp)
                     }
                     if (other.id == account.id) Icon(Icons.Filled.Check, null, tint = Theme.accent)
-                    else TextButton(onClick = { confirmLogout = other }) { Text("Log Out", color = Theme.danger, fontSize = 13.sp) }
+                    else TextButton(onClick = { confirmLogout = other }) { Text(stringResource(R.string.settings_log_out), color = Theme.danger, fontSize = 13.sp) }
                 }
             }
             FormDivider()
-            FormButton("Add Account", icon = Icons.Filled.AddCircle) {
+            FormButton(stringResource(R.string.settings_add_account), icon = Icons.Filled.AddCircle) {
                 onClose()
                 AppModel.addingAccount = true
             }
         }
         FormSection(
-            "Account",
-            footer = if (!verified) "This device is not verified yet. Enter your recovery key or verify it from another device to read your encrypted messages." else null,
+            stringResource(R.string.settings_section_account),
+            footer = if (!verified) stringResource(R.string.settings_unverified_footer) else null,
         ) {
             if (!verified) {
-                SettingsRow("Enter Recovery Key", Icons.Filled.Key, orange) { navigator.show(Sheet.Recovery) }
+                SettingsRow(stringResource(R.string.settings_enter_recovery_key), Icons.Filled.Key, orange) { navigator.show(Sheet.Recovery) }
                 FormDivider()
             }
-            SettingsRow("Devices", Icons.Filled.Smartphone, gray) { open(SettingsPage.DEVICES) }
+            SettingsRow(stringResource(R.string.settings_devices), Icons.Filled.Smartphone, gray) { open(SettingsPage.DEVICES) }
             FormDivider()
-            SettingsRow("Encryption", Icons.Filled.Lock, green, if (verified) "Verified" else "Not Verified", if (verified) Theme.muted else Theme.danger) {
+            SettingsRow(
+                stringResource(R.string.settings_encryption),
+                Icons.Filled.Lock,
+                green,
+                stringResource(if (verified) R.string.settings_verified else R.string.settings_not_verified),
+                if (verified) Theme.muted else Theme.danger,
+            ) {
                 open(SettingsPage.ENCRYPTION)
             }
             FormDivider()
-            SettingsRow("Contact Information", Icons.Filled.Email, blue) { open(SettingsPage.CONTACT) }
+            SettingsRow(stringResource(R.string.settings_contact), Icons.Filled.Email, blue) { open(SettingsPage.CONTACT) }
             FormDivider()
-            SettingsRow("Blocked Users", Icons.Filled.Block, red) { open(SettingsPage.BLOCKED) }
+            SettingsRow(stringResource(R.string.settings_blocked), Icons.Filled.Block, red) { open(SettingsPage.BLOCKED) }
         }
-        FormSection("App") {
-            SettingsRow("Appearance", Icons.Filled.Palette, pink) { open(SettingsPage.APPEARANCE) }
+        FormSection(stringResource(R.string.settings_section_app)) {
+            SettingsRow(stringResource(R.string.settings_appearance), Icons.Filled.Palette, pink) { open(SettingsPage.APPEARANCE) }
             FormDivider()
-            SettingsRow("Chat", Icons.AutoMirrored.Filled.Chat, blue) { open(SettingsPage.CHAT) }
+            SettingsRow(
+                stringResource(R.string.settings_language),
+                Icons.Filled.Language,
+                blue,
+                value = languageLabel(AppLanguageStore.current),
+            ) { open(SettingsPage.LANGUAGE) }
             FormDivider()
-            SettingsRow("Notifications", Icons.Filled.Notifications, red) { open(SettingsPage.NOTIFICATIONS) }
+            SettingsRow(stringResource(R.string.settings_chat), Icons.AutoMirrored.Filled.Chat, blue) { open(SettingsPage.CHAT) }
             FormDivider()
-            SettingsRow("Sounds", Icons.AutoMirrored.Filled.VolumeUp, pink) { open(SettingsPage.SOUNDS) }
+            SettingsRow(stringResource(R.string.settings_notifications), Icons.Filled.Notifications, red) { open(SettingsPage.NOTIFICATIONS) }
             FormDivider()
-            SettingsRow("Calls", Icons.Filled.Call, green) { open(SettingsPage.CALLS) }
+            SettingsRow(stringResource(R.string.settings_sounds), Icons.AutoMirrored.Filled.VolumeUp, pink) { open(SettingsPage.SOUNDS) }
             FormDivider()
-            SettingsRow("Watch Together", Icons.Filled.PlayCircle, red) { open(SettingsPage.WATCH_TOGETHER) }
+            SettingsRow(stringResource(R.string.settings_calls), Icons.Filled.Call, green) { open(SettingsPage.CALLS) }
             FormDivider()
-            SettingsRow("Plugins", Icons.Filled.Extension, purple) { open(SettingsPage.PLUGINS) }
+            SettingsRow(stringResource(R.string.settings_watch_together), Icons.Filled.PlayCircle, red) { open(SettingsPage.WATCH_TOGETHER) }
+            FormDivider()
+            SettingsRow(stringResource(R.string.settings_plugins), Icons.Filled.Extension, purple) { open(SettingsPage.PLUGINS) }
         }
-        FormSection("Help") {
-            SettingsRow("Welcome Guide", Icons.Filled.WavingHand, orange) { open(SettingsPage.WELCOME) }
+        FormSection(stringResource(R.string.settings_section_help)) {
+            SettingsRow(stringResource(R.string.settings_welcome_guide), Icons.Filled.WavingHand, orange) { open(SettingsPage.WELCOME) }
             FormDivider()
-            SettingsRow("About Diddy", Icons.Filled.Info, gray) { open(SettingsPage.ABOUT) }
+            SettingsRow(stringResource(R.string.settings_about), Icons.Filled.Info, gray) { open(SettingsPage.ABOUT) }
             FormDivider()
-            SettingsRow("Developer Tools", Icons.Filled.Build, gray) { open(SettingsPage.DEVELOPER) }
+            SettingsRow(stringResource(R.string.settings_developer), Icons.Filled.Build, gray) { open(SettingsPage.DEVELOPER) }
         }
-        FormSection(footer = "Signed in as ${account.userId}") {
-            FormButton("Log Out of ${account.record.serverName}", color = Theme.danger) { confirmLogout = account }
+        FormSection(footer = stringResource(R.string.settings_signed_in_as, account.userId)) {
+            FormButton(stringResource(R.string.settings_log_out_of, account.record.serverName), color = Theme.danger) { confirmLogout = account }
         }
     }
     confirmLogout?.let { target ->
         AlertDialog(
             onDismissRequest = { if (!loggingOut) confirmLogout = null },
-            title = { Text("Log out of ${target.title}?") },
-            text = { Text("Encrypted messages can only be read again with your recovery key or another verified device.") },
+            title = { Text(stringResource(R.string.settings_confirm_logout_title, target.title)) },
+            text = { Text(stringResource(R.string.settings_confirm_logout_message)) },
             confirmButton = {
-                TextButton(enabled = !loggingOut, onClick = { logout(target) }) { Text(if (loggingOut) "Logging Out…" else "Log Out", color = Theme.danger) }
+                TextButton(enabled = !loggingOut, onClick = { logout(target) }) {
+                    Text(stringResource(if (loggingOut) R.string.settings_logging_out else R.string.settings_log_out), color = Theme.danger)
+                }
             },
-            dismissButton = { TextButton(enabled = !loggingOut, onClick = { confirmLogout = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !loggingOut, onClick = { confirmLogout = null }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
     logoutFailure?.let { (target, message) ->
         AlertDialog(
             onDismissRequest = { if (!loggingOut) logoutFailure = null },
-            title = { Text("Could not log out") },
-            text = { Text("$message\n\nYour account is still on this device. Removing it locally leaves the server session active; you can revoke it from another device.") },
-            confirmButton = { TextButton(enabled = !loggingOut, onClick = { logout(target) }) { Text("Try Again") } },
+            title = { Text(stringResource(R.string.settings_logout_failed_title)) },
+            text = { Text(stringResource(R.string.settings_logout_failed_message, message)) },
+            confirmButton = { TextButton(enabled = !loggingOut, onClick = { logout(target) }) { Text(stringResource(R.string.common_try_again)) } },
             dismissButton = {
                 Column {
-                    TextButton(enabled = !loggingOut, onClick = { logout(target, localOnly = true) }) { Text("Remove from This Device Anyway", color = Theme.danger) }
-                    TextButton(enabled = !loggingOut, onClick = { logoutFailure = null }) { Text("Cancel") }
+                    TextButton(enabled = !loggingOut, onClick = { logout(target, localOnly = true) }) {
+                        Text(stringResource(R.string.settings_remove_device_anyway), color = Theme.danger)
+                    }
+                    TextButton(enabled = !loggingOut, onClick = { logoutFailure = null }) { Text(stringResource(R.string.common_cancel)) }
                 }
             },
         )
@@ -306,22 +338,23 @@ private fun ProfileSection(account: MatrixAccount, navigator: Navigator) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         run {
-            val data = app.diddy.media.ImageTools.jpegForUpload(context, uri) ?: throw app.diddy.util.DiddyError("This image could not be read.")
+            val data = app.diddy.media.ImageTools.jpegForUpload(context, uri)
+                ?: throw app.diddy.util.DiddyError(context.getString(R.string.settings_profile_image_read_error))
             account.client.uploadAvatar("image/jpeg", data)
         }
     }
-    FormSection(footer = "Tap your picture or name to change them.") {
+    FormSection(footer = stringResource(R.string.settings_profile_footer)) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.clickable { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
                 AvatarView(account.avatarUrl, account.title, 64.dp, account)
                 Box(
                     Modifier.align(Alignment.BottomEnd).size(22.dp).clip(CircleShape).background(Theme.accent),
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Filled.PhotoCamera, "Change profile picture", tint = Theme.onAccent, modifier = Modifier.size(13.dp)) }
+                ) { Icon(Icons.Filled.PhotoCamera, stringResource(R.string.settings_profile_change_picture), tint = Theme.onAccent, modifier = Modifier.size(13.dp)) }
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                InputField(name, { name = it }, "Display name", imeAction = androidx.compose.ui.text.input.ImeAction.Done, onGo = {
+                InputField(name, { name = it }, stringResource(R.string.settings_profile_display_name), imeAction = androidx.compose.ui.text.input.ImeAction.Done, onGo = {
                     val trimmed = name.trim()
                     if (trimmed.isNotEmpty() && trimmed != account.displayName) run { account.client.setDisplayName(trimmed) }
                 })
@@ -331,11 +364,11 @@ private fun ProfileSection(account: MatrixAccount, navigator: Navigator) {
         }
         if (name != (account.displayName ?: "") && name.isNotBlank()) {
             FormDivider()
-            FormButton("Save Name", enabled = !saving) { run { account.client.setDisplayName(name.trim()) } }
+            FormButton(stringResource(R.string.settings_profile_save_name), enabled = !saving) { run { account.client.setDisplayName(name.trim()) } }
         }
         error?.let { Text(it, color = Theme.danger, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) }
         FormDivider()
-        SettingsRow("Diddy Profile", Icons.Filled.Brush, Theme.accent) { navigator.show(Sheet.ProfileEditor(account.userId)) }
+        SettingsRow(stringResource(R.string.settings_profile_diddy), Icons.Filled.Brush, Theme.accent) { navigator.show(Sheet.ProfileEditor(account.userId)) }
     }
 }
 
@@ -347,12 +380,12 @@ fun RecoverySheet(account: MatrixAccount, onClose: () -> Unit) {
     var reveal by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    FullSheet("Verify this device", onClose, closeLabel = "Cancel") {
+    FullSheet(stringResource(R.string.settings_recovery_title), onClose, closeLabel = stringResource(R.string.common_cancel)) {
         app.diddy.ui.ProtectSecrets()
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
             FormSection(
-                "Recovery key or passphrase",
-                "The recovery key (or security key) or passphrase you saved when you set up encryption, for example in Diddy desktop or Element. It unlocks your message history on this device.",
+                stringResource(R.string.settings_recovery_header),
+                stringResource(R.string.settings_recovery_footer),
             ) {
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
@@ -364,16 +397,16 @@ fun RecoverySheet(account: MatrixAccount, onClose: () -> Unit) {
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrectEnabled = false, keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
                             modifier = Modifier.fillMaxWidth(),
                             decorationBox = { inner ->
-                                Box { if (key.isEmpty()) Text("EsTc 1234 …", color = Theme.faint, fontFamily = FontFamily.Monospace); inner() }
+                                Box { if (key.isEmpty()) Text(stringResource(R.string.settings_recovery_placeholder), color = Theme.faint, fontFamily = FontFamily.Monospace); inner() }
                             },
                         )
                     }
-                    TextButton(onClick = { reveal = !reveal }) { Text(if (reveal) "Hide" else "Show", color = Theme.muted) }
+                    TextButton(onClick = { reveal = !reveal }) { Text(stringResource(if (reveal) R.string.common_hide else R.string.common_show), color = Theme.muted) }
                 }
             }
             error?.let { Text(it, color = Theme.danger, modifier = Modifier.padding(horizontal = 30.dp)) }
             FormSection {
-                FormButton("Verify", enabled = key.isNotEmpty(), busy = busy) {
+                FormButton(stringResource(R.string.settings_recovery_verify), enabled = key.isNotEmpty(), busy = busy) {
                     busy = true
                     error = null
                     scope.launch {
@@ -388,8 +421,8 @@ fun RecoverySheet(account: MatrixAccount, onClose: () -> Unit) {
                     }
                 }
             }
-            FormSection(footer = "Or confirm with emojis on a device that is already verified.") {
-                FormButton("Verify with Another Device") {
+            FormSection(footer = stringResource(R.string.settings_recovery_other_device_footer)) {
+                FormButton(stringResource(R.string.settings_recovery_other_device)) {
                     scope.launch { app.diddy.matrix.VerificationCenter.of(account).requestDeviceVerification() }
                 }
             }

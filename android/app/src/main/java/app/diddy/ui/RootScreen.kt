@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -82,24 +83,24 @@ private fun OfflineScreen() {
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Image(painterResource(R.drawable.diddy_logo), contentDescription = null, modifier = Modifier.size(88.dp))
-            Text("Can't reach your server", color = Theme.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.offline_title), color = Theme.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text(
-                "You're still signed in as ${AppModel.unreachable.firstOrNull()?.userId ?: ""}. Diddy keeps trying and opens as soon as the server answers.",
+                stringResource(R.string.offline_message, AppModel.unreachable.firstOrNull()?.userId ?: ""),
                 color = Theme.muted, textAlign = TextAlign.Center,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(16.dp), color = Theme.muted, strokeWidth = 2.dp)
                 Spacer(Modifier.size(10.dp))
-                Text("Trying to reconnect…", color = Theme.muted, fontSize = 13.sp)
+                Text(stringResource(R.string.offline_reconnecting), color = Theme.muted, fontSize = 13.sp)
             }
-            FilledButton("Try Again", busy = retrying) {
+            FilledButton(stringResource(R.string.common_try_again), busy = retrying) {
                 retrying = true
                 scope.launch {
                     AppModel.retryUnreachable()
                     retrying = false
                 }
             }
-            TextButton(onClick = { AppModel.addingAccount = true }) { Text("Sign in to another account", fontSize = 13.sp) }
+            TextButton(onClick = { AppModel.addingAccount = true }) { Text(stringResource(R.string.offline_sign_in_other), fontSize = 13.sp) }
         }
     }
 }
