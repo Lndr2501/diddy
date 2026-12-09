@@ -1,18 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { Box, Text, Icon, Icons, Button, Input, Switch, config, toRem } from 'folds';
+import { Box, Text, Icon, Icons, Button, Input, Switch, color, config, toRem } from 'folds';
 import { useAtomValue, useSetAtom } from 'jotai';
+import { useTranslation } from 'react-i18next';
 import { settingsAtom } from '../../../state/settings';
 import { DEFAULT_UPDATE_REPO, isValidUpdateRepo } from '../../../utils/updateCheck';
 import { AppLogo } from '../../../components/app-logo/AppLogo';
 import { APP_NAME, APP_REPO_URL, APP_VERSION, UPSTREAM_NAME, UPSTREAM_URL } from '../../../appInfo';
 import { clearCacheAndReload } from '../../../../client/initMatrix';
 import { useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import { formatNativeError } from '../../../../client/nativeErrorText';
 import { InsetGroup, InsetItem, InsetRow, InsetSection, SettingsPage } from '../inset-list';
 import { WelcomeGuideSettings } from '../general/General';
 import * as sheetCss from '../../../components/sheet/Sheet.css';
 import { canInvoke, invoke } from '../../../plugins/tauri';
 import { copyToClipboard } from '../../../utils/dom';
-import { useTranslation } from 'react-i18next';
 
 type AboutProps = {
   requestClose: () => void;
@@ -20,6 +22,8 @@ type AboutProps = {
 export function About({ requestClose }: AboutProps) {
   const { t } = useTranslation();
   const mx = useMatrixClientOptional();
+  const nativeSession = useNativeSession();
+  const [cacheError, setCacheError] = useState<unknown>();
   const desktop = canInvoke();
   const [logPath, setLogPath] = useState<string>();
   const [copied, setCopied] = useState(false);
@@ -96,11 +100,29 @@ export function About({ requestClose }: AboutProps) {
         <InsetGroup>
           <InsetRow
             title={t('settings.about.clearCacheReload')}
-            description={t('settings.about.clearAllYourLocally')}
+            description={
+              <>
+                {t('settings.about.clearAllYourLocally')}
+                {cacheError !== undefined && (
+                  <Text as="span" size="T200" style={{ display: 'block', color: color.Critical.Main }}>
+                    {formatNativeError(cacheError, 'The cache could not be cleared.')}
+                  </Text>
+                )}
+              </>
+            }
             after={
               <Button
                 className={sheetCss.Pill}
                 onClick={() => {
+                  if (nativeSession) {
+                    // the sidecar drops its cached rooms, timelines and media; the login stays
+                    setCacheError(undefined);
+                    nativeSession
+                      .call('backend_clear_cache')
+                      .then(() => window.location.reload())
+                      .catch((err) => setCacheError(err));
+                    return;
+                  }
                   if (mx) clearCacheAndReload(mx);
                   else window.location.reload();
                 }}

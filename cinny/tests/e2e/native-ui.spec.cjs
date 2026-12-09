@@ -211,10 +211,17 @@ test.describe('native shell (Rust backend) UI', () => {
     await healthy('account menu');
     await page.getByText('Do Not Disturb').first().click();
     await healthy('pick status');
+    // the status goes out as Matrix presence, like in the JS shell (DND is online + status message)
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.lastPresence()))
+      .toEqual({ presence: 'online', statusMsg: 'Do not disturb' });
     // back to online: do-not-disturb silences the notification toasts the later tests wait for
     await page.getByRole('button', { name: /account/i }).first().click();
     await page.getByText('Online', { exact: true }).last().click();
     await healthy('back to online');
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.lastPresence()))
+      .toMatchObject({ presence: 'online' });
     await page.getByRole('button', { name: 'User Settings' }).click();
     for (const name of ['Profile', 'Emojis & Stickers']) {
       await page.getByRole('dialog').getByText(name, { exact: true }).first().click();
@@ -493,5 +500,174 @@ test.describe('native shell (Rust backend) UI', () => {
     await page.keyboard.press('Enter');
     await expect(page.getByText('Release 1.16.1 ist raus').first()).toBeVisible();
     await healthy('message search');
+  });
+  test('settings devices: another session is renamed, then signed out after the password challenge', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('Devices', { exact: true }).first().click();
+    await page.waitForTimeout(400);
+    await expect(dialog.getByText('Phone', { exact: true })).toBeVisible();
+    await healthy('devices page');
+    // this device has its own Edit; the most recently active other session (Tablet) comes next
+    await dialog.getByRole('button', { name: 'Edit' }).nth(1).click();
+    await dialog.getByRole('textbox', { name: 'Edit' }).fill('Work tablet');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog.getByText('Work tablet', { exact: true })).toBeVisible();
+    await healthy('rename device');
+    await dialog.getByRole('button', { name: 'Select to sign out Phone' }).click();
+    await expect(dialog.getByText(/Logout from selected devices\. \(1 selected\)/)).toBeVisible();
+    const logout = dialog.locator('form').getByRole('button', { name: 'Logout', exact: true });
+    // the first press asks the server for the password challenge, the second one sends the password
+    await logout.click();
+    await expect(dialog.getByPlaceholder('Password')).toBeVisible();
+    await dialog.getByPlaceholder('Password').fill('wrong');
+    await logout.click();
+    await expect(dialog.getByText('Invalid password')).toBeVisible();
+    await healthy('wrong password');
+    await dialog.getByPlaceholder('Password').fill('secret');
+    await logout.click();
+    await expect(dialog.getByText('Phone', { exact: true })).toHaveCount(0);
+    await healthy('sign out device');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+
+  test('settings notifications: keyword added and removed, a mode changed and set back natively', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('Notifications', { exact: true }).first().click();
+    await page.waitForTimeout(400);
+    await healthy('notifications page');
+    await expect(dialog.getByText('Push Rules (Native Backend)')).toHaveCount(0);
+    await dialog.getByRole('textbox', { name: 'Add Keyword' }).fill('pizza');
+    await dialog.getByRole('button', { name: 'Add Keyword' }).click();
+    await expect(dialog.getByText('"pizza"', { exact: true })).toBeVisible();
+    await healthy('add keyword');
+    await dialog.getByRole('button', { name: 'Remove pizza' }).click();
+    await expect(dialog.getByText('"pizza"', { exact: true })).toHaveCount(0);
+    await healthy('remove keyword');
+    // rooms: silence, then back to the default (Sound)
+    const rooms = dialog.getByRole('radiogroup', { name: 'Notification mode' }).nth(2);
+    await rooms.getByRole('radio', { name: 'Off' }).click();
+    await expect(rooms.getByRole('radio', { name: 'Off' })).toBeChecked();
+    await healthy('rooms off');
+    await rooms.getByRole('radio', { name: 'Sound' }).click();
+    await expect(rooms.getByRole('radio', { name: 'Sound' })).toBeChecked();
+    await healthy('rooms sound');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+  test('settings: email notification switch and contact information work natively', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('Notifications', { exact: true }).first().click();
+    await page.waitForTimeout(400);
+    await expect(dialog.getByText(/luis@test\.local/)).toBeVisible();
+    // the switch that follows the "Email Notification" title
+    const emailSwitch = dialog.locator('xpath=.//p[normalize-space()="Email Notification"]/following::*[@role="switch"][1]');
+    await expect(emailSwitch).toBeVisible();
+    await healthy('email notification row');
+    // on: the email pusher is set, the switch follows the stored state
+    await emailSwitch.click({ force: true });
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.calls.filter((c) => c === 'backend_set_pusher').length))
+      .toBeGreaterThanOrEqual(1);
+    await healthy('email notification on');
+    await dialog.getByRole('button', { name: 'Account', exact: true }).click();
+    await page.waitForTimeout(400);
+    await expect(dialog.getByText('luis@test.local', { exact: true })).toBeVisible();
+    await healthy('contact information');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+  test('settings devices: this device, local key backup export and import, logout warning', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('Devices', { exact: true }).first().click();
+    await page.waitForTimeout(400);
+    // this device: name, rename and logout like the JS tile
+    await expect(dialog.getByText('Diddy', { exact: true }).first()).toBeVisible();
+    await dialog.getByRole('button', { name: 'Edit' }).first().click();
+    await dialog.getByRole('textbox', { name: 'Edit' }).fill('Desk Diddy');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog.getByText('Desk Diddy', { exact: true })).toBeVisible();
+    await healthy('rename this device');
+    // export: the sidecar hands over the keys, the shell writes the password protected file
+    await dialog.getByRole('button', { name: 'Expand' }).click();
+    const passwords = dialog.locator('input[type="password"]');
+    await passwords.nth(0).fill('hunter2');
+    await passwords.nth(1).fill('hunter2');
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      dialog.getByRole('button', { name: 'Export', exact: true }).click(),
+    ]);
+    const keyFile = await download.path();
+    await healthy('export keys');
+    // import the same file again: decrypted in the shell, imported by the sidecar
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      dialog.getByRole('button', { name: 'Import', exact: true }).click(),
+    ]);
+    await chooser.setFiles(keyFile);
+    await dialog.locator('input[type="password"]').last().fill('hunter2');
+    await dialog.getByRole('button', { name: 'Decrypt' }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.importedKeys()))
+      .toContain('S1');
+    await healthy('import keys');
+    // the logout dialog of this device opens with its warning-free native body
+    await dialog.getByRole('button', { name: 'Logout', exact: true }).first().click();
+    await expect(page.getByText(/You.re about to log out/i)).toBeVisible();
+    await healthy('logout dialog');
+    await page.getByRole('button', { name: 'Cancel' }).last().click();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+  test('settings account: display name reset, picture removal asks first', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Account', exact: true }).click();
+    await page.waitForTimeout(500);
+    const nameInput = dialog.locator('input[name="displayNameInput"]');
+    await expect(nameInput).toHaveValue('Luis');
+    await nameInput.fill('Luis H');
+    // the cross next to the field takes the typed name back, like the JS shell
+    await dialog.locator('button[type="reset"]').click();
+    await expect(nameInput).toHaveValue('Luis');
+    await healthy('display name reset');
+    // removing the picture asks first; cancelling keeps it
+    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(page.getByText('Are you sure', { exact: false }).first()).toBeVisible();
+    await healthy('remove avatar alert');
+    await page.keyboard.press('Escape');
+    await expect(dialog.getByRole('button', { name: 'Remove', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+    // the confirm button is the last "Remove" on the page (the alert opens above the settings)
+    await page.getByRole('button', { name: 'Remove', exact: true }).last().click();
+    await expect(dialog.getByRole('button', { name: 'Remove', exact: true })).toHaveCount(0);
+    await healthy('avatar removed');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+  test('settings developer tools: access token and all account data types natively', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Developer Tools', exact: true }).click();
+    await page.waitForTimeout(400);
+    const enable = dialog.locator('xpath=.//p[normalize-space()="Enable Developer Tools"]/following::*[@role="switch"][1]');
+    if ((await enable.getAttribute('aria-checked')) !== 'true') await enable.click({ force: true });
+    await expect(dialog.getByText('Access Token', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.calls.filter((c) => c === 'backend_access_token').length))
+      .toBeGreaterThanOrEqual(1);
+    await healthy('access token');
+    await dialog.getByRole('button', { name: 'Expand', exact: true }).click();
+    await expect(dialog.getByText('app.diddy.extra', { exact: true })).toBeVisible();
+    await healthy('account data types');
+    // set developer tools back off for the later tests
+    await enable.click({ force: true });
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
   });
 });

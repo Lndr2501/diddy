@@ -60,14 +60,6 @@ export const KNOWN_NATIVE_ACCOUNT_DATA_KEYS: readonly string[] = Object.freeze([
 
 /** Clear user-facing notes for actions that do not yet have sidecar commands on this base. */
 export const NATIVE_UNSUPPORTED_NOTES = Object.freeze({
-  profileEdit:
-    'Editing display name and profile picture is not yet supported on the native backend.',
-  globalPushRulesEdit:
-    'Editing global push rules is not yet supported on the native backend. Per-room notification modes can be changed in Room Settings.',
-  contactInfo: 'Contact information (3PIDs) is not yet supported on the native backend.',
-  otherDevices: 'Listing or managing other devices is not yet supported on the native backend.',
-  localKeyBackup:
-    'Exporting or importing local Megolm key files is not yet supported on the native backend.',
   roomAvatarUpload: 'Room avatar upload is not available on this native backend.',
 });
 

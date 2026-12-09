@@ -2,7 +2,9 @@ import React, { FormEventHandler, useCallback, useState } from 'react';
 import { Badge, Box, Button, Spinner, Text, color, config } from 'folds';
 import { useTranslation } from 'react-i18next';
 import type { NativeSession } from '../../../../client/nativeSession';
-import { NATIVE_UNSUPPORTED_NOTES } from '../../../../client/nativeAccountData';
+import { NativeOtherDevices } from './NativeOtherDevices';
+import { NativeCurrentDevice } from './NativeCurrentDevice';
+import { LocalBackup } from './LocalBackup';
 import { formatNativeError } from '../../../../client/nativeErrorText';
 import { useNativeEncryptionState } from '../../../hooks/useNativeAccountData';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -26,7 +28,6 @@ type NativeDevicesProps = {
  */
 export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
   const { t } = useTranslation();
-  const identity = session.identity();
   const { data: enc, loading, error, refresh } = useNativeEncryptionState(session);
 
   const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
@@ -429,29 +430,12 @@ export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
       </InsetSection>
 
       <InsetSection title={t('settings.devices.thisDevice')}>
-        <InsetGroup>
-          <InsetRow
-            title={identity?.deviceId ?? 'Unknown device'}
-            description={
-              identity
-                ? `${identity.userId} · ${identity.homeserver}`
-                : 'No active native session.'
-            }
-          />
-        </InsetGroup>
+        <NativeCurrentDevice session={session} />
       </InsetSection>
 
-      <InsetSection title={t('settings.devices.otherDevices')}>
-        <InsetGroup>
-          <InsetRow description={NATIVE_UNSUPPORTED_NOTES.otherDevices} />
-        </InsetGroup>
-      </InsetSection>
+      <NativeOtherDevices session={session} />
 
-      <InsetSection title={t('settings.localBackup.localBackup')}>
-        <InsetGroup>
-          <InsetRow description={NATIVE_UNSUPPORTED_NOTES.localKeyBackup} />
-        </InsetGroup>
-      </InsetSection>
+      <LocalBackup />
     </SettingsPage>
   );
 }

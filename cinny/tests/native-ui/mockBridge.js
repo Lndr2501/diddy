@@ -25,7 +25,11 @@
     'backend_reauthenticate', 'backend_search_messages', 'backend_public_rooms',
     'backend_search_users', 'backend_get_profile', 'backend_set_profile', 'backend_kick',
     'backend_ban', 'backend_unban', 'backend_room_event', 'backend_notifications',
-    'backend_space_hierarchy',
+    'backend_space_hierarchy', 'backend_rename_device', 'backend_delete_devices',
+    'backend_set_push_rule_actions', 'backend_put_push_rule', 'backend_delete_push_rule',
+    'backend_threepids', 'backend_pushers', 'backend_set_pusher', 'backend_clear_cache',
+    'backend_set_presence', 'backend_export_room_keys', 'backend_import_room_keys',
+    'backend_access_token', 'backend_account_data_types',
   ];
 
   const room = (roomId, name, extra) => ({
@@ -80,6 +84,17 @@
   const pinnedByRoom = {
     '!dev:test.local': ['$e6'],
   };
+  // contact details and pushers (the Matrix shapes of GET /account/3pid and GET /pushers)
+  const ownProfile = { displayName: 'Luis', avatarUrl: 'mxc://test.local/pic' };
+  let lastPresence;
+  let importedKeys;
+  let threepids = [{ medium: 'email', address: 'luis@test.local', validatedAt: now, addedAt: now }];
+  let pushers = [];
+  let devices = [
+    { deviceId: 'MOCKDEV', displayName: 'Diddy', verified: true, lastSeenTs: now, lastSeenIp: '127.0.0.1', isCurrent: true },
+    { deviceId: 'OTHER', displayName: 'Phone', verified: false, lastSeenTs: now - 1e8, lastSeenIp: null, isCurrent: false },
+    { deviceId: 'TABLET', displayName: 'Tablet', verified: true, lastSeenTs: now - 3e5, lastSeenIp: '10.0.0.7', isCurrent: false },
+  ];
   const pushRules = {
     global: { override: [], content: [], room: [], sender: [], underride: [] },
   };
@@ -152,17 +167,78 @@
       crossSigning: true, crossSigningComplete: true, backup: 'enabled', backupOnServer: true,
       recovery: 'enabled', deviceVerified: true,
     }),
-    backend_devices: () => [
-      { deviceId: 'MOCKDEV', displayName: 'Diddy', verified: true, lastSeenTs: now, lastSeenIp: '127.0.0.1', isCurrent: true },
-      { deviceId: 'OTHER', displayName: 'Phone', verified: false, lastSeenTs: now - 1e8, lastSeenIp: null, isCurrent: false },
-    ],
-    backend_get_profile: (a) => ({ userId: a.userId, displayName: a.userId === ME ? 'Luis' : 'Someone', avatarUrl: null }),
-    backend_set_profile: () => null,
+    backend_devices: () => JSON.parse(JSON.stringify(devices)),
+    // the sidecar answers the server's password challenge first; `wrong` is refused again
+    backend_rename_device: (a) => {
+      const target = devices.find((d) => d.deviceId === a.deviceId);
+      if (!target) throw { code: 'not_found', message: 'mock: no such device' };
+      target.displayName = a.displayName || null;
+      return null;
+    },
+    backend_delete_devices: (a) => {
+      const uia = (session, errcode) => ({
+        flows: [{ stages: ['m.login.password'] }], completed: [], params: {}, session,
+        ...(errcode ? { errcode: 'M_FORBIDDEN', status: 401, error: 'Invalid password' } : {}),
+      });
+      if (!a.auth) return { deleted: false, uia: uia('uia-1') };
+      if (a.auth.password !== 'secret') return { deleted: false, uia: uia(a.auth.session || 'uia-2', true) };
+      devices = devices.filter((d) => !a.deviceIds.includes(d.deviceId));
+      return { deleted: true };
+    },
+    backend_get_profile: (a) => (a.userId === ME
+      ? { userId: a.userId, ...ownProfile }
+      : { userId: a.userId, displayName: 'Someone', avatarUrl: null }),
+    backend_set_profile: (a) => {
+      if ('displayName' in a) ownProfile.displayName = a.displayName;
+      if ('avatarUrl' in a) ownProfile.avatarUrl = a.avatarUrl;
+      return null;
+    },
     backend_send_message: () => `$sent${(n += 1)}`,
     backend_send_event: () => `$sent${(n += 1)}`,
     backend_redact: () => `$red${(n += 1)}`,
     backend_send_receipt: () => null,
     backend_set_typing: () => null,
+    // global push rules (Settings > Notifications): stored like the server does, by kind and rule id
+    backend_set_push_rule_actions: (a) => {
+      const list = pushRules.global[a.kind] || (pushRules.global[a.kind] = []);
+      const found = list.find((r) => r.rule_id === a.ruleId);
+      if (found) found.actions = a.actions;
+      else list.push({ rule_id: a.ruleId, default: false, enabled: true, actions: a.actions });
+      return null;
+    },
+    backend_put_push_rule: (a) => {
+      const list = pushRules.global[a.kind] || (pushRules.global[a.kind] = []);
+      const index = list.findIndex((r) => r.rule_id === a.rule.rule_id);
+      if (index >= 0) list[index] = a.rule;
+      else list.push(a.rule);
+      return null;
+    },
+    backend_delete_push_rule: (a) => {
+      pushRules.global[a.kind] = (pushRules.global[a.kind] || []).filter((r) => r.rule_id !== a.ruleId);
+      return null;
+    },
+    backend_clear_cache: () => null,
+    backend_access_token: () => ({ accessToken: 'mock-access-token' }),
+    backend_account_data_types: () => ({ types: [...Object.keys(store), 'app.diddy.extra'] }),
+    // Matrix presence of the chosen status (the last request is kept for the test)
+    backend_set_presence: (a) => {
+      lastPresence = { presence: a.presence, statusMsg: a.statusMsg };
+      return null;
+    },
+    backend_export_room_keys: () => ({ keys: JSON.stringify([{ algorithm: 'm.megolm.v1.aes-sha2', room_id: '!dev:test.local', session_id: 'S1', session_key: 'K' }]) }),
+    backend_import_room_keys: (a) => {
+      importedKeys = a.keys;
+      return null;
+    },
+    backend_threepids: () => ({ threepids: JSON.parse(JSON.stringify(threepids)) }),
+    backend_pushers: () => ({ pushers: JSON.parse(JSON.stringify(pushers)) }),
+    // kind null removes the pusher of that address (POST /pushers/set)
+    backend_set_pusher: (a) => {
+      const p = a.pusher;
+      const others = pushers.filter((x) => !(x.pushkey === p.pushkey && x.app_id === p.app_id));
+      pushers = p.kind === null ? others : [...others, p];
+      return null;
+    },
     backend_set_room_notification_mode: (a) => {
       pushRules.global.override = pushRules.global.override.filter((r) => r.rule_id !== a.roomId);
       pushRules.global.room = pushRules.global.room.filter((r) => r.rule_id !== a.roomId);
@@ -346,6 +422,8 @@
   };
   window.__mock = {
     calls, unknown,
+    lastPresence: () => lastPresence,
+    importedKeys: () => importedKeys,
     push: (delta) => pending.splice(0).forEach((resolve) => resolve(delta)),
     addIncomingMessage: (roomId, sender, body, highlight = false) => {
       const m = msg(sender, body, 0);

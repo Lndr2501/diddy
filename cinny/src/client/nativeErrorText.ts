@@ -42,7 +42,9 @@ export const formatNativeError = (error: unknown, fallback = 'Request failed'): 
     case 'stale_session':
       return 'The session changed while this request was running. Please try again.';
     case 'not_installed':
-      return 'This action is not yet supported by the native backend.';
+      return raw
+        ? `This action is not yet supported by the native backend (${raw}).`
+        : 'This action is not yet supported by the native backend.';
     case 'not_started':
       return 'No active native session. Please sign in first.';
     case 'main_window_only':

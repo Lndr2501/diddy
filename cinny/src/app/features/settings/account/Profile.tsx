@@ -14,20 +14,16 @@ import {
   Input,
   Avatar,
   Button,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
-  Dialog,
-  Header,
   config,
   color,
   Spinner,
 } from 'folds';
-import FocusTrap from 'focus-trap-react';
+import { useTranslation } from 'react-i18next';
 import { InsetGroup, InsetRow, InsetSection } from '../inset-list';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useNativeSession } from '../../../hooks/useMatrixSession';
 import { NativeProfileEditor } from './NativeProfileEditor';
+import { RemoveAvatarAlert } from './RemoveAvatarAlert';
 import { UserProfile, useUserProfile } from '../../../hooks/useUserProfile';
 import { getMxIdLocalPart, mxcUrlToHttp } from '../../../utils/matrix';
 import { UserAvatar } from '../../../components/user-avatar';
@@ -35,7 +31,6 @@ import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { nameInitials } from '../../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useFilePicker } from '../../../hooks/useFilePicker';
-import { stopPropagation } from '../../../utils/keyboard';
 import {
   AVATAR_ACCEPT,
   avatarErrorMessage,
@@ -43,7 +38,6 @@ import {
 } from '../../../plugins/diddy/avatar';
 import { serverUploadLimit } from '../../../plugins/diddy/media';
 import { useCapabilities } from '../../../hooks/useCapabilities';
-import { useTranslation } from 'react-i18next';
 
 type ProfileProps = {
   profile: UserProfile;
@@ -160,44 +154,11 @@ function ProfileAvatar({
         </Text>
       )}
 
-      <Overlay open={alertRemove} backdrop={<OverlayBackdrop />}>
-        <OverlayCenter>
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              onDeactivate: () => setAlertRemove(false),
-              clickOutsideDeactivates: true,
-              escapeDeactivates: stopPropagation,
-            }}
-          >
-            <Dialog variant="Surface">
-              <Header
-                style={{
-                  padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
-                  borderBottomWidth: config.borderWidth.B300,
-                }}
-                variant="Surface"
-                size="500"
-              >
-                <Box grow="Yes">
-                  <Text size="H4">{t('settings.profile.removeAvatar')}</Text>
-                </Box>
-                <IconButton size="300" onClick={() => setAlertRemove(false)} radii="300">
-                  <Icon src={Icons.Cross} />
-                </IconButton>
-              </Header>
-              <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-                <Box direction="Column" gap="200">
-                  <Text priority="400">{t('settings.profile.areYouSureYou')}</Text>
-                </Box>
-                <Button variant="Critical" onClick={handleRemoveAvatar}>
-                  <Text size="B400">{t('settings.profile.remove')}</Text>
-                </Button>
-              </Box>
-            </Dialog>
-          </FocusTrap>
-        </OverlayCenter>
-      </Overlay>
+      <RemoveAvatarAlert
+        open={alertRemove}
+        onClose={() => setAlertRemove(false)}
+        onConfirm={handleRemoveAvatar}
+      />
     </InsetRow>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Box, Button, Icon, Icons, MenuItem, Spinner, Switch, Text, color } from 'folds';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
@@ -22,6 +22,7 @@ import {
   setNativeAccountData,
 } from '../../../../client/nativeAccountData';
 import { formatNativeError } from '../../../../client/nativeErrorText';
+import { getNativeAccessToken, listNativeAccountDataTypes } from '../../../../client/nativeDeveloper';
 import { BreakWord } from '../../../styles/Text.css';
 
 type DeveloperToolsProps = {
@@ -40,6 +41,28 @@ function NativeDeveloperTools({
   >();
   const [loadingKey, setLoadingKey] = useState<string>();
   const [loadError, setLoadError] = useState<string>();
+  const [types, setTypes] = useState<string[]>(() => [...KNOWN_NATIVE_ACCOUNT_DATA_KEYS]);
+  const [tokenError, setTokenError] = useState<string>();
+
+  useEffect(() => {
+    if (!developerTools || !expand) return undefined;
+    let current = true;
+    listNativeAccountDataTypes(session)
+      .then((list) => {
+        if (current) setTypes(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [session, developerTools, expand]);
+
+  const copyAccessToken = useCallback(() => {
+    setTokenError(undefined);
+    getNativeAccessToken(session)
+      .then((token) => copyToClipboard(token))
+      .catch((err) => setTokenError(formatNativeError(err, 'The access token could not be read.')));
+  }, [session]);
 
   const openAccountData = useCallback(
     async (type: string | null) => {
@@ -91,6 +114,30 @@ function NativeDeveloperTools({
             title={t('settings.developTools.enableDeveloperTools')}
             after={<Switch variant="Primary" value={developerTools} onChange={setDeveloperTools} />}
           />
+          {developerTools && (
+            <InsetRow
+              title={t('settings.developTools.accessToken')}
+              description={t('settings.developTools.copyAccessTokenTo')}
+              after={
+                <Button
+                  className={sheetCss.Pill}
+                  onClick={copyAccessToken}
+                  variant="Secondary"
+                  fill="Soft"
+                  size="300"
+                  radii="Pill"
+                >
+                  <Text size="B300">{t('settings.developTools.copy')}</Text>
+                </Button>
+              }
+            >
+              {tokenError && (
+                <Text size="T200" style={{ color: color.Critical.Main }} className={BreakWord}>
+                  {tokenError}
+                </Text>
+              )}
+            </InsetRow>
+          )}
           <RustBackendSetting />
         </InsetGroup>
       </InsetSection>
@@ -143,7 +190,7 @@ function NativeDeveloperTools({
                       </Text>
                     </Box>
                   </MenuItem>
-                  {KNOWN_NATIVE_ACCOUNT_DATA_KEYS.map((type) => (
+                  {types.map((type) => (
                     <MenuItem
                       key={type}
                       variant="Surface"
