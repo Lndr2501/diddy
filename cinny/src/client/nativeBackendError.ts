@@ -13,6 +13,8 @@ export class NativeBackendError extends Error {
 
   readonly errcode?: string;
 
+  readonly maxDelayMs?: number;
+
   constructor(error: BackendError) {
     super(error.message);
     this.name = 'NativeBackendError';
@@ -20,6 +22,7 @@ export class NativeBackendError extends Error {
     this.retryable = error.retryable;
     this.status = error.status;
     this.errcode = error.errcode;
+    this.maxDelayMs = error.maxDelayMs;
   }
 }
 

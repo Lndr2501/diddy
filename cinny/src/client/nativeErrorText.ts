@@ -45,6 +45,10 @@ export const formatNativeError = (error: unknown, fallback = 'Request failed'): 
       return raw
         ? `This action is not yet supported by the native backend (${raw}).`
         : 'This action is not yet supported by the native backend.';
+    case 'unsupported':
+      return raw
+        ? `${raw}.`
+        : 'This is not supported by your homeserver or the selected room.';
     case 'not_started':
       return 'No active native session. Please sign in first.';
     case 'main_window_only':

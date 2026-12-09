@@ -58,7 +58,8 @@ export type BackendCapabilities = {
  * a data operation; `store_unusable`: the persisted
  * session cannot be read or written; `network`: the homeserver or the
  * sidecar could not be reached; `timeout`: a call did not answer in time;
- * `unknown`: anything else.
+ * `unsupported`: the homeserver lacks what the call needs (e.g. MSC4140 delayed events, or an
+ * encrypted room for a delayed message); `unknown`: anything else.
  */
 export type BackendErrorCode =
   | 'not_installed'
@@ -71,6 +72,7 @@ export type BackendErrorCode =
   | 'logout_unconfirmed'
   | 'store_unusable'
   | 'timeout'
+  | 'unsupported'
   | 'unknown';
 
 /** A backend failure the UI can act on: which code, the original message and whether retrying helps. */
@@ -80,6 +82,8 @@ export type BackendError = {
   retryable: boolean;
   status?: number;
   errcode?: string;
+  /** `M_MAX_DELAY_EXCEEDED` (MSC4140): the longest delay the homeserver accepts, in milliseconds. */
+  maxDelayMs?: number;
 };
 
 /**
@@ -178,6 +182,7 @@ const errorField = (error: unknown, key: string): unknown => {
 const BACKEND_CODES = new Set<string>([
   ...ERROR_PATTERNS.map(({ code }) => code),
   'logout_unconfirmed',
+  'unsupported',
   'unknown',
 ]);
 
@@ -190,12 +195,14 @@ export const classifyBackendError = (err: unknown): BackendError => {
   if (typeof code === 'string' && BACKEND_CODES.has(code) && typeof retryable === 'boolean') {
     const status = errorField(err, 'status');
     const errcode = errorField(err, 'errcode');
+    const maxDelayMs = errorField(err, 'maxDelayMs');
     return {
       code: code as BackendErrorCode,
       message,
       retryable,
       ...(typeof status === 'number' ? { status } : {}),
       ...(typeof errcode === 'string' ? { errcode } : {}),
+      ...(typeof maxDelayMs === 'number' ? { maxDelayMs } : {}),
     };
   }
   const match = ERROR_PATTERNS.find(({ pattern }) => pattern.test(message));
