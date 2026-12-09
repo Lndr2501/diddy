@@ -109,6 +109,9 @@ jobs:
           rc_registration:
             per_second: 1000
             burst_count: 10000
+          experimental_features:
+            # MSC4140 delayed events (sidecar phase 8: "send later" on the server).
+            msc4140_enabled: true
           rc_joins:
             local:
               per_second: 1000
@@ -249,6 +252,13 @@ jobs:
           DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
           DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
           DIDDY_ACCEPTANCE_PHASE: "7"
+        run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
+
+      - name: "Sidecar core phase 8 — rooms and spaces: hierarchy, events, addresses, delayed events, notifications, upgrade"
+        env:
+          DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
+          DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
+          DIDDY_ACCEPTANCE_PHASE: "8"
         run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
 
       - name: Upload the Synapse log
