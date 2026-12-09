@@ -1,6 +1,13 @@
 /* eslint-disable no-param-reassign */
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
-import React, { FormEventHandler, MouseEventHandler, useEffect, useRef, useState } from 'react';
+import React, {
+  FormEventHandler,
+  MouseEventHandler,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import classNames from 'classnames';
 import {
   Box,
@@ -21,12 +28,12 @@ import {
   config,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import FileSaver from 'file-saver';
 import * as css from './PdfViewer.css';
-import { AsyncStatus } from '../../hooks/useAsyncCallback';
+import { AsyncStatus, useAsyncCallback, ignoreRejection } from '../../hooks/useAsyncCallback';
 import { useZoom } from '../../hooks/useZoom';
 import { createPage, usePdfDocumentLoader, usePdfJSLoader } from '../../plugins/pdfjs-dist';
 import { stopPropagation } from '../../utils/keyboard';
+import { saveAttachment } from '../../utils/saveAttachment';
 
 export type PdfViewerProps = {
   name: string;
@@ -77,9 +84,11 @@ export const PdfViewer = as<'div', PdfViewerProps>(
       }
     }, [docState, pageNo, zoom]);
 
-    const handleDownload = () => {
-      FileSaver.saveAs(src, name);
-    };
+    // `src` is a local blob URL. Not FileSaver directly: in the macOS app it can navigate the
+    // whole window away, which ends sync and a running call (#265).
+    const [downloadState, download] = useAsyncCallback(
+      useCallback(async () => saveAttachment(await (await fetch(src)).blob(), name), [src, name])
+    );
 
     const handleJumpSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
       evt.preventDefault();
@@ -140,8 +149,9 @@ export const PdfViewer = as<'div', PdfViewerProps>(
               <Icon size="50" src={Icons.Plus} />
             </IconButton>
             <Chip
-              variant="Primary"
-              onClick={handleDownload}
+              variant={downloadState.status === AsyncStatus.Error ? 'Critical' : 'Primary'}
+              onClick={ignoreRejection(download)}
+              disabled={downloadState.status === AsyncStatus.Loading}
               radii="300"
               before={<Icon size="50" src={Icons.Download} />}
             >
