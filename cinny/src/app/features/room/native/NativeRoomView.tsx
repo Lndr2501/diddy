@@ -34,6 +34,7 @@ import {
   receiptTarget,
 } from '../../../../client/nativeTimelineView';
 import { creatorsFromMembers } from '../../../../client/nativeRoomSettings';
+import { findEventAtTimestamp } from '../../../../client/nativeHeaderHelpers';
 import { canDeleteNativeMessage } from '../../../../client/nativeModeration';
 import { readersByMessage, typingNames } from '../../../../client/nativeRoomActivity';
 import { roomNeedsEncryption } from '../../../../client/nativeAttachments';
@@ -50,7 +51,12 @@ import { useNativeAttachmentSender } from './useNativeAttachmentSender';
 type NativeRoomViewProps = {
   session: NativeSession;
   roomId: string;
+  focusEventId?: string;
+  parentSpaceId?: string;
 };
+
+const MAX_JUMP_HISTORY_PAGES = 15;
+const MAX_FOCUS_LOAD_PAGES = 6;
 
 /** The text of a failure for the banner; a replaced session's answer is not one. */
 const failureText = (err: unknown): string | undefined => {
@@ -63,7 +69,12 @@ const failureText = (err: unknown): string | undefined => {
  * Everything comes from the session's shared timeline (`sharedNativeTimeline`); nothing here
  * touches matrix-js-sdk. Mount it with a `key` of the room id.
  */
-export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
+export function NativeRoomView({
+  session,
+  roomId,
+  focusEventId,
+  parentSpaceId,
+}: NativeRoomViewProps) {
   const timeline = useNativeTimeline(session);
   const state = useNativeTimelineState(timeline);
   const [layout] = useSetting(settingsAtom, 'messageLayout');
@@ -78,6 +89,9 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
   const [deleting, setDeleting] = useState<NativeTimelineItem>();
   const [atBottom, setAtBottom] = useState(true);
   const [focusTick, setFocusTick] = useState(0);
+  const [jumpTarget, setJumpTarget] = useState<{ eventId: string; requestId: number } | undefined>(
+    () => (focusEventId ? { eventId: focusEventId, requestId: 1 } : undefined)
+  );
   const [threadRootId, setThreadRootId] = useState<string>();
   const screenSize = useScreenSizeContext();
   const userId = session.identity()?.userId ?? '';
@@ -213,6 +227,85 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
       return false;
     }
   }, [timeline, report]);
+
+  useEffect(() => {
+    if (!focusEventId) return;
+    setJumpTarget((prev) => ({
+      eventId: focusEventId,
+      requestId: (prev?.requestId ?? 0) + 1,
+    }));
+  }, [focusEventId]);
+
+  // If a focused event (from URL, pinned messages, media, search) is older than loaded history,
+  // page backward up to a bounded limit so NativeTimelineList can scroll straight to it.
+  const jumpEventId = jumpTarget?.eventId;
+  const jumpRequestId = jumpTarget?.requestId;
+  useEffect(() => {
+    if (!confirmed || !jumpEventId) return undefined;
+    let cancelled = false;
+    const ensureLoaded = async () => {
+      for (let page = 0; page < MAX_FOCUS_LOAD_PAGES; page += 1) {
+        if (cancelled) return;
+        const current = timeline.getState();
+        const loaded = current.messagesByRoom[roomId] ?? [];
+        if (loaded.some((m) => m.eventId === jumpEventId)) return;
+        if (!current.hasMoreByRoom[roomId]) return;
+        // eslint-disable-next-line no-await-in-loop
+        const moreLoaded = await timeline.loadOlder().catch(() => false);
+        if (!moreLoaded) return;
+      }
+    };
+    ensureLoaded();
+    return () => {
+      cancelled = true;
+    };
+  }, [confirmed, jumpEventId, jumpRequestId, roomId, timeline]);
+
+  const handleJumpToEvent = useCallback((eventId: string) => {
+    setJumpTarget((prev) => ({
+      eventId,
+      requestId: (prev?.requestId ?? 0) + 1,
+    }));
+  }, []);
+
+  const handleResolveTimestamp = useCallback(
+    async (targetTs: number): Promise<string> => {
+      const oldestOf = (list: readonly { timestampMs: number | null }[]): number | undefined => {
+        let min: number | undefined;
+        list.forEach((m) => {
+          if (typeof m.timestampMs === 'number' && Number.isFinite(m.timestampMs)) {
+            if (min === undefined || m.timestampMs < min) min = m.timestampMs;
+          }
+        });
+        return min;
+      };
+      for (let page = 0; page < MAX_JUMP_HISTORY_PAGES; page += 1) {
+        const current = timeline.getState();
+        const loaded = current.messagesByRoom[roomId] ?? [];
+        const oldest = oldestOf(loaded);
+        const hasMore = current.hasMoreByRoom[roomId] ?? false;
+        if (!hasMore || (oldest !== undefined && oldest <= targetTs)) break;
+        // eslint-disable-next-line no-await-in-loop
+        const moreLoaded = await timeline.loadOlder();
+        if (!moreLoaded) break;
+      }
+      const after = timeline.getState();
+      const loaded = after.messagesByRoom[roomId] ?? [];
+      const oldest = oldestOf(loaded);
+      const stillHasMore = after.hasMoreByRoom[roomId] ?? false;
+      if (stillHasMore && oldest !== undefined && oldest > targetTs) {
+        throw new Error(
+          'That date is older than the scanned history window (server timestamp lookup is not yet supported on the native backend).'
+        );
+      }
+      const eventId = findEventAtTimestamp(loaded, targetTs);
+      if (!eventId) {
+        throw new Error('No messages found for that date.');
+      }
+      return eventId;
+    },
+    [roomId, timeline]
+  );
 
   const actions: NativeMessageActions = useMemo(() => {
     const inFlight = new Set<string>();
@@ -362,8 +455,15 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
         session={session}
         roomId={roomId}
         room={room}
+        snapshot={snapshot}
+        members={members}
+        messages={messages}
         title={title}
         nameOf={nameOf}
+        avatarMxcOf={avatarMxcOf}
+        parentSpaceId={parentSpaceId}
+        onJumpToEvent={handleJumpToEvent}
+        onResolveTimestamp={handleResolveTimestamp}
       />
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         <NativeTimelineList
@@ -372,6 +472,8 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
           hasMore={state.hasMoreByRoom[roomId] ?? messages === undefined}
           loadOlder={loadOlder}
           onAtBottomChange={setAtBottom}
+          focusEventId={jumpTarget?.eventId}
+          focusRequestId={jumpTarget?.requestId}
           empty={
             <Box justifyContent="Center" style={{ padding: config.space.S400 }}>
               <Text priority="300">No messages yet.</Text>
