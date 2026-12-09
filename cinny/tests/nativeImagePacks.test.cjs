@@ -62,6 +62,7 @@ const fakeSession = ({ account = {}, state = {}, fail = [] } = {}) => {
   const accountStore = { ...account };
   return {
     calls,
+    accountStore,
     async call(cmd, args) {
       calls.push({ cmd, args });
       if (cmd === 'backend_get_account_data') {
@@ -201,7 +202,7 @@ test('buildUpdatedGlobalPacksContent and saveNativeGlobalPacks add, remove and p
   const account = { 'im.ponies.emote_rooms': { rooms: { '!a:hs': { '': {} } } } };
   const session = fakeSession({ account });
   await saveNativeGlobalPacks(session, [{ roomId: '!d:hs', stateKey: 's1' }], [{ roomId: '!a:hs', stateKey: '' }]);
-  deepEqual(account['im.ponies.emote_rooms'], { rooms: { '!d:hs': { s1: {} } } });
+  deepEqual(session.accountStore['im.ponies.emote_rooms'], { rooms: { '!d:hs': { s1: {} } } });
 });
 
 test('loadNativeRoomPack, saveNativeRoomPack and saveNativeUserPack send expected commands', async () => {
@@ -218,7 +219,7 @@ test('loadNativeRoomPack, saveNativeRoomPack and saveNativeUserPack send expecte
   assert.equal(sendState.args.stateKey, 'k1');
 
   await saveNativeUserPack(session, pack('mine'));
-  assert.equal(account['im.ponies.user_emotes'].images.mine.url, 'mxc://hs/mine');
+  assert.equal(session.accountStore['im.ponies.user_emotes'].images.mine.url, 'mxc://hs/mine');
 });
 
 test('canEditNativeRoomPack checks room power levels and v12 creators', async () => {

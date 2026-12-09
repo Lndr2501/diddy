@@ -204,6 +204,29 @@ test.describe('native shell (Rust backend) UI', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });
 
+  test('user panel: status menu, profile and emoji settings work natively', async () => {
+    await page.getByRole('button', { name: /account/i }).first().click();
+    await expect(page.getByText('Do Not Disturb').first()).toBeVisible();
+    await expect(page.getByText('Invisible').first()).toBeVisible();
+    await healthy('account menu');
+    await page.getByText('Do Not Disturb').first().click();
+    await healthy('pick status');
+    // back to online: do-not-disturb silences the notification toasts the later tests wait for
+    await page.getByRole('button', { name: /account/i }).first().click();
+    await page.getByText('Online', { exact: true }).last().click();
+    await healthy('back to online');
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    for (const name of ['Profile', 'Emojis & Stickers']) {
+      await page.getByRole('dialog').getByText(name, { exact: true }).first().click();
+      await page.waitForTimeout(500);
+      expect(await page.locator('body').innerText(), `${name}: placeholder`).not.toMatch(
+        /not yet supported on the native backend/i
+      );
+      await healthy(`settings ${name}`);
+    }
+    await page.keyboard.press('Escape');
+  });
+
   test('direct message: image viewer, encrypted search hidden and call', async () => {
     await open(/Anton/);
     // Encrypted room must hide "Search Messages" just like the JS header.
