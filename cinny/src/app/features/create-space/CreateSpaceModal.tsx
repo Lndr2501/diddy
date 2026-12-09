@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, config, Modal, Overlay, OverlayBackdrop, OverlayCenter, Scroll, toRem } from 'folds';
 import FocusTrap from 'focus-trap-react';
+import { useTranslation } from 'react-i18next';
 import { useAllJoinedRoomsSet, useGetRoom } from '../../hooks/useGetRoom';
 import { SpaceProvider } from '../../hooks/useSpace';
 import { CreateSpaceForm } from './CreateSpace';
@@ -12,7 +13,6 @@ import { CreateSpaceModalState } from '../../state/createSpaceModal';
 import { stopPropagation } from '../../utils/keyboard';
 import { SheetHeader } from '../../components/sheet';
 import * as sheetCss from '../../components/sheet/Sheet.css';
-import { useTranslation } from 'react-i18next';
 
 type CreateSpaceModalProps = {
   state: CreateSpaceModalState;
@@ -33,6 +33,7 @@ function CreateSpaceModal({ state }: CreateSpaceModalProps) {
           <FocusTrap
             focusTrapOptions={{
               initialFocus: false,
+              fallbackFocus: () => document.body,
               clickOutsideDeactivates: true,
               onDeactivate: closeDialog,
               escapeDeactivates: stopPropagation,
