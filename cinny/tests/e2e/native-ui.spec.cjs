@@ -68,6 +68,14 @@ test.describe('native shell (Rust backend) UI', () => {
     await expect(page.getByText('Reply in thread').first()).toBeVisible();
     await healthy('open thread after a reply');
 
+    const releaseMsg = page.getByText('Release 1.16.1 ist raus', { exact: true }).first();
+    await releaseMsg.hover();
+    await page.getByRole('button', { name: 'Save message', exact: true }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.calls.includes('backend_set_account_data')))
+      .toBe(true);
+    await healthy('save message');
+
     const composer = page.locator('[data-slate-editor]').first();
     await composer.click();
     await page.keyboard.type('Hallo @ki');
@@ -313,15 +321,86 @@ test.describe('native shell (Rust backend) UI', () => {
     await page.getByRole('button', { name: 'Te', exact: true }).click();
     await expect(page.getByText('Team Lounge').first()).toBeVisible();
     await healthy('space');
+
+    // Space Lobby: hero, joined + unjoined rooms from hierarchy, join, add existing, options menu
+    await page.getByRole('link', { name: 'Lobby', exact: true }).click();
+    await expect(page.getByText('Team workspace').first()).toBeVisible();
+    await expect(page.getByText('Team Lounge').first()).toBeVisible();
+    await expect(page.getByText('Design Reviews').first()).toBeVisible();
+    await expect(page.getByText('Suggested').first()).toBeVisible();
+    await expect(page.getByText(/not available with the Rust backend yet/i)).toHaveCount(0);
+    await healthy('space lobby');
+
+    await page.getByRole('button', { name: 'Join', exact: true }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.calls.includes('backend_join')))
+      .toBe(true);
+    await expect(page.getByRole('button', { name: 'Join', exact: true })).toHaveCount(0);
+    await healthy('space lobby join room');
+
+    await page.getByRole('button', { name: 'Add Room', exact: true }).click();
+    await page.getByRole('button', { name: 'Existing Room', exact: true }).click();
+    await expect(page.getByText('Add Existing').first()).toBeVisible();
+    await page.getByRole('button', { name: /Diddy Dev/ }).first().click();
+    await page.getByRole('button', { name: 'Apply Changes', exact: true }).click();
+    await expect(page.getByText('Add Existing')).toHaveCount(0);
+    await expect(page.getByText('Diddy Dev').first()).toBeVisible();
+    await healthy('space lobby add existing room');
+
+    // Remove Diddy Dev back out of the space via the item menu (also tests power-level menu + Remove)
+    await page.getByRole('button', { name: 'Room options', exact: true }).last().click();
+    await expect(page.getByRole('button', { name: 'Set Suggested', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(page.getByText('Diddy Dev')).toHaveCount(0);
+    await healthy('space lobby remove room');
+
+    await page.getByRole('button', { name: 'More Options', exact: true }).last().click();
+    await expect(page.getByRole('button', { name: 'Space Settings', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await healthy('space lobby header menu');
+
     await page.getByRole('link', { name: 'Team Lounge' }).first().click();
     await healthy('space room');
+
+    // Inbox: Invites, Notifications (all + highlighted + mark as read), Saved (open + remove)
     await page.getByRole('button', { name: 'Inbox' }).click();
     await expect(page.getByText('New Project').first()).toBeVisible();
     await healthy('invites');
-    for (const name of ['Notifications', 'Saved']) {
-      await page.getByRole('link', { name, exact: true }).first().click();
-      await healthy(`inbox ${name}`);
-    }
+
+    await page.getByRole('link', { name: 'Notifications', exact: true }).first().click();
+    await expect(page.getByText('Release 1.16.1 ist raus').first()).toBeVisible();
+    await expect(page.getByText('Hey, hast du den Build gesehen?').first()).toBeVisible();
+    await expect(page.getByText(/not available with the Rust backend yet/i)).toHaveCount(0);
+    await healthy('inbox Notifications');
+
+    await page.getByRole('button', { name: 'Highlighted', exact: true }).click();
+    await expect(page.getByText('Release 1.16.1 ist raus').first()).toBeVisible();
+    await expect(page.getByText('Hey, hast du den Build gesehen?')).toHaveCount(0);
+    await healthy('inbox Notifications highlighted');
+
+    await page.getByRole('button', { name: 'All Notifications', exact: true }).click();
+    await expect(page.getByText('Hey, hast du den Build gesehen?').first()).toBeVisible();
+    await page.getByRole('button', { name: 'Mark as Read', exact: true }).first().click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.calls.includes('backend_send_receipt')))
+      .toBe(true);
+    await healthy('inbox Notifications mark as read');
+
+    await page.getByRole('link', { name: 'Saved', exact: true }).first().click();
+    await expect(page.getByText('Release 1.16.1 ist raus').first()).toBeVisible();
+    await expect(page.getByText(/not available with the Rust backend yet/i)).toHaveCount(0);
+    await healthy('inbox Saved');
+
+    await page.getByRole('button', { name: 'Open', exact: true }).first().click();
+    await expect(page.getByText('Release 1.16.1 ist raus').first()).toBeVisible();
+    await healthy('inbox Saved open');
+
+    await page.getByRole('button', { name: 'Inbox' }).click();
+    await page.getByRole('link', { name: 'Saved', exact: true }).first().click();
+    await page.getByRole('button', { name: 'Remove from saved', exact: true }).first().click();
+    await expect(page.getByText('No saved messages').first()).toBeVisible();
+    await healthy('inbox Saved remove');
+
     await page.getByRole('button', { name: 'Explore' }).click();
     await expect(page.getByText('Public Room').first()).toBeVisible();
     expect(await page.locator('body').innerText(), 'untranslated key').not.toMatch(/nativeBackend\./);

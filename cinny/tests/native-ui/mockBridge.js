@@ -24,7 +24,8 @@
     'backend_rename_device', 'backend_delete_devices', 'backend_room_thread',
     'backend_reauthenticate', 'backend_search_messages', 'backend_public_rooms',
     'backend_search_users', 'backend_get_profile', 'backend_set_profile', 'backend_kick',
-    'backend_ban', 'backend_unban',
+    'backend_ban', 'backend_unban', 'backend_room_event', 'backend_notifications',
+    'backend_space_hierarchy',
   ];
 
   const room = (roomId, name, extra) => ({
@@ -35,8 +36,8 @@
   const rooms = [
     room('!anton:test.local', 'Anton', { isDirect: true, encrypted: true, joinedMembers: 2, notifications: 2 }),
     room('!dev:test.local', 'Diddy Dev', { topic: 'Build things', joinedMembers: 12, canonicalAlias: '#dev:test.local' }),
-    room('!team:test.local', 'Team', { isSpace: true, joinedMembers: 5 }),
-    room('!child:test.local', 'Team Lounge', { joinedMembers: 4 }),
+    room('!team:test.local', 'Team', { isSpace: true, topic: 'Team workspace', joinedMembers: 5 }),
+    room('!child:test.local', 'Team Lounge', { topic: 'Chill chat', joinedMembers: 4 }),
   ];
   const invites = [
     { roomId: '!inv:test.local', displayName: 'New Project', avatarUrl: null, isDirect: false, inviter: '@kim:test.local' },
@@ -82,6 +83,12 @@
   const pushRules = {
     global: { override: [], content: [], room: [], sender: [], underride: [] },
   };
+  const spaceChildren = {
+    '!team:test.local': [
+      { state_key: '!child:test.local', content: { via: ['test.local'] } },
+      { state_key: '!unjoined:test.local', content: { via: ['test.local'], suggested: true } },
+    ],
+  };
   const stateEvents = (roomId, type, key) => {
     const ev = (t, k, content) => ({
       type: t, state_key: k, content, sender: ME, event_id: `$s_${t}_${k}`, origin_server_ts: now - 1e7, room_id: roomId,
@@ -99,9 +106,7 @@
       ev('m.room.guest_access', '', { guest_access: 'forbidden' }),
       ...(pinned.length > 0 ? [ev('m.room.pinned_events', '', { pinned: [...pinned] })] : []),
       ...(roomId === '!child:test.local' ? [ev('m.room.retention', '', { max_lifetime: 86400000 })] : []),
-      ...(roomId === '!team:test.local'
-        ? [ev('m.space.child', '!child:test.local', { via: ['test.local'] })]
-        : []),
+      ...(spaceChildren[roomId] || []).map((child) => ev('m.space.child', child.state_key, child.content)),
       ...(roomId === '!child:test.local' ? [ev('m.space.parent', '!team:test.local', { via: ['test.local'], canonical: true })] : []),
     ];
     return all.filter((e) => e.type === type && (key === undefined || key === null || e.state_key === key));
@@ -128,6 +133,7 @@
     backend_rooms: () => rooms,
     backend_invites: () => invites,
     backend_room_messages: (a) => messages[a.roomId] || [],
+    backend_room_event: (a) => (messages[a.roomId] || []).find((m) => m.eventId === a.eventId) || null,
     backend_room_history: (a) => ({ messages: messages[a.roomId] || [], prevBatch: null }),
     backend_room_thread: (a) => ({
       root: (messages[a.roomId] || []).find((m) => m.eventId === a.rootId),
@@ -183,9 +189,68 @@
       if (a.eventType === 'm.room.pinned_events') {
         pinnedByRoom[a.roomId] = Array.isArray(a.content && a.content.pinned) ? [...a.content.pinned] : [];
       }
+      if (a.eventType === 'm.space.child') {
+        const list = (spaceChildren[a.roomId] || []).filter((c) => c.state_key !== a.stateKey);
+        if (a.content && Array.isArray(a.content.via)) {
+          list.push({ state_key: a.stateKey, content: a.content });
+        }
+        spaceChildren[a.roomId] = list;
+      }
       return `$st${(n += 1)}`;
     },
-    backend_join: (a) => a.room,
+    backend_join: (a) => {
+      if (a.room === '!unjoined:test.local' && !rooms.some((r) => r.roomId === a.room)) {
+        rooms.push(room('!unjoined:test.local', 'Design Reviews', { topic: 'Weekly design critiques', joinedMembers: 7 }));
+        messages['!unjoined:test.local'] = [msg(ME, 'Welcome to Design Reviews', 5)];
+      }
+      return a.room;
+    },
+    backend_notifications: (a) => {
+      const all = [
+        {
+          roomId: '!dev:test.local',
+          read: false,
+          ts: messages['!dev:test.local'][0].timestampMs,
+          actions: ['notify', { set_tweak: 'highlight' }],
+          event: messages['!dev:test.local'][0],
+        },
+        {
+          roomId: '!anton:test.local',
+          read: false,
+          ts: messages['!anton:test.local'][0].timestampMs,
+          actions: ['notify'],
+          event: messages['!anton:test.local'][0],
+        },
+      ];
+      const filtered = a.only === 'highlight'
+        ? all.filter((item) => item.actions.some((act) => act && act.set_tweak === 'highlight'))
+        : all;
+      return { notifications: filtered, nextToken: null };
+    },
+    backend_space_hierarchy: (a) => {
+      if (a.roomId !== '!team:test.local') return { rooms: [], nextBatch: null };
+      return {
+        rooms: [
+          {
+            roomId: '!team:test.local', name: 'Team', topic: 'Team workspace', canonicalAlias: null,
+            avatarUrl: null, numJoinedMembers: 5, worldReadable: false, guestCanJoin: false,
+            joinRule: 'invite', roomType: 'm.space', childrenState: [],
+          },
+          {
+            roomId: '!child:test.local', name: 'Team Lounge', topic: 'Chill chat', canonicalAlias: null,
+            avatarUrl: null, numJoinedMembers: 4, worldReadable: false, guestCanJoin: false,
+            joinRule: 'restricted', roomType: null, childrenState: [],
+          },
+          {
+            roomId: '!unjoined:test.local', name: 'Design Reviews', topic: 'Weekly design critiques',
+            canonicalAlias: '#design:test.local', avatarUrl: null, numJoinedMembers: 7,
+            worldReadable: false, guestCanJoin: false, joinRule: 'restricted', roomType: null,
+            childrenState: [],
+          },
+        ],
+        nextBatch: null,
+      };
+    },
     backend_leave: () => null,
     backend_invite: () => null,
     backend_kick: () => null,

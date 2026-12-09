@@ -142,6 +142,10 @@ export const backendRooms = (): Promise<BackendRoom[]> => invoke('backend_rooms'
 export const backendRoomMessages = (roomId: string, limit?: number): Promise<BackendMessage[]> =>
   invoke('backend_room_messages', { roomId, limit });
 
+/** Fetches and decrypts a single event by id; returns `null` when it does not exist. */
+export const backendRoomEvent = (roomId: string, eventId: string): Promise<BackendMessage | null> =>
+  invoke('backend_room_event', { roomId, eventId });
+
 /**
  * Sends a plain-text message; resolves to the event id. With `txnId` a retry is the same send
  * for the server and never posts twice (sidecar; Tauri ignores it).
@@ -586,3 +590,94 @@ export const backendBan = (roomId: string, userId: string, reason?: string): Pro
 
 export const backendUnban = (roomId: string, userId: string, reason?: string): Promise<void> =>
   withNativeError(invoke('backend_unban', { roomId, userId, reason }));
+
+/** One notification entry from the server's `/notifications` endpoint, decrypted by the SDK. */
+export type BackendNotification = {
+  roomId: string;
+  read: boolean;
+  ts: number;
+  actions: unknown[];
+  event: BackendMessage;
+  /** Optional raw content for non-text events (e.g. polls, room tombstones). */
+  content?: Record<string, unknown>;
+};
+
+export type BackendNotificationsPage = {
+  notifications: BackendNotification[];
+  /** Pass back as `from` for the next page; `null` when there are no more pages. */
+  nextToken: string | null;
+};
+
+export type BackendNotificationsOptions = {
+  from?: string | null;
+  limit?: number;
+  only?: 'highlight';
+};
+
+/** Paginated server notifications (`GET /_matrix/client/v3/notifications`), sidecar only. */
+export const backendNotifications = (
+  options: BackendNotificationsOptions = {}
+): Promise<BackendNotificationsPage> =>
+  withNativeError(
+    invoke('backend_notifications', {
+      from: options.from ?? undefined,
+      limit: options.limit,
+      only: options.only,
+    })
+  );
+
+/** One `m.space.child` stripped state event returned by `/hierarchy`. */
+export type BackendHierarchyChildState = {
+  type: string;
+  stateKey: string;
+  content: {
+    via?: string[];
+    order?: string;
+    suggested?: boolean;
+    auto_join?: boolean;
+  };
+  originServerTs: number;
+};
+
+/** One room or subspace summary from `GET /_matrix/client/v1/rooms/{roomId}/hierarchy`. */
+export type BackendHierarchyRoom = {
+  roomId: string;
+  name: string | null;
+  topic: string | null;
+  canonicalAlias: string | null;
+  avatarUrl: string | null;
+  numJoinedMembers: number;
+  worldReadable: boolean;
+  guestCanJoin: boolean;
+  joinRule: string | null;
+  roomType: string | null;
+  childrenState: BackendHierarchyChildState[];
+};
+
+export type BackendSpaceHierarchyPage = {
+  rooms: BackendHierarchyRoom[];
+  /** Pass back as `from` for the next page; `null` when there are no more pages. */
+  nextBatch: string | null;
+};
+
+export type BackendSpaceHierarchyOptions = {
+  roomId: string;
+  suggestedOnly?: boolean;
+  limit?: number;
+  maxDepth?: number;
+  from?: string | null;
+};
+
+/** Paginated space hierarchy (`GET /_matrix/client/v1/rooms/{roomId}/hierarchy`), sidecar only. */
+export const backendSpaceHierarchy = (
+  options: BackendSpaceHierarchyOptions
+): Promise<BackendSpaceHierarchyPage> =>
+  withNativeError(
+    invoke('backend_space_hierarchy', {
+      roomId: options.roomId,
+      suggestedOnly: options.suggestedOnly,
+      limit: options.limit,
+      maxDepth: options.maxDepth,
+      from: options.from ?? undefined,
+    })
+  );

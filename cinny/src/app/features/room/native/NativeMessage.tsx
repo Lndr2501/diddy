@@ -51,6 +51,8 @@ export type NativeMessageActions = {
    * thread panel itself, where there is no thread inside a thread.
    */
   onOpenThread?: (item: NativeTimelineItem) => void;
+  /** Saves or removes the message from `app.diddy.saved_messages`. */
+  onToggleSave?: (item: NativeTimelineItem) => void;
 };
 
 type NativeMessageProps = NativeMessageActions & {
@@ -70,6 +72,8 @@ type NativeMessageProps = NativeMessageActions & {
   avatarMxc?: string;
   /** Whether the delete button shows: our own messages, or any with the `redact` power level. */
   canDelete?: boolean;
+  /** Whether the message is currently bookmarked in Inbox → Saved. */
+  saved?: boolean;
   /** Scrolls to the answered event if it is loaded. */
   onJumpTo?: (eventId: string) => void;
 };
@@ -154,6 +158,7 @@ export function NativeMessage({
   nameOf,
   avatarMxc,
   canDelete = item.mine,
+  saved = false,
   onJumpTo,
   onReply,
   onEdit,
@@ -162,6 +167,7 @@ export function NativeMessage({
   onRetry,
   onDiscard,
   onOpenThread,
+  onToggleSave,
 }: NativeMessageProps) {
   const [hover, setHover] = useState(false);
   const [reactMenu, setReactMenu] = useState(false);
@@ -390,6 +396,18 @@ export function NativeMessage({
                   aria-label={summary ? 'Open thread' : 'Reply in thread'}
                 >
                   <Icon src={Icons.ThreadPlus} size="100" />
+                </IconButton>
+              )}
+              {onToggleSave && (
+                <IconButton
+                  onClick={() => onToggleSave(item)}
+                  variant="SurfaceVariant"
+                  size="300"
+                  radii="300"
+                  aria-label={saved ? 'Remove from saved' : 'Save message'}
+                  aria-pressed={saved}
+                >
+                  <Icon src={Icons.Bookmark} size="100" filled={saved} />
                 </IconButton>
               )}
               {canEdit && (
