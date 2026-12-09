@@ -2,8 +2,8 @@ import React, { FormEventHandler, useCallback, useState } from 'react';
 import { Badge, Box, Button, Spinner, Text, color, config } from 'folds';
 import { useTranslation } from 'react-i18next';
 import type { NativeSession } from '../../../../client/nativeSession';
-import { NATIVE_UNSUPPORTED_NOTES } from '../../../../client/nativeAccountData';
 import { NativeOtherDevices } from './NativeOtherDevices';
+import { LocalBackup } from './LocalBackup';
 import { formatNativeError } from '../../../../client/nativeErrorText';
 import { useNativeEncryptionState } from '../../../hooks/useNativeAccountData';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -444,11 +444,7 @@ export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
 
       <NativeOtherDevices session={session} />
 
-      <InsetSection title={t('settings.localBackup.localBackup')}>
-        <InsetGroup>
-          <InsetRow description={NATIVE_UNSUPPORTED_NOTES.localKeyBackup} />
-        </InsetGroup>
-      </InsetSection>
+      <LocalBackup />
     </SettingsPage>
   );
 }
