@@ -11,6 +11,7 @@ import type { SessionIdentity } from './matrixSession';
 import { asNativeError } from './nativeBackendError';
 import { uploadNativeMedia } from './nativeMedia';
 import type { BackendRoom, BackendRoomMember } from './rustBackend';
+import { retentionLifetime as parseRetentionLifetime } from '../app/utils/retention';
 
 export type NativeRoomSettingsSession = {
   readonly capabilities: Pick<BackendCapabilities, 'media' | 'rooms'>;
@@ -44,6 +45,9 @@ export type NativeRoomSnapshot = {
   encrypted: boolean;
   isSpace: boolean;
   isDirect: boolean;
+  roomType?: string;
+  createTs: number;
+  retentionLifetime?: number;
   roomVersion: string;
   joinedMembers: number;
   creators: Set<string>;
@@ -191,6 +195,7 @@ export const fetchNativeRoomSnapshot = async (
     createEvt,
     powerLevelsEvt,
     tagsEvt,
+    retentionEvt,
   ] = await Promise.all([
     session.call<BackendRoom[]>('backend_rooms').catch(() => [] as BackendRoom[]),
     readSingleState(session, roomId, 'm.room.name'),
@@ -202,6 +207,7 @@ export const fetchNativeRoomSnapshot = async (
     readSingleState(session, roomId, 'm.room.create'),
     readSingleState(session, roomId, 'm.room.power_levels'),
     readSingleState(session, roomId, 'in.cinny.room.power_level_tags'),
+    readSingleState(session, roomId, 'm.room.retention'),
   ]);
 
   const summary = rooms.find((r) => r.roomId === roomId);
@@ -237,8 +243,14 @@ export const fetchNativeRoomSnapshot = async (
     encryptionContent?.algorithm === ROOM_ENCRYPTION_ALGO || Boolean(summary?.encrypted);
   const roomVersion =
     typeof createContent?.room_version === 'string' ? createContent.room_version : '1';
+  const roomType = typeof createContent?.type === 'string' ? createContent.type : undefined;
+  const createTs =
+    typeof createEvt?.origin_server_ts === 'number' && Number.isFinite(createEvt.origin_server_ts)
+      ? createEvt.origin_server_ts
+      : 0;
   const isSpace =
-    createContent?.type === 'm.space' || Boolean(summary?.isSpace);
+    roomType === 'm.space' || Boolean(summary?.isSpace);
+  const retentionLifetime = parseRetentionLifetime(retentionEvt?.content);
 
   return {
     roomId,
@@ -250,6 +262,9 @@ export const fetchNativeRoomSnapshot = async (
     encrypted,
     isSpace,
     isDirect: Boolean(summary?.isDirect),
+    roomType,
+    createTs,
+    retentionLifetime,
     roomVersion,
     joinedMembers: typeof summary?.joinedMembers === 'number' ? summary.joinedMembers : 0,
     creators: extractCreatorsFromCreateEvent(createEvt),
