@@ -50,7 +50,7 @@ struct TimelineNavSheetView: View {
         switch sheet {
         case .readers(let eventId):
             TimelineNavObserver(nav: controller.nav) { nav in
-                PeopleSheet(title: "Seen by", userIds: nav.readers(of: eventId), account: account, roomId: controller.roomId)
+                PeopleSheet(title: L("ios.uiResults.seenBy"), userIds: nav.readers(of: eventId), account: account, roomId: controller.roomId)
             }
         case .reactions(let key, let senders):
             PeopleSheet(title: "Reacted with \(key)", userIds: senders, account: account, roomId: controller.roomId)
@@ -98,7 +98,7 @@ struct ThreadSummaryButton: View {
         Button(action: onOpen) {
             HStack(spacing: 6) {
                 Image(systemName: "bubble.left.and.bubble.right").font(.caption).foregroundStyle(Theme.muted)
-                Text(info.replies == 1 ? "1 reply" : "\(info.replies) replies")
+                Text(info.replies == 1 ? L("room.threadDrawer.n1Reply") : L("room.threadDrawer.countReplies", ["count": "\(info.replies)"]))
                     .font(.caption.weight(.semibold)).foregroundStyle(Theme.text)
                 if !info.latestText.isEmpty {
                     Text("\(info.latestSender): \(info.latestText)")

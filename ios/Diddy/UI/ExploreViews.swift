@@ -126,7 +126,7 @@ struct ExploreView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(Theme.sidebar.ignoresSafeArea())
-            .searchable(text: $term, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search public rooms")
+            .searchable(text: $term, placement: .navigationBarDrawer(displayMode: .always), prompt: L("ios.search.publicRooms"))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .navigationTitle(L("nav.explore.explore"))
@@ -190,7 +190,7 @@ struct ExploreView: View {
                     if let topic = entry.topic {
                         Text(topic).font(.caption).foregroundStyle(Theme.muted).lineLimit(2)
                     }
-                    Text("\(entry.memberCount) members").font(.caption2).foregroundStyle(Theme.faint)
+                    Text(L("ios.list.memberCount", ["count": "\(entry.memberCount)"])).font(.caption2).foregroundStyle(Theme.faint)
                 }
                 Spacer()
                 if account.summary(for: entry.roomId)?.isJoined == true {

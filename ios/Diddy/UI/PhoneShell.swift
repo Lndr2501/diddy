@@ -78,9 +78,9 @@ struct PhoneTabBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            item(.chats, title: "Chats", symbol: "bubble.left", selectedSymbol: "bubble.left.fill", badge: chatsBadge)
-            item(.servers, title: "Servers", symbol: "square.grid.2x2", selectedSymbol: "square.grid.2x2.fill", badge: serversBadge)
-            item(.activity, title: "Activity", symbol: "bell", selectedSymbol: "bell.fill", badge: activityBadge)
+            item(.chats, title: L("nav.direct.chats"), symbol: "bubble.left", selectedSymbol: "bubble.left.fill", badge: chatsBadge)
+            item(.servers, title: L("nav.explore.servers"), symbol: "square.grid.2x2", selectedSymbol: "square.grid.2x2.fill", badge: serversBadge)
+            item(.activity, title: L("settings.profileCardEditor.activity"), symbol: "bell", selectedSymbol: "bell.fill", badge: activityBadge)
             Button { select(.you) } label: {
                 VStack(spacing: 3) {
                     AvatarView(url: account.avatarUrl, name: account.title, size: 24, account: account)

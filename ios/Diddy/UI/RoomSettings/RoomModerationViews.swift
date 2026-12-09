@@ -54,11 +54,11 @@ struct RoomModerationRows: View {
                     if membership == "ban" { statusRow("Banned", reason: membershipReason) }
                     if membership == "invite" { statusRow("Invited", reason: membershipReason) }
                     if options.canInvite {
-                        ProfileActionRow(title: "Invite to Room", icon: "person.badge.plus") { prompt = .invite }
+                        ProfileActionRow(title: L("profile.chips.inviteToRoom"), icon: "person.badge.plus") { prompt = .invite }
                             .disabled(running != nil)
                     }
                     if options.canUnban {
-                        ProfileActionRow(title: "Unban", icon: "arrow.uturn.backward", busy: running == .unban) {
+                        ProfileActionRow(title: L("profile.moderation.unban"), icon: "arrow.uturn.backward", busy: running == .unban) {
                             Task { await run(.unban) }
                         }
                         .disabled(running != nil)
@@ -68,17 +68,17 @@ struct RoomModerationRows: View {
             if hasDangerRows {
                 ProfileRowGroup("Moderation") {
                     if options.canKick {
-                        ProfileActionRow(title: "Kick from Room", icon: "person.fill.xmark", destructive: true) { prompt = .kick }
+                        ProfileActionRow(title: L("profile.chips.kickFromRoom"), icon: "person.fill.xmark", destructive: true) { prompt = .kick }
                             .disabled(running != nil)
                     }
                     if options.canCancelInvite {
-                        ProfileActionRow(title: "Cancel Invite", icon: "xmark.circle", destructive: true, busy: running == .kick) {
+                        ProfileActionRow(title: L("profile.moderation.cancelInvite"), icon: "xmark.circle", destructive: true, busy: running == .kick) {
                             confirmCancelInvite = true
                         }
                         .disabled(running != nil)
                     }
                     if options.canBan {
-                        ProfileActionRow(title: "Ban from Room", icon: "nosign", destructive: true) { prompt = .ban }
+                        ProfileActionRow(title: L("profile.chips.banFromRoom"), icon: "nosign", destructive: true) { prompt = .ban }
                             .disabled(running != nil)
                     }
                 }

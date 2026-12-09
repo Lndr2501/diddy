@@ -321,7 +321,7 @@ private struct ActiveWaveform: View {
         }
         .frame(height: 28)
         .accessibilityLabel(L("ios.chatMore.playbackPosition"))
-        .accessibilityValue("\(Int(progress.fraction * 100)) percent")
+        .accessibilityValue(L("ios.accessibility.percent", ["value": "\(Int(progress.fraction * 100))"]))
     }
 }
 

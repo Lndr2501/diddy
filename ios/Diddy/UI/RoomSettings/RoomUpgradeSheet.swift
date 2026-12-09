@@ -12,7 +12,7 @@ struct RoomUpgradeSheet: View {
     @State private var error: String?
     @State private var confirming = false
 
-    private var word: String { model.isSpace ? "Space" : "Room" }
+    private var word: String { model.isSpace ? L("nav.invites.space") : L("settings.diddyProfile.room") }
     private var allowsCreators: Bool { RoomVersionSupport.creators(version) }
 
     private var newCreatorId: String? {
@@ -37,7 +37,7 @@ struct RoomUpgradeSheet: View {
                     }
                 }
                 Section(L("settings.about.options")) {
-                    Picker("\(word) Version", selection: $version) {
+                    Picker(L("ios.securityUI.versionOf", ["name": word]), selection: $version) {
                         ForEach(model.roomVersions, id: \.self) { value in Text(value).tag(value) }
                     }
                     .disabled(upgrading)
@@ -103,7 +103,7 @@ struct RoomUpgradeSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(Theme.sidebar.ignoresSafeArea())
-            .navigationTitle("\(word) Upgrade")
+            .navigationTitle(L("ios.lastDynamic.upgradeKind", ["kind": word]))
             .navigationBarTitleDisplayMode(.inline)
             .tint(Theme.accent)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("settings.deviceTile.cancel")) { dismiss() } } }

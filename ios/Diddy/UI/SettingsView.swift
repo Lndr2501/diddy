@@ -137,19 +137,19 @@ struct SettingsView: View {
                 }
             }
             NavigationLink { DevicesView(account: account) } label: {
-                SettingsRowLabel(title: "Devices", systemImage: "iphone", color: .gray)
+                SettingsRowLabel(title: L("settings.page.devices"), systemImage: "iphone", color: .gray)
             }
             NavigationLink { EncryptionSettingsView(account: account) } label: {
                 SettingsRowLabel(
-                    title: "Encryption", systemImage: "lock.fill", color: .green,
+                    title: L("ios.settings.encryption"), systemImage: "lock.fill", color: .green,
                     value: isVerified ? L("settings.verification.verified") : L("ios.settings.notVerified"),
                     valueColor: isVerified ? Theme.muted : Theme.danger)
             }
             NavigationLink { ContactInfoView(account: account) } label: {
-                SettingsRowLabel(title: "Contact Information", systemImage: "envelope.fill", color: .blue)
+                SettingsRowLabel(title: L("settings.contactInfo.contactInformation"), systemImage: "envelope.fill", color: .blue)
             }
             NavigationLink { BlockedUsersView(account: account) } label: {
-                SettingsRowLabel(title: "Blocked Users", systemImage: "hand.raised.fill", color: .red)
+                SettingsRowLabel(title: L("settings.ignoredUserList.blockedUsers"), systemImage: "hand.raised.fill", color: .red)
             }
         } header: {
             Text(L("settings.page.account"))
@@ -172,7 +172,7 @@ struct SettingsView: View {
                 SettingsRowLabel(title: L("ios.settings.chat"), systemImage: "bubble.left.and.bubble.right.fill", color: .blue)
             }
             NavigationLink { NotificationSettingsView(account: account) } label: {
-                SettingsRowLabel(title: "Notifications", systemImage: "bell.badge.fill", color: .red)
+                SettingsRowLabel(title: L("settings.page.notifications"), systemImage: "bell.badge.fill", color: .red)
             }
             NavigationLink { SoundSettingsView() } label: {
                 SettingsRowLabel(title: L("ios.settings.sounds"), systemImage: "speaker.wave.2.fill", color: .pink)
@@ -184,7 +184,7 @@ struct SettingsView: View {
                 SettingsRowLabel(title: L("ios.settings.watchTogether"), systemImage: "play.rectangle.fill", color: .red)
             }
             NavigationLink { PluginSettingsView() } label: {
-                SettingsRowLabel(title: "Plugins", systemImage: "puzzlepiece.extension.fill", color: .purple)
+                SettingsRowLabel(title: L("settings.page.plugins"), systemImage: "puzzlepiece.extension.fill", color: .purple)
             }
         }
     }
@@ -198,7 +198,7 @@ struct SettingsView: View {
                 SettingsRowLabel(title: L("ios.settings.aboutDiddy"), systemImage: "info.circle.fill", color: .gray)
             }
             NavigationLink { DeveloperToolsView(account: account) } label: {
-                SettingsRowLabel(title: "Developer Tools", systemImage: "hammer.fill", color: .gray)
+                SettingsRowLabel(title: L("settings.page.developerTools"), systemImage: "hammer.fill", color: .gray)
             }
         }
     }
@@ -345,7 +345,7 @@ private struct ProfileSection: View {
             }
             if let error { Text(error).font(.footnote).foregroundStyle(Theme.danger) }
             NavigationLink { DiddyProfileEditor(account: account) } label: {
-                SettingsRowLabel(title: "Diddy Profile", systemImage: "paintbrush.fill", color: Theme.accent)
+                SettingsRowLabel(title: L("ios.securityUI.diddyProfile"), systemImage: "paintbrush.fill", color: Theme.accent)
             }
         } footer: {
             Text(L("ios.settings.changePicture"))

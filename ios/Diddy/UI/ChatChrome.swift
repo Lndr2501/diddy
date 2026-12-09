@@ -99,7 +99,7 @@ struct CallBanner: View {
             .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
-            .accessibilityHint("Joins the call")
+            .accessibilityHint(L("ios.accessibility.joinsTheCall"))
             .accessibilityAddTraits(.isButton)
         }
     }
@@ -135,8 +135,10 @@ private struct OngoingCallBanner: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(session.microphoneOn ? "In a call in \(session.roomName)" : "In a call in \(session.roomName), muted")
-        .accessibilityHint("Returns to the call")
+        .accessibilityLabel(session.microphoneOn
+            ? L("ios.accessibility.inACall", ["name": session.roomName])
+            : L("ios.accessibility.inACallMuted", ["name": session.roomName]))
+        .accessibilityHint(L("ios.accessibility.returnsToTheCall"))
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -248,7 +250,7 @@ struct ChatHeader<MenuContent: View>: View {
             .buttonStyle(.plain)
             .padding(.leading, onBack == nil ? 10 : 0)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(title), channel details")
+            .accessibilityLabel(L("ios.accessibility.channelDetails", ["name": title]))
             .accessibilityAddTraits(.isButton)
             if let membersOpen {
                 Button(action: onToggleMembers) { icon(membersOpen ? "person.2.fill" : "person.2") }

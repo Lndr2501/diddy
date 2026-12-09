@@ -403,7 +403,7 @@ struct VideoMessageView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L("ios.dynamicUI.videoFile", ["name": video.filename]))
-        .accessibilityHint("Plays the video")
+        .accessibilityHint(L("ios.accessibility.playsTheVideo"))
         .accessibilityAddTraits(.isButton)
     }
 

@@ -148,10 +148,10 @@ struct DiddyProfileEditor: View {
         .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .json,
                       defaultFilename: DiddyProfileTransfer.fileName) { result in
             switch result {
-            case .success(let url): notice = Notice(isError: false, text: "Saved \(url.lastPathComponent).")
+            case .success(let url): notice = Notice(isError: false, text: L("settings.diddyProfile.savedProfilefilename", ["profileFileName": url.lastPathComponent]))
             case .failure(let error):
                 if (error as? CocoaError)?.code != .userCancelled {
-                    notice = Notice(isError: true, text: "The file could not be saved: \(error.localizedDescription)")
+                    notice = Notice(isError: true, text: L("ios.errorsExtra.fileCouldNotBeSaved", ["error": error.localizedDescription]))
                 }
             }
         }
@@ -475,7 +475,7 @@ struct DiddyProfileEditor: View {
             .pickerStyle(.segmented)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    presetSwatch(nil, label: "None")
+                    presetSwatch(nil, label: L("settings.diddyProfile.none"))
                     ForEach(Rules.nameplatePresetIds, id: \.self) { id in
                         presetSwatch(id, label: Rules.label(id, in: Rules.nameplatePresets))
                     }
@@ -590,10 +590,10 @@ struct DiddyProfileEditor: View {
                 Text(Rules.label(id, in: presets)).tag(DiddyProfileDraft.Choice.preset(id))
             }
             if keepsCustom {
-                Text("\(customName ?? "Your own") (from desktop)").tag(DiddyProfileDraft.Choice.custom)
+                Text(L("ios.securityUI.customNameFromDesktop", ["name": customName ?? L("ios.securityUI.yourOwn")])).tag(DiddyProfileDraft.Choice.custom)
             }
             if case .own = selection.wrappedValue {
-                Text("\(DiddyProfileRules.ownName(selection.wrappedValue) ?? "Your own") (imported)").tag(selection.wrappedValue)
+                Text(L("ios.securityUI.customNameImported", ["name": DiddyProfileRules.ownName(selection.wrappedValue) ?? L("ios.securityUI.yourOwn")])).tag(selection.wrappedValue)
             }
         }
     }
@@ -639,7 +639,7 @@ struct DiddyProfileEditor: View {
             Toggle(isOn: $shareVersion) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("ios.securityUI.showMyDiddyVersion"))
-                    Text("\(DiddyClientVersion.current ?? "This version"), small on your profile card. Switched off, it is removed from your profile.")
+                    Text(L("settings.diddyProfile.appversionSmallOnYour", ["appVersion": DiddyClientVersion.current ?? L("ios.securityUI.thisVersion")]))
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                 }
@@ -943,7 +943,7 @@ struct DiddyProfileEditor: View {
                     imported.shownBadges = draft.shownBadges
                     draft = imported
                     interestsText = imported.interests.joined(separator: ", ")
-                    notice = Notice(isError: false, text: "Imported. Check the preview, then press Save to keep it.")
+                    notice = Notice(isError: false, text: L("settings.diddyProfile.importedCheckThePreview"))
                 }
             } catch {
                 notice = Notice(isError: true, text: error.friendlyMessage)

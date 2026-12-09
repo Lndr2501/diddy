@@ -51,7 +51,7 @@ struct RoomMembersAdminView: View {
         }
         .scrollContentBackground(.hidden)
         .background(Theme.sidebar.ignoresSafeArea())
-        .searchable(text: $search, prompt: "Search")
+        .searchable(text: $search, prompt: L("settings.page.search"))
         .navigationTitle(L("settings.diddyProfile.members"))
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.load() }

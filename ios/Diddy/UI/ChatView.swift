@@ -1465,7 +1465,7 @@ struct MessageRowView: View, Equatable {
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onReplyTap)
                 .accessibilityElement(children: .combine)
-                .accessibilityHint("Shows the message this replies to")
+                .accessibilityHint(L("ios.accessibility.showsTheRepliedMessage"))
                 .accessibilityAddTraits(.isButton)
             }
             HStack(alignment: .top, spacing: ChatStyle.avatarSpacing) {
@@ -1474,7 +1474,7 @@ struct MessageRowView: View, Equatable {
                         AvatarView(url: row.senderAvatar, name: row.senderName, size: ChatStyle.avatarSize, account: account)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(row.senderName), view profile")
+                    .accessibilityLabel(L("ios.accessibility.viewProfile", ["name": row.senderName]))
                 } else {
                     Color.clear.frame(width: ChatStyle.avatarSize, height: 1)
                 }
@@ -1626,7 +1626,7 @@ struct MessageRowView: View, Equatable {
                 .contextMenu {
                     Button { onReactionInfo(reaction.key) } label: { Label(L("ios.chatMore.whoReacted"), systemImage: "person.2") }
                 }
-                .accessibilityLabel("\(reaction.key.hasPrefix("mxc://") ? "Custom emoji" : reaction.key), \(reaction.count), \(reaction.mine ? "remove your reaction" : "add your reaction")")
+                .accessibilityLabel("\(reaction.key.hasPrefix("mxc://") ? L("ios.accessibility.customEmoji") : reaction.key), \(reaction.count), \(reaction.mine ? L("ios.accessibility.removeYourReaction") : L("ios.accessibility.addYourReaction"))")
             }
         }
         .padding(.top, 2)
@@ -1779,7 +1779,7 @@ private struct ChatImage: View {
             }
             failed = image == nil
         }
-        .accessibilityHint(requested ? "" : "Loads the picture")
+        .accessibilityHint(requested ? "" : L("ios.accessibility.loadsThePicture"))
     }
 }
 

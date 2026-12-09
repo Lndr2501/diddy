@@ -22,6 +22,7 @@ scrollanchor_check|Diddy/UI/ChatScrollAnchorRules.swift|
 timeline_check|Diddy/Matrix/TimelineLayout.swift|
 profile_editor_check|Diddy/Matrix/DiddyJSONSize.swift Diddy/Matrix/DiddyProfileDecor.swift Diddy/Matrix/DiddyProfileDraft.swift|
 locale_check|Diddy/App/LocaleRules.swift|
+l10n_check|Diddy/App/LocaleRules.swift|../cinny/locales
 appearance_check|Diddy/App/AppearanceLogic.swift|
 botcard_check|Diddy/Matrix/BotCard.swift|
 sentmedia_check|Diddy/Matrix/SentMedia.swift|

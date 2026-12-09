@@ -7,7 +7,7 @@ import SwiftUI
 struct DiddyOptionsSetupView: View {
     @ObservedObject var account: MatrixAccount
     /// Header of the first section; the Data Room page uses it to add another room.
-    var title = "Set Up the Data Room"
+    var title = L("settings.diddyProfile.setUpTheData")
     /// Called when a room is ready, so the editor can read the profile again.
     var onReady: () -> Void
 
@@ -139,7 +139,8 @@ struct DiddyOptionsSetupView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(room.name)
-                            Text("in \(room.spaceName ?? "your server")").font(.caption).foregroundStyle(Theme.muted)
+                            Text(L("ios.settings.inNamedSpace", ["name": room.spaceName ?? L("ios.settings.yourServer")]))
+                                .font(.caption).foregroundStyle(Theme.muted)
                         }
                     }
                     .disabled(working)

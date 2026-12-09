@@ -36,9 +36,11 @@ struct PollCard: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(poll.ended)
-                .accessibilityLabel("\(answer.text)\(chosen ? ", selected" : "")\(poll.showResults ? ", \(count) votes" : "")")
+                .accessibilityLabel("\(answer.text)\(chosen ? ", \(L("ios.chatMore.selected"))" : "")\(poll.showResults ? ", \(L("ios.chatMore.votes", ["count": "\(count)"]))" : "")")
             }
-            Text("\(poll.voters) \(poll.voters == 1 ? "vote" : "votes")\(poll.showResults ? "" : " · Results after the poll ends")")
+            Text(poll.showResults
+                ? L("ios.chatMore.votes", ["count": "\(poll.voters)"])
+                : "\(L("ios.chatMore.votes", ["count": "\(poll.voters)"])) · \(L("ios.chatMore.resultsAfterThePollEnds"))")
                 .font(.caption).foregroundStyle(Theme.muted)
         }
         .padding(12)

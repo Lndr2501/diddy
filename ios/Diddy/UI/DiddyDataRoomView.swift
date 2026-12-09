@@ -61,9 +61,9 @@ struct DiddyDataRoomView: View {
             } header: {
                 Text(L("ios.remainingUI.inUse"))
             } footer: {
-                Text("\(account.diddyProfiles.count) profiles loaded. Profiles come from all of these rooms; your own changes go to the first one. Desktop can use a room it only remembers on that computer: add the same room here so both read from the same place.")
+                Text(L("ios.remainingUI.profilesLoadedFromDataRooms", ["count": "\(account.diddyProfiles.count)"]))
             }
-            DiddyOptionsSetupView(account: account, title: "Add a Data Room") {
+            DiddyOptionsSetupView(account: account, title: L("ios.remainingUI.addDataRoom")) {
                 Task { await refresh() }
             }
         }

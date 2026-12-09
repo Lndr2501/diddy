@@ -148,7 +148,7 @@ struct NewMessageView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.sidebar.ignoresSafeArea())
             .overlay { if busy { ProgressView() } }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find someone")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L("ios.search.findSomeone"))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .navigationTitle(L("nav.home.newMessage"))
@@ -208,7 +208,7 @@ struct InviteView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Theme.sidebar.ignoresSafeArea())
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name or @user:server")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L("ios.search.nameOrUser"))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .navigationTitle(L("ios.chatMore.invitePeople"))

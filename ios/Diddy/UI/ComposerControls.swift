@@ -140,7 +140,7 @@ struct ComposerEmojiPicker: View {
             }
             .background(Theme.chat.ignoresSafeArea())
             .searchable(text: $search, prompt: stickers ? L("ios.composer.searchStickers") : L("ios.composer.searchEmoji"))
-            .navigationTitle(stickers ? "Stickers" : "Emoji")
+            .navigationTitle(stickers ? L("composer.input.stickers") : L("settings.general.emoji"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {

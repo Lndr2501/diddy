@@ -65,7 +65,7 @@ struct MessageSearchView: View {
                 .scrollContentBackground(.hidden)
             }
             .background(Theme.chat.ignoresSafeArea())
-            .searchable(text: $term, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search for keyword")
+            .searchable(text: $term, placement: .navigationBarDrawer(displayMode: .always), prompt: L("ios.search.keyword"))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .onSubmit(of: .search) { search() }
@@ -169,7 +169,7 @@ struct QuickSwitchView: View {
                     if results.isEmpty { Text(L("ios.chatMore.noResultsFound")).foregroundStyle(Theme.muted) }
                 }
             }
-            .searchable(text: $query, prompt: "Search (# rooms, @ people, * servers)")
+            .searchable(text: $query, prompt: L("ios.search.roomsPeopleServers"))
             .navigationTitle(L("settings.page.search"))
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("room.callChatView.close")) { dismiss() } } }
             .sheet(isPresented: $messages) { MessageSearchView(account: account, onOpen: { dismiss() }) }

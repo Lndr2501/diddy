@@ -497,16 +497,16 @@ struct ChannelSidebar: View {
                         Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(Theme.muted)
                     }
                 }
-                .accessibilityLabel("\(serverName), server menu")
+                .accessibilityLabel(L("ios.accessibility.serverMenu", ["name": serverName]))
                 Spacer()
-                headerButton("magnifyingglass", label: "Search") { showSearch = true }
-                headerButton("person.2.fill", label: "Members") { sheet = .members(server) }
+                headerButton("magnifyingglass", label: L("settings.page.search")) { showSearch = true }
+                headerButton("person.2.fill", label: L("room.viewHeader.members")) { sheet = .members(server) }
             } else {
                 Text(serverName).font(.headline).foregroundStyle(Theme.text).lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                headerButton("bookmark", label: "Saved Messages") { showSaved = true }
-                headerButton("magnifyingglass", label: "Search") { showSearch = true }
+                headerButton("bookmark", label: L("ios.chatMore.savedMessages")) { showSaved = true }
+                headerButton("magnifyingglass", label: L("settings.page.search")) { showSearch = true }
                 Menu {
                     composeMenu
                 } label: {
@@ -557,10 +557,10 @@ struct ChannelSidebar: View {
                         Image(systemName: "chevron.down").font(.footnote.weight(.bold)).foregroundStyle(Theme.muted)
                     }
                 }
-                .accessibilityLabel("\(serverName), server menu")
+                .accessibilityLabel(L("ios.accessibility.serverMenu", ["name": serverName]))
                 Spacer(minLength: 8)
-                roundButton("magnifyingglass", label: "Search") { showSearch = true }
-                roundButton("person.2", label: "Members") { sheet = .members(server) }
+                roundButton("magnifyingglass", label: L("settings.page.search")) { showSearch = true }
+                roundButton("person.2", label: L("room.viewHeader.members")) { sheet = .members(server) }
             } else {
                 Text(L("nav.direct.chats")).font(.largeTitle.bold()).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
