@@ -14,7 +14,7 @@ import {
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useTranslation } from 'react-i18next';
 
-const getAllMessageDefaultRule = (
+export const getAllMessageDefaultRule = (
   ruleId: RuleId,
   encrypted: boolean,
   oneToOne: boolean

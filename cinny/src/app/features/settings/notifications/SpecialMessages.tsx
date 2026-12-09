@@ -20,7 +20,7 @@ import { useTranslation } from 'react-i18next';
 const NOTIFY_MODE_OPS: NotificationModeOptions = {
   highlight: true,
 };
-const getDefaultIsUserMention = (userId: string): PushRuleData =>
+export const getDefaultIsUserMention = (userId: string): PushRuleData =>
   makePushRuleData(
     PushRuleKind.Override,
     RuleId.IsUserMention,
@@ -34,7 +34,7 @@ const getDefaultIsUserMention = (userId: string): PushRuleData =>
     ]
   );
 
-const DefaultContainsDisplayName = makePushRuleData(
+export const DefaultContainsDisplayName = makePushRuleData(
   PushRuleKind.Override,
   RuleId.ContainsDisplayName,
   getNotificationModeActions(NotificationMode.NotifyLoud, { highlight: true }),
@@ -45,7 +45,7 @@ const DefaultContainsDisplayName = makePushRuleData(
   ]
 );
 
-const getDefaultContainsUsername = (username: string) =>
+export const getDefaultContainsUsername = (username: string) =>
   makePushRuleData(
     PushRuleKind.ContentSpecific,
     RuleId.ContainsUserName,
@@ -54,7 +54,7 @@ const getDefaultContainsUsername = (username: string) =>
     username
   );
 
-const DefaultIsRoomMention = makePushRuleData(
+export const DefaultIsRoomMention = makePushRuleData(
   PushRuleKind.Override,
   RuleId.IsRoomMention,
   getNotificationModeActions(NotificationMode.Notify, { highlight: true }),
@@ -71,7 +71,7 @@ const DefaultIsRoomMention = makePushRuleData(
   ]
 );
 
-const DefaultAtRoomNotification = makePushRuleData(
+export const DefaultAtRoomNotification = makePushRuleData(
   PushRuleKind.Override,
   RuleId.AtRoomNotification,
   getNotificationModeActions(NotificationMode.Notify, { highlight: true }),

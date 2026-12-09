@@ -494,4 +494,60 @@ test.describe('native shell (Rust backend) UI', () => {
     await expect(page.getByText('Release 1.16.1 ist raus').first()).toBeVisible();
     await healthy('message search');
   });
+  test('settings devices: another session is renamed, then signed out after the password challenge', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('Devices', { exact: true }).first().click();
+    await page.waitForTimeout(400);
+    await expect(dialog.getByText('Phone', { exact: true })).toBeVisible();
+    await healthy('devices page');
+    // the most recently active other session (Tablet) comes first
+    await dialog.getByRole('button', { name: 'Edit' }).first().click();
+    await dialog.getByRole('textbox', { name: 'Edit' }).fill('Work tablet');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog.getByText('Work tablet', { exact: true })).toBeVisible();
+    await healthy('rename device');
+    await dialog.getByRole('button', { name: 'Select to sign out Phone' }).click();
+    await expect(dialog.getByText(/Logout from selected devices\. \(1 selected\)/)).toBeVisible();
+    const logout = dialog.locator('form').getByRole('button', { name: 'Logout', exact: true });
+    // the first press asks the server for the password challenge, the second one sends the password
+    await logout.click();
+    await expect(dialog.getByPlaceholder('Password')).toBeVisible();
+    await dialog.getByPlaceholder('Password').fill('wrong');
+    await logout.click();
+    await expect(dialog.getByText('Invalid password')).toBeVisible();
+    await healthy('wrong password');
+    await dialog.getByPlaceholder('Password').fill('secret');
+    await logout.click();
+    await expect(dialog.getByText('Phone', { exact: true })).toHaveCount(0);
+    await healthy('sign out device');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+
+  test('settings notifications: keyword added and removed, a mode changed and set back natively', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('Notifications', { exact: true }).first().click();
+    await page.waitForTimeout(400);
+    await healthy('notifications page');
+    await expect(dialog.getByText('Push Rules (Native Backend)')).toHaveCount(0);
+    await dialog.getByRole('textbox', { name: 'Add Keyword' }).fill('pizza');
+    await dialog.getByRole('button', { name: 'Add Keyword' }).click();
+    await expect(dialog.getByText('"pizza"', { exact: true })).toBeVisible();
+    await healthy('add keyword');
+    await dialog.getByRole('button', { name: 'Remove pizza' }).click();
+    await expect(dialog.getByText('"pizza"', { exact: true })).toHaveCount(0);
+    await healthy('remove keyword');
+    // rooms: silence, then back to the default (Sound)
+    const rooms = dialog.getByRole('radiogroup', { name: 'Notification mode' }).nth(2);
+    await rooms.getByRole('radio', { name: 'Off' }).click();
+    await expect(rooms.getByRole('radio', { name: 'Off' })).toBeChecked();
+    await healthy('rooms off');
+    await rooms.getByRole('radio', { name: 'Sound' }).click();
+    await expect(rooms.getByRole('radio', { name: 'Sound' })).toBeChecked();
+    await healthy('rooms sound');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
 });

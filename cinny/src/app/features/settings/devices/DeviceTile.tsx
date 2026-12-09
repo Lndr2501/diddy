@@ -40,7 +40,7 @@ export function DeviceTilePlaceholder({ count = 1 }: { count?: number }) {
   );
 }
 
-function DeviceActiveTime({ ts }: { ts: number }) {
+export function DeviceActiveTime({ ts }: { ts: number }) {
   const { t } = useTranslation();
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');

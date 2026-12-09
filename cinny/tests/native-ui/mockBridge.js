@@ -25,7 +25,8 @@
     'backend_reauthenticate', 'backend_search_messages', 'backend_public_rooms',
     'backend_search_users', 'backend_get_profile', 'backend_set_profile', 'backend_kick',
     'backend_ban', 'backend_unban', 'backend_room_event', 'backend_notifications',
-    'backend_space_hierarchy',
+    'backend_space_hierarchy', 'backend_rename_device', 'backend_delete_devices',
+    'backend_set_push_rule_actions', 'backend_put_push_rule', 'backend_delete_push_rule',
   ];
 
   const room = (roomId, name, extra) => ({
@@ -80,6 +81,11 @@
   const pinnedByRoom = {
     '!dev:test.local': ['$e6'],
   };
+  let devices = [
+    { deviceId: 'MOCKDEV', displayName: 'Diddy', verified: true, lastSeenTs: now, lastSeenIp: '127.0.0.1', isCurrent: true },
+    { deviceId: 'OTHER', displayName: 'Phone', verified: false, lastSeenTs: now - 1e8, lastSeenIp: null, isCurrent: false },
+    { deviceId: 'TABLET', displayName: 'Tablet', verified: true, lastSeenTs: now - 3e5, lastSeenIp: '10.0.0.7', isCurrent: false },
+  ];
   const pushRules = {
     global: { override: [], content: [], room: [], sender: [], underride: [] },
   };
@@ -152,10 +158,24 @@
       crossSigning: true, crossSigningComplete: true, backup: 'enabled', backupOnServer: true,
       recovery: 'enabled', deviceVerified: true,
     }),
-    backend_devices: () => [
-      { deviceId: 'MOCKDEV', displayName: 'Diddy', verified: true, lastSeenTs: now, lastSeenIp: '127.0.0.1', isCurrent: true },
-      { deviceId: 'OTHER', displayName: 'Phone', verified: false, lastSeenTs: now - 1e8, lastSeenIp: null, isCurrent: false },
-    ],
+    backend_devices: () => JSON.parse(JSON.stringify(devices)),
+    // the sidecar answers the server's password challenge first; `wrong` is refused again
+    backend_rename_device: (a) => {
+      const target = devices.find((d) => d.deviceId === a.deviceId);
+      if (!target) throw { code: 'not_found', message: 'mock: no such device' };
+      target.displayName = a.displayName || null;
+      return null;
+    },
+    backend_delete_devices: (a) => {
+      const uia = (session, errcode) => ({
+        flows: [{ stages: ['m.login.password'] }], completed: [], params: {}, session,
+        ...(errcode ? { errcode: 'M_FORBIDDEN', status: 401, error: 'Invalid password' } : {}),
+      });
+      if (!a.auth) return { deleted: false, uia: uia('uia-1') };
+      if (a.auth.password !== 'secret') return { deleted: false, uia: uia(a.auth.session || 'uia-2', true) };
+      devices = devices.filter((d) => !a.deviceIds.includes(d.deviceId));
+      return { deleted: true };
+    },
     backend_get_profile: (a) => ({ userId: a.userId, displayName: a.userId === ME ? 'Luis' : 'Someone', avatarUrl: null }),
     backend_set_profile: () => null,
     backend_send_message: () => `$sent${(n += 1)}`,
@@ -163,6 +183,25 @@
     backend_redact: () => `$red${(n += 1)}`,
     backend_send_receipt: () => null,
     backend_set_typing: () => null,
+    // global push rules (Settings > Notifications): stored like the server does, by kind and rule id
+    backend_set_push_rule_actions: (a) => {
+      const list = pushRules.global[a.kind] || (pushRules.global[a.kind] = []);
+      const found = list.find((r) => r.rule_id === a.ruleId);
+      if (found) found.actions = a.actions;
+      else list.push({ rule_id: a.ruleId, default: false, enabled: true, actions: a.actions });
+      return null;
+    },
+    backend_put_push_rule: (a) => {
+      const list = pushRules.global[a.kind] || (pushRules.global[a.kind] = []);
+      const index = list.findIndex((r) => r.rule_id === a.rule.rule_id);
+      if (index >= 0) list[index] = a.rule;
+      else list.push(a.rule);
+      return null;
+    },
+    backend_delete_push_rule: (a) => {
+      pushRules.global[a.kind] = (pushRules.global[a.kind] || []).filter((r) => r.rule_id !== a.ruleId);
+      return null;
+    },
     backend_set_room_notification_mode: (a) => {
       pushRules.global.override = pushRules.global.override.filter((r) => r.rule_id !== a.roomId);
       pushRules.global.room = pushRules.global.room.filter((r) => r.rule_id !== a.roomId);
