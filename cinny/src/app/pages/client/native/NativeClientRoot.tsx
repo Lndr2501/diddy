@@ -3,6 +3,7 @@ import { Provider as JotaiProvider } from 'jotai';
 import { Box, Button, Spinner, Text, config } from 'folds';
 import { useTranslation } from 'react-i18next';
 import { SplashScreen } from '../../../components/splash-screen';
+import { AuthRouteThemeManager } from '../../ThemeManager';
 import { MatrixSessionProvider } from '../../../hooks/useMatrixSession';
 import { clientDefaultServer, useClientConfig } from '../../../hooks/useClientConfig';
 import { getFallbackSession } from '../../../state/sessions';
@@ -35,20 +36,28 @@ type Phase =
     }
   | { name: 'ready'; freshLogin: boolean };
 
+/*
+ * The native shell has no `ClientRoot`/`Router.tsx`, so it must provide the theme itself: body
+ * classes plus the `useTheme()` context that the timeline, composer, plugins and calls read.
+ * Each branch below sits inside the Jotai store whose settings it reads (the ready branch inside
+ * the per-session store), so a theme change in the settings reaches the theme manager.
+ */
 function Centered({ children }: { children: ReactNode }) {
   return (
-    <SplashScreen>
-      <Box
-        direction="Column"
-        grow="Yes"
-        alignItems="Center"
-        justifyContent="Center"
-        gap="400"
-        style={{ padding: config.space.S400 }}
-      >
-        {children}
-      </Box>
-    </SplashScreen>
+    <AuthRouteThemeManager>
+      <SplashScreen>
+        <Box
+          direction="Column"
+          grow="Yes"
+          alignItems="Center"
+          justifyContent="Center"
+          gap="400"
+          style={{ padding: config.space.S400 }}
+        >
+          {children}
+        </Box>
+      </SplashScreen>
+    </AuthRouteThemeManager>
   );
 }
 
@@ -226,7 +235,9 @@ export function NativeClientRoot({ children }: { children: ReactNode }) {
       return (
         <MatrixSessionProvider value={session}>
           <JotaiProvider key={currentSession}>
-            <NativeClientLayout freshLogin={phase.freshLogin}>{children}</NativeClientLayout>
+            <AuthRouteThemeManager>
+              <NativeClientLayout freshLogin={phase.freshLogin}>{children}</NativeClientLayout>
+            </AuthRouteThemeManager>
           </JotaiProvider>
         </MatrixSessionProvider>
       );
