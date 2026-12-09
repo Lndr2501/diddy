@@ -4,8 +4,8 @@
  * as the JS client (`app/plugins/diddy/*`) so profiles and badges stay compatible across
  * JS, native desktop and iOS.
  *
- * Matrix presence (`PUT /presence/...`) has no sidecar command yet, so status changes persist
- * in `app.diddy.my_profile` account data (plus any options rooms) and local storage.
+ * Status changes persist in `app.diddy.my_profile` account data (plus any options rooms) and
+ * local storage; the presence announcement (`backend_set_presence`) is `useNativeStatusSync`.
  */
 import type { BackendMessage, BackendRoom } from './rustBackend';
 import { getNativeAccountData, setNativeAccountData } from './nativeAccountData';

@@ -333,8 +333,7 @@ export const patchNativeMyProfile = async (
 
 /**
  * Sets your Diddy status natively: persists in localStorage and `app.diddy.my_profile`
- * account data (plus any options rooms). Note: Matrix presence (`PUT /presence`) is not
- * yet exposed by the sidecar.
+ * account data (plus any options rooms). Matrix presence follows from `useNativeStatusSync`.
  */
 export const setNativeMyStatus = async (
   session: NativeSession,

@@ -3,6 +3,7 @@ import { Badge, Box, Button, Spinner, Text, color, config } from 'folds';
 import { useTranslation } from 'react-i18next';
 import type { NativeSession } from '../../../../client/nativeSession';
 import { NativeOtherDevices } from './NativeOtherDevices';
+import { NativeCurrentDevice } from './NativeCurrentDevice';
 import { LocalBackup } from './LocalBackup';
 import { formatNativeError } from '../../../../client/nativeErrorText';
 import { useNativeEncryptionState } from '../../../hooks/useNativeAccountData';
@@ -27,7 +28,6 @@ type NativeDevicesProps = {
  */
 export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
   const { t } = useTranslation();
-  const identity = session.identity();
   const { data: enc, loading, error, refresh } = useNativeEncryptionState(session);
 
   const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
@@ -430,16 +430,7 @@ export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
       </InsetSection>
 
       <InsetSection title={t('settings.devices.thisDevice')}>
-        <InsetGroup>
-          <InsetRow
-            title={identity?.deviceId ?? 'Unknown device'}
-            description={
-              identity
-                ? `${identity.userId} · ${identity.homeserver}`
-                : 'No active native session.'
-            }
-          />
-        </InsetGroup>
+        <NativeCurrentDevice session={session} />
       </InsetSection>
 
       <NativeOtherDevices session={session} />

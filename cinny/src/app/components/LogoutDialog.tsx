@@ -1,10 +1,13 @@
 import React, { forwardRef, useCallback } from 'react';
 import { Dialog, Text, Button, Spinner, color } from 'folds';
+import { useTranslation } from 'react-i18next';
 import { AsyncStatus, useAsyncCallback, ignoreRejection } from '../hooks/useAsyncCallback';
 import { logoutClient } from '../../client/initMatrix';
 import { useMatrixClient } from '../hooks/useMatrixClient';
 import { useNativeSession } from '../hooks/useMatrixSession';
 import { useCrossSigningActive } from '../hooks/useCrossSigning';
+import { useNativeEncryptionState } from '../hooks/useNativeAccountData';
+import { useNativeRoomListState } from '../hooks/useNativeRoomList';
 import { InfoCard } from './info-card';
 import { AppLogo } from './app-logo/AppLogo';
 import * as sheetCss from './sheet/Sheet.css';
@@ -15,7 +18,6 @@ import {
 import type { NativeSession } from '../../client/nativeSession';
 import { formatNativeError } from '../../client/nativeErrorText';
 import { asNativeError } from '../../client/nativeBackendError';
-import { useTranslation } from 'react-i18next';
 
 type LogoutDialogProps = {
   handleClose: () => void;
@@ -26,6 +28,10 @@ const NativeLogoutDialog = forwardRef<
   LogoutDialogProps & { session: NativeSession }
 >(({ handleClose, session }, ref) => {
   const { t } = useTranslation();
+  const rooms = useNativeRoomListState();
+  const { data: encryption } = useNativeEncryptionState(session);
+  // same warning as the JS shell: encrypted rooms without verification would lose their history
+  const hasEncryptedRoom = rooms ? Object.values(rooms.roomsById).some((r) => r.encrypted) : false;
   const [logoutState, logout] = useAsyncCallback<void, unknown, [boolean]>(
     useCallback((localOnly: boolean) => session.logout(localOnly), [session])
   );
@@ -44,6 +50,27 @@ const NativeLogoutDialog = forwardRef<
         <Text as="p" className={sheetCss.AlertText}>
           {t('common.logoutDialog.youReAboutTo')}
         </Text>
+        {hasEncryptedRoom &&
+          encryption &&
+          (encryption.crossSigning ? (
+            !encryption.deviceVerified && (
+              <div data-alert-content>
+                <InfoCard
+                  variant="Critical"
+                  title={t('common.logoutDialog.unverifiedDevice')}
+                  description={t('common.logoutDialog.verifyYourDeviceBefore')}
+                />
+              </div>
+            )
+          ) : (
+            <div data-alert-content>
+              <InfoCard
+                variant="Critical"
+                title={t('common.logoutDialog.alert')}
+                description={t('common.logoutDialog.enableDeviceVerificationOr')}
+              />
+            </div>
+          ))}
         {logoutState.status === AsyncStatus.Error && (
           <Text style={{ color: color.Critical.Main }} size="T300">
             {formatNativeError(logoutState.error)}

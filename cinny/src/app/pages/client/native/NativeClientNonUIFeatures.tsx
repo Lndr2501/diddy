@@ -10,6 +10,7 @@ import { getSoundUrl, isSoundEnabled, SoundId } from '../../../plugins/sounds';
 import { pickMessageSound } from '../../../plugins/soundLogic';
 import { silencesAlerts } from '../../../plugins/diddy/dnd';
 import { getLocalStatus } from '../../../plugins/diddy/status';
+import { useNativeStatusSync } from '../../../plugins/diddy/nativeStatusSync';
 import { useSettingsSync } from '../../../plugins/diddy/useSettingsSync';
 import { NotifiedEvents } from '../../../plugins/readElsewhere';
 import { messageToastBody } from '../../../plugins/toastLogic';
@@ -54,6 +55,7 @@ import {
   UnreadSnapshotEntry,
 } from '../../../../client/nativeNotifications';
 import type { BackendMessage } from '../../../../client/rustBackend';
+import type { NativeSession } from '../../../../client/nativeSession';
 
 const windowInFocus = (): boolean => document.hasFocus() && document.visibilityState === 'visible';
 
@@ -442,12 +444,18 @@ function NativeGlobalShortcuts() {
   return null;
 }
 
+function NativeStatusFeature({ session }: { session: NativeSession }) {
+  useNativeStatusSync(session);
+  return null;
+}
+
 function NativeSyncFeatures() {
+  const session = useNativeSession();
   useSettingsSync();
   useSoundboardSync();
   useNativeScheduledMessagesRunner();
   useNativeSpaceAutoJoinWorker();
-  return null;
+  return session ? <NativeStatusFeature session={session} /> : null;
 }
 
 type NativeClientNonUIFeaturesProps = {

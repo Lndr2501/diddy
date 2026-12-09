@@ -211,10 +211,17 @@ test.describe('native shell (Rust backend) UI', () => {
     await healthy('account menu');
     await page.getByText('Do Not Disturb').first().click();
     await healthy('pick status');
+    // the status goes out as Matrix presence, like in the JS shell (DND is online + status message)
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.lastPresence()))
+      .toEqual({ presence: 'online', statusMsg: 'Do not disturb' });
     // back to online: do-not-disturb silences the notification toasts the later tests wait for
     await page.getByRole('button', { name: /account/i }).first().click();
     await page.getByText('Online', { exact: true }).last().click();
     await healthy('back to online');
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.lastPresence()))
+      .toMatchObject({ presence: 'online' });
     await page.getByRole('button', { name: 'User Settings' }).click();
     for (const name of ['Profile', 'Emojis & Stickers']) {
       await page.getByRole('dialog').getByText(name, { exact: true }).first().click();
@@ -501,8 +508,8 @@ test.describe('native shell (Rust backend) UI', () => {
     await page.waitForTimeout(400);
     await expect(dialog.getByText('Phone', { exact: true })).toBeVisible();
     await healthy('devices page');
-    // the most recently active other session (Tablet) comes first
-    await dialog.getByRole('button', { name: 'Edit' }).first().click();
+    // this device has its own Edit; the most recently active other session (Tablet) comes next
+    await dialog.getByRole('button', { name: 'Edit' }).nth(1).click();
     await dialog.getByRole('textbox', { name: 'Edit' }).fill('Work tablet');
     await dialog.getByRole('button', { name: 'Save' }).click();
     await expect(dialog.getByText('Work tablet', { exact: true })).toBeVisible();
@@ -570,6 +577,49 @@ test.describe('native shell (Rust backend) UI', () => {
     await page.waitForTimeout(400);
     await expect(dialog.getByText('luis@test.local', { exact: true })).toBeVisible();
     await healthy('contact information');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+  test('settings devices: this device, local key backup export and import, logout warning', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('Devices', { exact: true }).first().click();
+    await page.waitForTimeout(400);
+    // this device: name, rename and logout like the JS tile
+    await expect(dialog.getByText('Diddy', { exact: true }).first()).toBeVisible();
+    await dialog.getByRole('button', { name: 'Edit' }).first().click();
+    await dialog.getByRole('textbox', { name: 'Edit' }).fill('Desk Diddy');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog.getByText('Desk Diddy', { exact: true })).toBeVisible();
+    await healthy('rename this device');
+    // export: the sidecar hands over the keys, the shell writes the password protected file
+    await dialog.getByRole('button', { name: 'Expand' }).click();
+    const passwords = dialog.locator('input[type="password"]');
+    await passwords.nth(0).fill('hunter2');
+    await passwords.nth(1).fill('hunter2');
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      dialog.getByRole('button', { name: 'Export', exact: true }).click(),
+    ]);
+    const keyFile = await download.path();
+    await healthy('export keys');
+    // import the same file again: decrypted in the shell, imported by the sidecar
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      dialog.getByRole('button', { name: 'Import', exact: true }).click(),
+    ]);
+    await chooser.setFiles(keyFile);
+    await dialog.locator('input[type="password"]').last().fill('hunter2');
+    await dialog.getByRole('button', { name: 'Decrypt' }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.importedKeys()))
+      .toContain('S1');
+    await healthy('import keys');
+    // the logout dialog of this device opens with its warning-free native body
+    await dialog.getByRole('button', { name: 'Logout', exact: true }).first().click();
+    await expect(page.getByText(/You.re about to log out/i)).toBeVisible();
+    await healthy('logout dialog');
+    await page.getByRole('button', { name: 'Cancel' }).last().click();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });

@@ -28,6 +28,7 @@
     'backend_space_hierarchy', 'backend_rename_device', 'backend_delete_devices',
     'backend_set_push_rule_actions', 'backend_put_push_rule', 'backend_delete_push_rule',
     'backend_threepids', 'backend_pushers', 'backend_set_pusher', 'backend_clear_cache',
+    'backend_set_presence', 'backend_export_room_keys', 'backend_import_room_keys',
   ];
 
   const room = (roomId, name, extra) => ({
@@ -83,6 +84,8 @@
     '!dev:test.local': ['$e6'],
   };
   // contact details and pushers (the Matrix shapes of GET /account/3pid and GET /pushers)
+  let lastPresence;
+  let importedKeys;
   let threepids = [{ medium: 'email', address: 'luis@test.local', validatedAt: now, addedAt: now }];
   let pushers = [];
   let devices = [
@@ -207,6 +210,16 @@
       return null;
     },
     backend_clear_cache: () => null,
+    // Matrix presence of the chosen status (the last request is kept for the test)
+    backend_set_presence: (a) => {
+      lastPresence = { presence: a.presence, statusMsg: a.statusMsg };
+      return null;
+    },
+    backend_export_room_keys: () => ({ keys: JSON.stringify([{ algorithm: 'm.megolm.v1.aes-sha2', room_id: '!dev:test.local', session_id: 'S1', session_key: 'K' }]) }),
+    backend_import_room_keys: (a) => {
+      importedKeys = a.keys;
+      return null;
+    },
     backend_threepids: () => ({ threepids: JSON.parse(JSON.stringify(threepids)) }),
     backend_pushers: () => ({ pushers: JSON.parse(JSON.stringify(pushers)) }),
     // kind null removes the pusher of that address (POST /pushers/set)
@@ -399,6 +412,8 @@
   };
   window.__mock = {
     calls, unknown,
+    lastPresence: () => lastPresence,
+    importedKeys: () => importedKeys,
     push: (delta) => pending.splice(0).forEach((resolve) => resolve(delta)),
     addIncomingMessage: (roomId, sender, body, highlight = false) => {
       const m = msg(sender, body, 0);
