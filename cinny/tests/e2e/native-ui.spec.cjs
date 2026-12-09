@@ -179,6 +179,55 @@ test.describe('native shell (Rust backend) UI', () => {
     await page.keyboard.press('Escape');
   });
 
+  test('room settings: addresses, directory listing and upgrade', async () => {
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('button', { name: 'Room Settings' }).click();
+    await expect(page.getByText('Published Addresses', { exact: true })).toBeVisible();
+    // the main address is the published one
+    await expect(page.getByText('Main', { exact: true })).toBeVisible();
+
+    // local addresses: list, add, a taken one is refused with its own text
+    await page.getByRole('button', { name: 'Expand', exact: true }).click();
+    await expect(page.getByText('#diddy:test.local')).toBeVisible();
+    await page.getByLabel('New local address').fill('design crew');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('#design-crew:test.local')).toBeVisible();
+    await page.getByLabel('New local address').fill('design-crew');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('Address is already in use!')).toBeVisible();
+    await healthy('room settings addresses');
+
+    // publish a local address, make it the main one, unpublish it again, delete it
+    await page.getByLabel('Select #design-crew:test.local').click();
+    await page.getByRole('button', { name: 'Publish', exact: true }).click();
+    // the main address #dev and the new one carry the badge
+    await expect(page.getByText('Published', { exact: true })).toHaveCount(2);
+    await page.getByRole('button', { name: 'Set Main', exact: true }).click();
+    await expect(page.getByText('Main', { exact: true })).toHaveCount(1);
+    await page.getByLabel('Select #design-crew:test.local').click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page.getByLabel('Select #design-crew:test.local')).toHaveCount(0);
+    await healthy('room settings publish and delete address');
+
+    // directory listing needs a public room: the switch is off for an invite-only one
+    await expect(page.getByLabel('Publish to directory')).toBeDisabled();
+    await page.getByRole('button', { name: /Invite Only/i }).click();
+    await page.getByRole('button', { name: /^Public$/ }).click();
+    await expect(page.getByLabel('Publish to directory')).toBeEnabled();
+    await page.getByLabel('Publish to directory').click();
+    await expect(page.getByLabel('Publish to directory')).toBeChecked();
+    await healthy('room settings publish to directory');
+
+    // upgrade: version choice, then the room points to its replacement
+    await expect(page.getByText('Current version: 10.')).toBeVisible();
+    await page.getByRole('button', { name: 'Upgrade', exact: true }).click();
+    await page.getByRole('button', { name: '11', exact: true }).click();
+    await page.getByRole('button', { name: 'Upgrade Room', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Open New Room', exact: true })).toBeVisible();
+    await healthy('room settings upgrade');
+    await page.keyboard.press('Escape');
+  });
+
   test('every settings page renders', async () => {
     await page.getByRole('button', { name: 'User Settings' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();

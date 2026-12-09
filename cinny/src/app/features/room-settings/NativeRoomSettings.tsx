@@ -78,6 +78,11 @@ import { PowerColorBadge, PowerSwitcher } from '../../components/power';
 import { CutoutCard } from '../../components/cutout-card';
 import { NativeMembersPage } from '../room/NativeMembersDrawer';
 import { NativeMediaFiles } from './media-files/NativeMediaFiles';
+import {
+  NativeRoomAddressesSection,
+  NativeRoomPublishSection,
+  NativeRoomUpgradeSection,
+} from './NativeRoomAddresses';
 import { PermissionGroup } from '../common-settings/permissions';
 import { usePermissionGroups } from './permissions/usePermissionItems';
 import { RoomSettingsPage } from '../../state/roomSettings';
@@ -1249,6 +1254,33 @@ export function NativeRoomSettings({
             permissions={permissions}
             myUserId={myUserId}
             onUpdated={refresh}
+          />
+          <NativeRoomPublishSection
+            session={session}
+            snapshot={snapshot}
+            permissions={permissions}
+            myUserId={myUserId}
+          />
+        </Box>
+        <Box direction="Column" gap="100">
+          <Text size="L400">Addresses</Text>
+          <NativeRoomAddressesSection
+            session={session}
+            snapshot={snapshot}
+            permissions={permissions}
+            myUserId={myUserId}
+            onUpdated={refresh}
+          />
+        </Box>
+        <Box direction="Column" gap="100">
+          <Text size="L400">Advanced Options</Text>
+          <NativeRoomUpgradeSection
+            session={session}
+            snapshot={snapshot}
+            permissions={permissions}
+            myUserId={myUserId}
+            onUpdated={refresh}
+            requestClose={requestClose}
           />
         </Box>
       </Box>

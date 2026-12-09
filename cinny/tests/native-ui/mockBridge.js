@@ -30,6 +30,10 @@
     'backend_threepids', 'backend_pushers', 'backend_set_pusher', 'backend_clear_cache',
     'backend_set_presence', 'backend_export_room_keys', 'backend_import_room_keys',
     'backend_access_token', 'backend_account_data_types',
+    'backend_timestamp_to_event', 'backend_delayed_events_list', 'backend_send_delayed_event',
+    'backend_update_delayed_event', 'backend_room_aliases', 'backend_set_room_alias',
+    'backend_delete_room_alias', 'backend_get_room_visibility', 'backend_set_room_visibility',
+    'backend_upgrade_room',
   ];
 
   const room = (roomId, name, extra) => ({
@@ -81,6 +85,12 @@
     { userId: '@anton:test.local', displayName: 'Anton', avatarUrl: null, membership: 'join', powerLevel: 0 },
     { userId: '@kim:test.local', displayName: 'Kim', avatarUrl: null, membership: 'join', powerLevel: 50 },
   ];
+  // addresses, directory listing and upgrades of the room settings
+  const localAliases = { '!dev:test.local': ['#dev:test.local', '#diddy:test.local'] };
+  const canonicalByRoom = { '!dev:test.local': { alias: '#dev:test.local', alt_aliases: [] } };
+  const directory = new Set();
+  const joinRuleByRoom = {};
+  const tombstones = {};
   const pinnedByRoom = {
     '!dev:test.local': ['$e6'],
   };
@@ -116,9 +126,11 @@
         ban: 50, kick: 50, invite: 0, redact: 50, events: {},
       }),
       ev('m.room.name', '', { name: (rooms.find((r) => r.roomId === roomId) || {}).name }),
-      ev('m.room.join_rules', '', { join_rule: 'invite' }),
+      ev('m.room.join_rules', '', { join_rule: joinRuleByRoom[roomId] || 'invite' }),
       ev('m.room.history_visibility', '', { history_visibility: 'shared' }),
       ev('m.room.guest_access', '', { guest_access: 'forbidden' }),
+      ...(canonicalByRoom[roomId] ? [ev('m.room.canonical_alias', '', canonicalByRoom[roomId])] : []),
+      ...(tombstones[roomId] ? [ev('m.room.tombstone', '', { body: 'This room has been replaced', replacement_room: tombstones[roomId] })] : []),
       ...(pinned.length > 0 ? [ev('m.room.pinned_events', '', { pinned: [...pinned] })] : []),
       ...(roomId === '!child:test.local' ? [ev('m.room.retention', '', { max_lifetime: 86400000 })] : []),
       ...(spaceChildren[roomId] || []).map((child) => ev('m.space.child', child.state_key, child.content)),
@@ -265,6 +277,12 @@
       if (a.eventType === 'm.room.pinned_events') {
         pinnedByRoom[a.roomId] = Array.isArray(a.content && a.content.pinned) ? [...a.content.pinned] : [];
       }
+      if (a.eventType === 'm.room.join_rules' && a.content && a.content.join_rule) {
+        joinRuleByRoom[a.roomId] = a.content.join_rule;
+      }
+      if (a.eventType === 'm.room.canonical_alias') {
+        canonicalByRoom[a.roomId] = a.content;
+      }
       if (a.eventType === 'm.space.child') {
         const list = (spaceChildren[a.roomId] || []).filter((c) => c.state_key !== a.stateKey);
         if (a.content && Array.isArray(a.content.via)) {
@@ -334,6 +352,44 @@
         ],
         nextBatch: null,
       };
+    },
+    backend_timestamp_to_event: (a) => {
+      const list = messages[a.roomId] || [];
+      const pick = a.dir === 'b'
+        ? [...list].reverse().find((m) => m.timestampMs <= a.ts)
+        : list.find((m) => m.timestampMs >= a.ts);
+      if (!pick) throw 'timestamp to event: [404 / M_NOT_FOUND] Unable to find event from the given timestamp';
+      return { eventId: pick.eventId, ts: pick.timestampMs };
+    },
+    // MSC4140 is off on the fake homeserver: the typed failure of a server without delayed events
+    backend_delayed_events_list: () => { throw { code: 'unsupported', message: 'The homeserver does not support delayed events', retryable: false }; },
+    backend_send_delayed_event: () => { throw { code: 'unsupported', message: 'The homeserver does not support delayed events', retryable: false }; },
+    backend_update_delayed_event: () => { throw { code: 'unsupported', message: 'The homeserver does not support delayed events', retryable: false }; },
+    backend_room_aliases: (a) => ({ aliases: [...(localAliases[a.roomId] || [])] }),
+    backend_set_room_alias: (a) => {
+      const taken = Object.values(localAliases).some((list) => list.includes(a.alias));
+      if (taken) throw 'set room alias: [409 / M_ROOM_IN_USE] Room alias already taken';
+      localAliases[a.roomId] = [...(localAliases[a.roomId] || []), a.alias];
+      return null;
+    },
+    backend_delete_room_alias: (a) => {
+      Object.keys(localAliases).forEach((id) => {
+        localAliases[id] = localAliases[id].filter((alias) => alias !== a.alias);
+      });
+      return null;
+    },
+    backend_get_room_visibility: (a) => ({ visibility: directory.has(a.roomId) ? 'public' : 'private' }),
+    backend_set_room_visibility: (a) => {
+      if (a.visibility === 'public') directory.add(a.roomId); else directory.delete(a.roomId);
+      return null;
+    },
+    backend_upgrade_room: (a) => {
+      const old = rooms.find((r) => r.roomId === a.roomId);
+      const roomId = `!upgraded${(n += 1)}:test.local`;
+      rooms.push(room(roomId, old ? old.name : 'Upgraded', { isSpace: Boolean(old && old.isSpace), joinedMembers: 1 }));
+      messages[roomId] = [];
+      tombstones[a.roomId] = roomId;
+      return { replacementRoom: roomId };
     },
     backend_leave: () => null,
     backend_invite: () => null,
