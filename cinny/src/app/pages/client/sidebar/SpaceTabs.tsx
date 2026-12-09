@@ -908,6 +908,7 @@ const NativeSpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
     const { t } = useTranslation();
     const store = useNativeRoomListStore();
     const nativeState = useNativeRoomListState();
+    const openSpaceSettings = useOpenSpaceSettings();
     const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
     const [invitePrompt, setInvitePrompt] = useState(false);
 
@@ -942,6 +943,11 @@ const NativeSpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
         ? canonicalAliasOrRoomId(nativeState.roomsById, room.roomId)
         : room.roomId;
       copyToClipboard(getMatrixToRoom(roomIdOrAlias));
+      requestClose();
+    };
+
+    const handleSpaceSettings = () => {
+      openSpaceSettings(room.roomId);
       requestClose();
     };
 
@@ -1004,6 +1010,16 @@ const NativeSpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
           >
             <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
               {t('nav.spaceTabs.copyLink')}
+            </Text>
+          </MenuItem>
+          <MenuItem
+            onClick={handleSpaceSettings}
+            size="300"
+            after={<Icon size="100" src={Icons.Setting} />}
+            radii="300"
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              {t('nav.spaceTabs.spaceSettings')}
             </Text>
           </MenuItem>
         </Box>

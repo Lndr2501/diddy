@@ -77,6 +77,7 @@ import {
 import { PowerColorBadge, PowerSwitcher } from '../../components/power';
 import { CutoutCard } from '../../components/cutout-card';
 import { NativeMembersPage } from '../room/NativeMembersDrawer';
+import { PermissionGroup } from '../common-settings/permissions';
 import { usePermissionGroups } from './permissions/usePermissionItems';
 import { RoomSettingsPage } from '../../state/roomSettings';
 import { StateEvent } from '../../../types/matrix/room';
@@ -218,7 +219,7 @@ function NativeRoomNotificationSetting({ roomId }: { roomId: string }) {
   );
 }
 
-type NativeRoomProfileSectionProps = {
+export type NativeRoomProfileSectionProps = {
   session: NativeSession;
   snapshot: NativeRoomSnapshot;
   permissions: RoomPermissionsAPI;
@@ -226,7 +227,7 @@ type NativeRoomProfileSectionProps = {
   onUpdated: () => void;
 };
 
-function NativeRoomProfileSection({
+export function NativeRoomProfileSection({
   session,
   snapshot,
   permissions,
@@ -515,7 +516,7 @@ function NativeRoomProfileSection({
   );
 }
 
-function NativeRoomJoinRulesSection({
+export function NativeRoomJoinRulesSection({
   session,
   snapshot,
   permissions,
@@ -814,26 +815,29 @@ function NativeRoomEncryptionSection({
   );
 }
 
-type NativePermissionsPageProps = {
+export type NativePermissionsPageProps = {
   session: NativeSession;
   snapshot: NativeRoomSnapshot;
   permissions: RoomPermissionsAPI;
   myUserId: string;
   onUpdated: () => void;
   requestClose: () => void;
+  permissionGroups?: PermissionGroup[];
 };
 
-function NativePermissionsPage({
+export function NativePermissionsPage({
   session,
   snapshot,
   permissions,
   myUserId,
   onUpdated,
   requestClose,
+  permissionGroups: permissionGroupsProp,
 }: NativePermissionsPageProps) {
   const alive = useAlive();
   const canEditPermissions = permissions.stateEvent(StateEvent.RoomPowerLevels, myUserId);
-  const permissionGroups = usePermissionGroups();
+  const defaultPermissionGroups = usePermissionGroups();
+  const permissionGroups = permissionGroupsProp ?? defaultPermissionGroups;
   const powerLevels = snapshot.powerLevels as IPowerLevels;
   const powerLevelTags = useMemo(() => buildPowerLevelTags(snapshot), [snapshot]);
   const maxPower = useMemo(() => Math.max(...getPowers(powerLevelTags)), [powerLevelTags]);
