@@ -3,6 +3,7 @@
 //! dependency — the Electron shell spawns the sidecar (docs/rust-backend.md).
 
 mod account;
+mod account_settings;
 pub mod backend;
 mod command_error;
 pub mod devices;

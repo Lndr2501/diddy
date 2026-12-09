@@ -2479,6 +2479,10 @@ mod backend_acceptance;
 mod account_tests;
 
 #[cfg(test)]
+#[path = "account_settings_tests.rs"]
+mod account_settings_tests;
+
+#[cfg(test)]
 #[path = "directory_tests.rs"]
 mod directory_tests;
 
