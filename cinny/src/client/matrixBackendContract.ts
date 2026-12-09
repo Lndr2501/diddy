@@ -14,7 +14,11 @@
  *   filed under (homeserver URL + Matrix user ID, normalized).
  */
 
-import type { BackendRoomEphemeral } from './backendSyncLoop';
+import type {
+  BackendPresenceUpdate,
+  BackendRoomEphemeral,
+  BackendVerificationFlow,
+} from './backendSyncLoop';
 
 /** Which client implementation drives the session. */
 export type BackendKind = 'js' | 'rust';
@@ -45,6 +49,8 @@ export type BackendCapabilities = {
   sso: boolean;
   /** Key backup and secret-storage recovery for a new device. */
   recovery: boolean;
+  /** Interactive verification of the own devices (emoji), `backend_verification_*`. */
+  verification: boolean;
   /** Paged history with cursors and the invite list (#297). */
   history: boolean;
 };
@@ -121,6 +127,10 @@ export type MatrixBackendEvent =
     }
   /** MatrixRTC / Element Call room events of a sync. */
   | { type: 'rtc'; events: Array<{ roomId: string; event: Record<string, unknown> }> }
+  /** Presence events of a sync (sidecar). */
+  | { type: 'presence'; users: BackendPresenceUpdate[] }
+  /** Changed interactive verification flows (sidecar). */
+  | { type: 'verification'; flows: BackendVerificationFlow[] }
   | { type: 'error'; error: BackendError }
   | { type: 'stopped'; reason?: string };
 
@@ -301,5 +311,6 @@ export const RUST_STAGE1_CAPABILITIES: Readonly<BackendCapabilities> = Object.fr
   calls: false,
   sso: false,
   recovery: false,
+  verification: false,
   history: false,
 });

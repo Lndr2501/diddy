@@ -33,6 +33,7 @@ import { Inbox } from '../inbox';
 import { Space } from '../space';
 import { isRoomAlias } from '../../../utils/matrix';
 import { NativeLoginSecurity } from './NativeLoginSecurity';
+import { ReceiveNativeDeviceVerification } from '../../../components/NativeDeviceVerification';
 import { NativeClientNonUIFeatures } from './NativeClientNonUIFeatures';
 
 const EMPTY_CAPABILITIES = {};
@@ -111,6 +112,7 @@ export function NativeClientLayout({
           {session?.capabilities.recovery && (
             <NativeLoginSecurity session={session} freshLogin={freshLogin} />
           )}
+          {session?.capabilities.recovery && <ReceiveNativeDeviceVerification session={session} />}
           <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
             <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
               {session ? <NativeNavigationBody>{children}</NativeNavigationBody> : children}

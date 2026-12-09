@@ -5,6 +5,7 @@ import type { NativeSession } from '../../../../client/nativeSession';
 import { NativeOtherDevices } from './NativeOtherDevices';
 import { NativeCurrentDevice } from './NativeCurrentDevice';
 import { LocalBackup } from './LocalBackup';
+import { requestOwnVerification } from '../../../../client/nativeVerification';
 import { formatNativeError } from '../../../../client/nativeErrorText';
 import { useNativeEncryptionState } from '../../../hooks/useNativeAccountData';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -66,8 +67,13 @@ export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
     [BackendPasswordAuth?]
   >(useCallback((auth?: BackendPasswordAuth) => session.bootstrapCrossSigning(auth), [session]));
 
+  const [verifyState, runVerify] = useAsyncCallback<{ flowId: string }, unknown, []>(
+    useCallback(() => requestOwnVerification(session), [session])
+  );
+
   const recovering = recoverState.status === AsyncStatus.Loading;
   const enabling = enableState.status === AsyncStatus.Loading;
+  const verifying = verifyState.status === AsyncStatus.Loading;
   const bootstrapping = bootstrapState.status === AsyncStatus.Loading;
 
   const handleRecoverSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
@@ -188,6 +194,38 @@ export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
 
           {enc && (
             <>
+              {session.capabilities.verification && !enc.deviceVerified && (
+                <InsetRow
+                  title={t('nativeBackend.verification.title')}
+                  description={t('nativeBackend.recovery.unverified')}
+                  after={
+                    <Button
+                      size="300"
+                      variant="Primary"
+                      radii="300"
+                      disabled={verifying}
+                      before={verifying && <Spinner size="100" variant="Primary" fill="Solid" />}
+                      onClick={() => runVerify().catch(() => undefined)}
+                    >
+                      <Text size="B300">
+                        {verifying
+                          ? t('nativeBackend.verification.requesting')
+                          : t('nativeBackend.verification.request')}
+                      </Text>
+                    </Button>
+                  }
+                >
+                  {verifyState.status === AsyncStatus.Error && (
+                    <Text size="T200" style={{ color: color.Critical.Main }} className={BreakWord}>
+                      {formatNativeError(
+                        verifyState.error,
+                        t('nativeBackend.verification.requestFailed')
+                      )}
+                    </Text>
+                  )}
+                </InsetRow>
+              )}
+
               <InsetRow
                 title="Cross-signing"
                 description={crossSigningDesc}

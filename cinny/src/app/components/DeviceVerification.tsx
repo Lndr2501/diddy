@@ -33,7 +33,7 @@ import { useTranslation } from 'react-i18next';
 type WaitingMessageProps = {
   message: string;
 };
-function WaitingMessage({ message }: WaitingMessageProps) {
+export function WaitingMessage({ message }: WaitingMessageProps) {
   return (
     <Box alignItems="Center" gap="200">
       <Spinner variant="Secondary" size="200" />
@@ -43,7 +43,7 @@ function WaitingMessage({ message }: WaitingMessageProps) {
 }
 
 type VerificationUnexpectedProps = { message: string; onClose: () => void };
-function VerificationUnexpected({ message, onClose }: VerificationUnexpectedProps) {
+export function VerificationUnexpected({ message, onClose }: VerificationUnexpectedProps) {
   const { t } = useTranslation();
   return (
     <Box direction="Column" gap="400">
@@ -55,7 +55,7 @@ function VerificationUnexpected({ message, onClose }: VerificationUnexpectedProp
   );
 }
 
-function VerificationWaitAccept() {
+export function VerificationWaitAccept() {
   const { t } = useTranslation();
   return (
     <Box direction="Column" gap="400">
@@ -68,7 +68,7 @@ function VerificationWaitAccept() {
 type VerificationAcceptProps = {
   onAccept: () => Promise<void>;
 };
-function VerificationAccept({ onAccept }: VerificationAcceptProps) {
+export function VerificationAccept({ onAccept }: VerificationAcceptProps) {
   const { t } = useTranslation();
   const [acceptState, accept] = useAsyncCallback(onAccept);
 
@@ -90,7 +90,7 @@ function VerificationAccept({ onAccept }: VerificationAcceptProps) {
   );
 }
 
-function VerificationWaitStart() {
+export function VerificationWaitStart() {
   const { t } = useTranslation();
   return (
     <Box direction="Column" gap="400">
@@ -116,9 +116,15 @@ function AutoVerificationStart({ onStart }: VerificationStartProps) {
   );
 }
 
-function CompareEmoji({ sasData }: { sasData: ShowSasCallbacks }) {
+type EmojiComparisonProps = {
+  emojis: ReadonlyArray<readonly [string, string]>;
+  onConfirm: () => Promise<unknown>;
+  onMismatch: () => void;
+};
+/** The emojis of a SAS verification with the "they match" and "do not match" buttons. */
+export function EmojiComparison({ emojis, onConfirm, onMismatch }: EmojiComparisonProps) {
   const { t } = useTranslation();
-  const [confirmState, confirm] = useAsyncCallback(useCallback(() => sasData.confirm(), [sasData]));
+  const [confirmState, confirm] = useAsyncCallback(onConfirm);
 
   const confirming =
     confirmState.status === AsyncStatus.Loading || confirmState.status === AsyncStatus.Success;
@@ -136,7 +142,7 @@ function CompareEmoji({ sasData }: { sasData: ShowSasCallbacks }) {
         wrap="Wrap"
         justifyContent="Center"
       >
-        {sasData.sas.emoji?.map(([emoji, name], index) => (
+        {emojis.map(([emoji, name], index) => (
           <Box
             // eslint-disable-next-line react/no-array-index-key
             key={`${emoji}${name}${index}`}
@@ -165,13 +171,25 @@ function CompareEmoji({ sasData }: { sasData: ShowSasCallbacks }) {
           className={sheetCss.Pill}
           variant="Primary"
           fill="Soft"
-          onClick={() => sasData.mismatch()}
+          onClick={onMismatch}
           disabled={confirming}
         >
           <Text size="B400">{t('common.deviceVerification.doNotMatch')}</Text>
         </Button>
       </Box>
     </Box>
+  );
+}
+
+function CompareEmoji({ sasData }: { sasData: ShowSasCallbacks }) {
+  const confirm = useCallback(() => sasData.confirm(), [sasData]);
+  const mismatch = useCallback(() => sasData.mismatch(), [sasData]);
+  return (
+    <EmojiComparison
+      emojis={(sasData.sas.emoji ?? []) as ReadonlyArray<readonly [string, string]>}
+      onConfirm={confirm}
+      onMismatch={mismatch}
+    />
   );
 }
 
@@ -204,7 +222,7 @@ function SasVerification({ verifier, onCancel }: SasVerificationProps) {
 type VerificationDoneProps = {
   onExit: () => void;
 };
-function VerificationDone({ onExit }: VerificationDoneProps) {
+export function VerificationDone({ onExit }: VerificationDoneProps) {
   const { t } = useTranslation();
   return (
     <Box direction="Column" gap="400">
@@ -221,7 +239,7 @@ function VerificationDone({ onExit }: VerificationDoneProps) {
 type VerificationCanceledProps = {
   onClose: () => void;
 };
-function VerificationCanceled({ onClose }: VerificationCanceledProps) {
+export function VerificationCanceled({ onClose }: VerificationCanceledProps) {
   const { t } = useTranslation();
   return (
     <Box direction="Column" gap="400">

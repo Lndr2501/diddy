@@ -12,11 +12,24 @@
  */
 import type { ICreateRoomOpts, IPushRules } from 'matrix-js-sdk';
 import { canInvoke, invoke } from '../app/plugins/tauri';
-import type { BackendReceiptType, BackendSyncDelta } from './backendSyncLoop';
+import type {
+  BackendPresenceState,
+  BackendPresenceUpdate,
+  BackendReceiptType,
+  BackendSyncDelta,
+} from './backendSyncLoop';
 import { runBackendSyncLoop } from './backendSyncLoop';
 import { asNativeError } from './nativeBackendError';
 
-export type { BackendReceiptType, BackendRoomEphemeral, BackendSyncDelta } from './backendSyncLoop';
+export type {
+  BackendPresenceState,
+  BackendPresenceUpdate,
+  BackendReceiptType,
+  BackendRoomEphemeral,
+  BackendSyncDelta,
+  BackendVerificationFlow,
+  BackendVerificationPhase,
+} from './backendSyncLoop';
 
 export type BackendSession = {
   userId: string;
@@ -734,3 +747,59 @@ export const backendSpaceHierarchy = (
       from: options.from ?? undefined,
     })
   );
+
+/**
+ * Sets the own presence (sidecar only): the sync loop announces it from then on and
+ * `PUT /presence/{user}/status` carries the optional status message.
+ */
+export const backendSetPresence = (
+  presence: BackendPresenceState,
+  statusMsg?: string
+): Promise<void> =>
+  withNativeError(invoke('backend_set_presence', { presence, ...(statusMsg ? { statusMsg } : {}) }));
+
+/** The presence of a user (`GET /presence/{user}/status`, sidecar only). */
+export const backendGetPresence = (userId: string): Promise<BackendPresenceUpdate> =>
+  withNativeError(invoke<BackendPresenceUpdate>('backend_get_presence', { userId }));
+
+/**
+ * Interactive verification of the own devices (sidecar only; progress arrives as `verification`
+ * entries of the sync deltas). `backendVerificationRequest` asks all own devices to verify this
+ * one, or just `deviceId`, and answers the flow ID.
+ */
+export const backendVerificationRequest = (deviceId?: string): Promise<{ flowId: string }> =>
+  withNativeError(
+    invoke<{ flowId: string }>('backend_verification_request', deviceId ? { deviceId } : {})
+  );
+
+/** Agrees to an incoming verification request. */
+export const backendVerificationAccept = (flowId: string): Promise<void> =>
+  withNativeError(invoke('backend_verification_accept', { flowId }));
+
+/** Starts the emoji flow once the other side answered the request (`ready`). */
+export const backendVerificationStartSas = (flowId: string): Promise<void> =>
+  withNativeError(invoke('backend_verification_start_sas', { flowId }));
+
+/** The emojis match on both devices. */
+export const backendVerificationConfirmSas = (flowId: string): Promise<void> =>
+  withNativeError(invoke('backend_verification_confirm_sas', { flowId }));
+
+/** Ends a verification; `mismatch` tells the other side that the emojis differed. */
+export const backendVerificationCancel = (flowId: string, mismatch = false): Promise<void> =>
+  withNativeError(invoke('backend_verification_cancel', { flowId, ...(mismatch ? { mismatch } : {}) }));
+
+/** Every room key of this device as the JSON list `exportRoomKeysAsJson` makes (sidecar only). */
+export const backendExportRoomKeys = (): Promise<{ keys: string }> =>
+  withNativeError(invoke<{ keys: string }>('backend_export_room_keys'));
+
+/** Imports a JSON list of room keys (sidecar only). */
+export const backendImportRoomKeys = (keys: string): Promise<void> =>
+  withNativeError(invoke('backend_import_room_keys', { keys }));
+
+/** Drops the SDK's caches (timelines, media); the session and the crypto store stay (sidecar only). */
+export const backendClearCache = (): Promise<void> =>
+  withNativeError(invoke('backend_clear_cache'));
+
+/** The access token of the running session (sidecar only). */
+export const backendAccessToken = (): Promise<{ accessToken: string }> =>
+  withNativeError(invoke<{ accessToken: string }>('backend_access_token'));
