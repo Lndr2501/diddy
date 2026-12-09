@@ -1,0 +1,1 @@
+No changes to the Android app. On desktop there is now an experimental Rust backend for Linux and Windows.
