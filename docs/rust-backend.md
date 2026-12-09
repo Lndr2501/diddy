@@ -932,9 +932,35 @@ Fehlertext zurück):
 | `backend_delayed_events_list`, `backend_send_delayed_event`, `backend_update_delayed_event` | „Später senden" auf dem Server (MSC4140); lokal geplante Nachrichten laufen schon | `{roomId, eventType, content, delayMs}` → `{delayId}` |
 | `backend_set_room_alias`, `backend_delete_room_alias`, `backend_get_room_visibility`, `backend_set_room_visibility`, `backend_upgrade_room` | Raum-Adressen, Verzeichnis-Sichtbarkeit, Raum-Upgrade in den Einstellungen | je Matrix-Endpunkt |
 | `backend_notifications` | Posteingang → Benachrichtigungen (`GET /notifications` mit Entschlüsselung); Vertrag in `cinny/src/client/nativeInboxNotifications.ts` | `{from?, only?}` → `{notifications[], nextToken}` |
-| `backend_set_push_rule_actions`, `backend_put_push_rule`, `backend_delete_push_rule` | Einstellungen → Benachrichtigungen (Alle Nachrichten, Erwähnungen, Stichwörter); Vertrag in `cinny/src/client/nativePushRules.ts` | `{kind, ruleId, actions}`, `{kind, rule}`, `{kind, ruleId}` → `void` |
-| `backend_threepids` | Einstellungen → Konto (E-Mail-Adressen, nur lesen) und E-Mail-Benachrichtigung; Vertrag in `cinny/src/client/nativeThreePids.ts` | `{}` → `{threepids: [{medium, address, validatedAt?, addedAt?}]}` (`GET /account/3pid`) |
-| `backend_pushers`, `backend_set_pusher` | E-Mail-Benachrichtigung an/aus | `{}` → `{pushers[]}` (`GET /pushers`); `{pusher}` → `void` (`POST /pushers/set`, `kind: null` entfernt) |
 | `backend_export_room_keys`, `backend_import_room_keys` | Einstellungen → Geräte → Lokale Sicherung (die Datei wird passwortgeschützt in der Oberfläche gebaut); Vertrag in `cinny/src/client/nativeRoomKeys.ts` | `{}` → `{keys: string}` (JSON wie `exportRoomKeysAsJson`); `{keys}` → `void` |
 | `backend_clear_cache` | Einstellungen → Über → Cache leeren und neu laden (Räume, Zeitleisten, Medien; die Anmeldung bleibt) | `{}` → `void` |
-| `backend_access_token`, `backend_account_data_types` | Einstellungen → Entwicklerwerkzeuge (Zugriffstoken kopieren, alle Account-Data-Typen listen); Vertrag in `cinny/src/client/nativeDeveloper.ts` | `{}` → `{accessToken}`; `{}` → `{types: string[]}` |
+| `backend_access_token` | Einstellungen → Entwicklerwerkzeuge (Zugriffstoken kopieren); Vertrag in `cinny/src/client/nativeDeveloper.ts` | `{}` → `{accessToken}` |
+
+## Kontoeinstellungen: Push-Regeln, Kontakte, Pusher, Account-Data-Typen
+
+Code in `rust-core/src/account_settings.rs`, Tests in `account_settings_tests.rs` (Fake-Homeserver). Alle Befehle gehen
+direkt an die Matrix-Endpunkte, funktionieren also schon vor dem ersten Sync; ein Fehler des Servers bleibt mit
+`[Status / errcode]` im Text.
+
+| Befehl | Anfrage → Antwort | Endpunkt |
+|---|---|---|
+| `backend_set_push_rule_actions` | `{kind, ruleId, actions}` → `null` | `PUT /pushrules/global/{kind}/{ruleId}/actions` (Standardregeln, die das Konto noch nicht gespeichert hat, legt der Server an) |
+| `backend_put_push_rule` | `{kind, rule}` → `null`; `rule` = `{rule_id, enabled?, pattern?, conditions?, actions}` | `PUT /pushrules/global/{kind}/{ruleId}`, danach `…/enabled`, wenn `enabled` gesetzt ist (ein PUT schaltet eine abgeschaltete Regel nicht wieder ein) |
+| `backend_delete_push_rule` | `{kind, ruleId}` → `null` | `DELETE …`; eine schon fehlende Regel (`M_NOT_FOUND`) zählt als entfernt |
+| `backend_threepids` | `{}` → `{threepids: [{medium, address, validatedAt, addedAt}]}` (Millisekunden) | `GET /account/3pid` (nur lesen, wie die JS-Oberfläche) |
+| `backend_pushers` | `{}` → `{pushers: […]}` im Matrix-Format (`pushkey`, `app_id`, `kind`, `data`, …) | `GET /pushers` |
+| `backend_set_pusher` | `{pusher}` → `null`; `kind: null` (oder fehlend) entfernt den Pusher mit `pushkey` + `app_id` | `POST /pushers/set` |
+| `backend_account_data_types` | `{}` → `{types: string[]}` (sortiert, ohne Doppelte) | ein erster `GET /sync` ohne `since`, Filter ohne Räume und Präsenz, `set_presence=offline` |
+
+- `kind` ist `override`, `underride`, `sender`, `room` oder `content`; alles andere, eine leere Regel-ID, ein
+  `content`-Regel ohne `pattern` und `room`/`sender`-Regeln mit ungültiger Raum- bzw. Benutzer-ID lehnt der Sidecar
+  ab, ohne das Netz zu berühren. `default` im Regelkörper wird nicht weitergegeben (der Server entscheidet).
+- Die Schreibzugriffe auf Regeln teilen sich die Sperre mit `backend_set_room_notification_mode`, laufen also nie
+  gleichzeitig.
+- Ein Pusher braucht `pushkey` und `app_id`; fehlende Anzeigenamen gehen als leere Zeichenkette, `lang` als `en`,
+  `data` als `{}` raus. `http`-Pusher brauchen `data.url`. Die Argumente von `backend_set_pusher` stehen nie im
+  Fehlertext (der Push-Schlüssel eines E-Mail-Pushers ist die Adresse).
+- Warum ein Sync für die Typen: Der SDK-Speicher kann Account-Data-Ereignisse nicht auflisten, und die Matrix-API hat
+  keinen Listen-Endpunkt. Der Sync liest nur die Account-Daten und berührt die Sync-Position des Backends nicht.
+- Nicht eingebaut: `backend_set_push_rule_enabled` (die Oberfläche schaltet Regeln über Aktionen, nicht über `enabled`),
+  E-Mail-Adressen hinzufügen/entfernen (die native Oberfläche liest nur).
