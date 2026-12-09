@@ -25,13 +25,19 @@ import {
   TooltipProvider,
   toRem,
 } from 'folds';
+import { useTranslation } from 'react-i18next';
 import * as css from './CallPanel.css';
 import { CallEmbed, useCallControlState, useScreenShareAudio } from '../../plugins/call';
+import type { NativeCallEmbed } from '../../plugins/call/NativeCallEmbed';
 import { callEmbedAtom } from '../../state/callEmbed';
 import { callPanelCountAtom } from '../../state/callPanel';
 import { useCallJoined } from '../../hooks/useCallEmbed';
 import { useCallLatency } from '../../hooks/useCallLatency';
 import { useCallMembers, useCallSession } from '../../hooks/useCall';
+import { useNativeCall, useNativeCallMembers } from '../../hooks/useNativeCall';
+import { useNativeRoomListState } from '../../hooks/useNativeRoomList';
+import { roomDisplayName } from '../../../client/nativeRoomListStore';
+import type { NativeSession } from '../../../client/nativeSession';
 import { useRoomName } from '../../hooks/useRoomMeta';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
@@ -39,7 +45,6 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { AsyncStatus, useAsyncCallback, ignoreRejection } from '../../hooks/useAsyncCallback';
 import { SoundboardMenu } from '../../features/call/Soundboard';
 import { MyInstantsImport } from '../../features/call/MyInstantsImport';
-import { useTranslation } from 'react-i18next';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { E2eeKeys, watchE2eeKeys } from '../../plugins/call/e2eeWatch';
 import { callEncryption, callEncryptionLabel } from '../../plugins/call/callEncryption';
@@ -107,12 +112,18 @@ function SignalBars({ latency }: { latency?: number }) {
 }
 
 type CallEncryptionBadgeProps = {
-  callEmbed: CallEmbed;
+  callEmbed: Pick<CallEmbed, 'iframe' | 'encrypted'>;
   members: ReadonlyArray<{ sender?: string; deviceId?: string }>;
+  ownUserId: string;
+  ownDeviceId: string;
 };
 /** The call's lock: end-to-end encrypted or not, and whether everyone's media key has arrived. */
-function CallEncryptionBadge({ callEmbed, members }: CallEncryptionBadgeProps) {
-  const mx = useMatrixClient();
+function CallEncryptionBadge({
+  callEmbed,
+  members,
+  ownUserId,
+  ownDeviceId,
+}: CallEncryptionBadgeProps) {
   const [keys, setKeys] = useState<E2eeKeys>({ livekit: false, keyed: new Set() });
   useEffect(() => {
     const win = callEmbed.iframe.contentWindow;
@@ -122,8 +133,8 @@ function CallEncryptionBadge({ callEmbed, members }: CallEncryptionBadgeProps) {
   const state = callEncryption({
     encrypted: callEmbed.encrypted,
     members,
-    ownUserId: mx.getSafeUserId(),
-    ownDeviceId: mx.getDeviceId() ?? '',
+    ownUserId,
+    ownDeviceId,
     livekit: keys.livekit,
     keyed: keys.keyed,
   });
@@ -203,20 +214,32 @@ const bindRefs =
     else tooltipRef.current = el;
   };
 
-type ActiveCallPanelProps = {
-  callEmbed: CallEmbed;
+type CallPanelEmbedLike = Pick<CallEmbed, 'iframe' | 'encrypted' | 'control' | 'hangup'>;
+
+type CallPanelCardProps = {
+  callEmbed: CallPanelEmbedLike;
+  roomId: string;
+  roomName: string;
+  members: ReadonlyArray<{ sender?: string; deviceId?: string; userId?: string }>;
+  ownUserId: string;
+  ownDeviceId: string;
+  onHangup: () => Promise<unknown>;
 };
-function ActiveCallPanel({ callEmbed }: ActiveCallPanelProps) {
+function CallPanelCard({
+  callEmbed,
+  roomId,
+  roomName,
+  members,
+  ownUserId,
+  ownDeviceId,
+  onHangup,
+}: CallPanelCardProps) {
   const { t } = useTranslation();
-  const { room } = callEmbed;
   const latency = useCallLatency(callEmbed);
-  const roomName = useRoomName(room);
-  const callSession = useCallSession(room);
-  const callMembers = useCallMembers(callSession);
   // One person with two devices is still one participant.
   const participantCount = useMemo(
-    () => new Set(callMembers.map((m) => m.userId)).size,
-    [callMembers]
+    () => new Set(members.map((m) => m.userId ?? m.sender).filter(Boolean)).size,
+    [members]
   );
   // Mute and deafen live in the user panel right below (issue #94), so this row only carries
   // controls that have no other home: screen share, camera, soundboard, more, leave.
@@ -224,7 +247,7 @@ function ActiveCallPanel({ callEmbed }: ActiveCallPanelProps) {
   const streamAudio = useScreenShareAudio();
   const { navigateRoom } = useRoomNavigate();
   const selectedRoom = useSelectedRoom();
-  const inCallRoom = selectedRoom === room.roomId;
+  const inCallRoom = selectedRoom === roomId;
 
   // Tell the desktop call bar that the sidebar now carries the controls.
   const setPanelCount = useSetAtom(callPanelCountAtom);
@@ -236,13 +259,11 @@ function ActiveCallPanel({ callEmbed }: ActiveCallPanelProps) {
   const [videoState, toggleVideo] = useAsyncCallback(
     useCallback(() => callEmbed.control.toggleVideo(), [callEmbed])
   );
-  const [hangupState, hangup] = useAsyncCallback(
-    useCallback(() => callEmbed.hangup(), [callEmbed])
-  );
+  const [hangupState, hangup] = useAsyncCallback(onHangup);
   const exiting =
     hangupState.status === AsyncStatus.Loading || hangupState.status === AsyncStatus.Success;
 
-  const openCallRoom = () => navigateRoom(room.roomId);
+  const openCallRoom = () => navigateRoom(roomId);
 
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const soundboardButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -363,7 +384,12 @@ function ActiveCallPanel({ callEmbed }: ActiveCallPanelProps) {
             {t('call.panel.connectedTo', { roomName })}
           </Text>
         </button>
-        <CallEncryptionBadge callEmbed={callEmbed} members={callMembers} />
+        <CallEncryptionBadge
+          callEmbed={callEmbed}
+          members={members}
+          ownUserId={ownUserId}
+          ownDeviceId={ownDeviceId}
+        />
         <span
           className={css.CallPanelCount}
           role="img"
@@ -503,16 +529,84 @@ function ActiveCallPanel({ callEmbed }: ActiveCallPanelProps) {
   );
 }
 
+type ActiveCallPanelProps = {
+  callEmbed: CallEmbed;
+};
+function ActiveCallPanel({ callEmbed }: ActiveCallPanelProps) {
+  const mx = useMatrixClient();
+  const { room } = callEmbed;
+  const roomName = useRoomName(room);
+  const callSession = useCallSession(room);
+  const callMembers = useCallMembers(callSession);
+  const handleHangup = useCallback(() => callEmbed.hangup(), [callEmbed]);
+
+  return (
+    <CallPanelCard
+      callEmbed={callEmbed}
+      roomId={room.roomId}
+      roomName={roomName}
+      members={callMembers}
+      ownUserId={mx.getSafeUserId()}
+      ownDeviceId={mx.getDeviceId() ?? ''}
+      onHangup={handleHangup}
+    />
+  );
+}
+
 function JoinedCallPanel({ callEmbed }: ActiveCallPanelProps) {
   const joined = useCallJoined(callEmbed);
   if (!joined) return null;
   return <ActiveCallPanel callEmbed={callEmbed} />;
 }
 
+type NativeActiveCallPanelProps = {
+  callEmbed: NativeCallEmbed;
+  session: NativeSession;
+  onLeave: () => void;
+};
+function NativeActiveCallPanel({ callEmbed, session, onLeave }: NativeActiveCallPanelProps) {
+  const rooms = useNativeRoomListState();
+  const room = rooms?.roomsById[callEmbed.roomId];
+  const roomName = room ? roomDisplayName(room) : callEmbed.roomId;
+  const nativeMembers = useNativeCallMembers(session, callEmbed.roomId);
+  const members = useMemo(
+    () =>
+      nativeMembers.map((m) => ({
+        userId: m.userId,
+        sender: m.userId,
+        deviceId: m.deviceId,
+      })),
+    [nativeMembers]
+  );
+  const identity = session.identity();
+  const handleHangup = useCallback(async () => {
+    callEmbed.hangup().catch(() => undefined);
+    onLeave();
+  }, [callEmbed, onLeave]);
+
+  return (
+    <CallPanelCard
+      callEmbed={callEmbed}
+      roomId={callEmbed.roomId}
+      roomName={roomName}
+      members={members}
+      ownUserId={identity?.userId ?? ''}
+      ownDeviceId={identity?.deviceId ?? ''}
+      onHangup={handleHangup}
+    />
+  );
+}
+
+function JoinedNativeCallPanel({ callEmbed, session, onLeave }: NativeActiveCallPanelProps) {
+  const joined = useCallJoined(callEmbed);
+  if (!joined) return null;
+  return <NativeActiveCallPanel callEmbed={callEmbed} session={session} onLeave={onLeave} />;
+}
+
 // A fresh key per call, so the joined state of an earlier call never carries over.
-const embedKeys = new WeakMap<CallEmbed, number>();
+const embedKeys = new WeakMap<object, number>();
 let nextEmbedKey = 0;
-const getEmbedKey = (embed: CallEmbed): number => {
+const getEmbedKey = (embed: object): number => {
   let key = embedKeys.get(embed);
   if (key === undefined) {
     nextEmbedKey += 1;
@@ -528,8 +622,20 @@ const getEmbedKey = (embed: CallEmbed): number => {
  */
 export function CallPanel() {
   const callEmbed = useAtomValue(callEmbedAtom);
+  const nativeCall = useNativeCall();
   const screenSize = useScreenSizeContext();
 
-  if (!callEmbed || screenSize !== ScreenSize.Desktop) return null;
+  if (screenSize !== ScreenSize.Desktop) return null;
+  if (nativeCall?.embed) {
+    return (
+      <JoinedNativeCallPanel
+        key={getEmbedKey(nativeCall.embed)}
+        callEmbed={nativeCall.embed}
+        session={nativeCall.session}
+        onLeave={nativeCall.leave}
+      />
+    );
+  }
+  if (!callEmbed) return null;
   return <JoinedCallPanel key={getEmbedKey(callEmbed)} callEmbed={callEmbed} />;
 }

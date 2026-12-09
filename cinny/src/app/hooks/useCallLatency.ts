@@ -5,7 +5,7 @@ import { measureRoundTripMs } from '../plugins/call/streamStats';
 const POLL_MS = 3000;
 
 /** Real round-trip time (ms) to the call server, refreshed every few seconds. */
-export const useCallLatency = (callEmbed: CallEmbed): number | undefined => {
+export const useCallLatency = (callEmbed: Pick<CallEmbed, 'iframe'>): number | undefined => {
   const [latency, setLatency] = useState<number>();
 
   useEffect(() => {

@@ -7,8 +7,9 @@
  */
 import { useEffect, useRef } from 'react';
 import { useAtomValue } from 'jotai';
-import { useMatrixClient } from '../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../hooks/useMatrixClient';
 import { useCallJoined } from '../hooks/useCallEmbed';
+import { useNativeCall } from '../hooks/useNativeCall';
 import { callEmbedAtom } from '../state/callEmbed';
 import { CallControlEvent } from '../plugins/call/CallControl';
 import { controlCompanion, getCompanion, useCompanion } from '../plugins/call/companion';
@@ -41,8 +42,10 @@ const phoneMicrophone = (): boolean => {
 };
 
 export function PushToTalkSync() {
-  const mx = useMatrixClient();
-  const callEmbed = useAtomValue(callEmbedAtom);
+  const mx = useMatrixClientOptional();
+  const jsCallEmbed = useAtomValue(callEmbedAtom);
+  const nativeCall = useNativeCall();
+  const callEmbed = nativeCall?.embed ?? jsCallEmbed;
   const joined = useCallJoined(callEmbed);
   const prefs = usePushToTalkPrefs();
   const agentTalking = useOwnAgentTalking();
@@ -88,7 +91,7 @@ export function PushToTalkSync() {
       });
     const apply = () => {
       const wanted = machine.isOpen;
-      if (phoneMicrophone()) {
+      if (mx && phoneMicrophone()) {
         // the computer's own microphone stays off while the iPhone's is used (CompanionSync)
         if (getCompanion().phone?.microphone !== wanted) controlCompanion(mx, { microphone: wanted });
       } else {

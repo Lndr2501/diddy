@@ -19,6 +19,7 @@ import {
   RectCords,
   Text,
 } from 'folds';
+import { useTranslation } from 'react-i18next';
 import * as css from './UserPanel.css';
 import { UserAvatar } from '../user-avatar';
 import { StatusIcon } from '../presence/StatusIcon';
@@ -45,13 +46,12 @@ import { ConnectionOverview } from '../connection-recovery/ConnectionRecovery';
 import { getConnectionProfile, recordAccount, visibleHomeserver } from '../../plugins/connections';
 import { openIntro } from '../../plugins/diddy/intro';
 import { nextMenuIndex } from '../../utils/menuKeys';
-import { useTranslation } from 'react-i18next';
 
 type ActiveCallButtonsProps = {
-  callEmbed: CallEmbed;
+  callEmbed: Pick<CallEmbed, 'control' | 'call' | 'joined'>;
 };
 // Wired to the running call. Only mounted while a call embed exists.
-function ActiveCallButtons({ callEmbed }: ActiveCallButtonsProps) {
+export function ActiveCallButtons({ callEmbed }: ActiveCallButtonsProps) {
   const { t } = useTranslation();
   const { microphone, sound } = useCallControlState(callEmbed.control);
   const joined = useCallJoined(callEmbed);
@@ -166,7 +166,7 @@ type StatusOptionsProps = {
  * Native-like status list (#21): it opens with the current status focused and arrow keys /
  * Home / End move through it. Escape is handled by the account menu itself.
  */
-function StatusOptions({ status, onSelect }: StatusOptionsProps) {
+export function StatusOptions({ status, onSelect }: StatusOptionsProps) {
   const { t } = useTranslation();
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
