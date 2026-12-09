@@ -590,3 +590,38 @@ export const backendBan = (roomId: string, userId: string, reason?: string): Pro
 
 export const backendUnban = (roomId: string, userId: string, reason?: string): Promise<void> =>
   withNativeError(invoke('backend_unban', { roomId, userId, reason }));
+
+/** One notification entry from the server's `/notifications` endpoint, decrypted by the SDK. */
+export type BackendNotification = {
+  roomId: string;
+  read: boolean;
+  ts: number;
+  actions: unknown[];
+  event: BackendMessage;
+  /** Optional raw content for non-text events (e.g. polls, room tombstones). */
+  content?: Record<string, unknown>;
+};
+
+export type BackendNotificationsPage = {
+  notifications: BackendNotification[];
+  /** Pass back as `from` for the next page; `null` when there are no more pages. */
+  nextToken: string | null;
+};
+
+export type BackendNotificationsOptions = {
+  from?: string | null;
+  limit?: number;
+  only?: 'highlight';
+};
+
+/** Paginated server notifications (`GET /_matrix/client/v3/notifications`), sidecar only. */
+export const backendNotifications = (
+  options: BackendNotificationsOptions = {}
+): Promise<BackendNotificationsPage> =>
+  withNativeError(
+    invoke('backend_notifications', {
+      from: options.from ?? undefined,
+      limit: options.limit,
+      only: options.only,
+    })
+  );
