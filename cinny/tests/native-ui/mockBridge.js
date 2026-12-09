@@ -27,6 +27,7 @@
     'backend_ban', 'backend_unban', 'backend_room_event', 'backend_notifications',
     'backend_space_hierarchy', 'backend_rename_device', 'backend_delete_devices',
     'backend_set_push_rule_actions', 'backend_put_push_rule', 'backend_delete_push_rule',
+    'backend_threepids', 'backend_pushers', 'backend_set_pusher', 'backend_clear_cache',
   ];
 
   const room = (roomId, name, extra) => ({
@@ -81,6 +82,9 @@
   const pinnedByRoom = {
     '!dev:test.local': ['$e6'],
   };
+  // contact details and pushers (the Matrix shapes of GET /account/3pid and GET /pushers)
+  let threepids = [{ medium: 'email', address: 'luis@test.local', validatedAt: now, addedAt: now }];
+  let pushers = [];
   let devices = [
     { deviceId: 'MOCKDEV', displayName: 'Diddy', verified: true, lastSeenTs: now, lastSeenIp: '127.0.0.1', isCurrent: true },
     { deviceId: 'OTHER', displayName: 'Phone', verified: false, lastSeenTs: now - 1e8, lastSeenIp: null, isCurrent: false },
@@ -200,6 +204,16 @@
     },
     backend_delete_push_rule: (a) => {
       pushRules.global[a.kind] = (pushRules.global[a.kind] || []).filter((r) => r.rule_id !== a.ruleId);
+      return null;
+    },
+    backend_clear_cache: () => null,
+    backend_threepids: () => ({ threepids: JSON.parse(JSON.stringify(threepids)) }),
+    backend_pushers: () => ({ pushers: JSON.parse(JSON.stringify(pushers)) }),
+    // kind null removes the pusher of that address (POST /pushers/set)
+    backend_set_pusher: (a) => {
+      const p = a.pusher;
+      const others = pushers.filter((x) => !(x.pushkey === p.pushkey && x.app_id === p.app_id));
+      pushers = p.kind === null ? others : [...others, p];
       return null;
     },
     backend_set_room_notification_mode: (a) => {

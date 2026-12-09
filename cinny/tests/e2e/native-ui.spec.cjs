@@ -508,4 +508,27 @@ test.describe('native shell (Rust backend) UI', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });
+  test('settings: email notification switch and contact information work natively', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('Notifications', { exact: true }).first().click();
+    await page.waitForTimeout(400);
+    await expect(dialog.getByText(/luis@test\.local/)).toBeVisible();
+    // the switch that follows the "Email Notification" title
+    const emailSwitch = dialog.locator('xpath=.//p[normalize-space()="Email Notification"]/following::*[@role="switch"][1]');
+    await expect(emailSwitch).toBeVisible();
+    await healthy('email notification row');
+    // on: the email pusher is set, the switch follows the stored state
+    await emailSwitch.click({ force: true });
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.calls.filter((c) => c === 'backend_set_pusher').length))
+      .toBeGreaterThanOrEqual(1);
+    await healthy('email notification on');
+    await dialog.getByRole('button', { name: 'Account', exact: true }).click();
+    await page.waitForTimeout(400);
+    await expect(dialog.getByText('luis@test.local', { exact: true })).toBeVisible();
+    await healthy('contact information');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
 });

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, Switch, Button, color, Spinner } from 'folds';
 import { IPusherRequest } from 'matrix-js-sdk';
+import { useTranslation } from 'react-i18next';
 import { InsetGroup, InsetRow, InsetSection } from '../inset-list';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
@@ -9,7 +10,7 @@ import { useEmailNotifications } from '../../../hooks/useEmailNotifications';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { useNativeSession } from '../../../hooks/useMatrixSession';
-import { useTranslation } from 'react-i18next';
+import { NativeEmailNotification } from './NativeEmailNotification';
 
 function EmailNotification() {
   const { t } = useTranslation();
@@ -172,10 +173,7 @@ export function SystemNotification() {
           }
         />
         {nativeSession ? (
-          <InsetRow
-            title={t('settings.systemNotification.emailNotification')}
-            description="Email notification pushers are not yet supported on the native backend."
-          />
+          <NativeEmailNotification session={nativeSession} />
         ) : (
           <EmailNotification />
         )}

@@ -1,28 +1,37 @@
 import React, { FormEventHandler, useCallback, useEffect, useState } from 'react';
 import { Box, Button, color, Icon, Icons, Spinner, Text, toRem } from 'folds';
 import FileSaver from 'file-saver';
+import { useTranslation } from 'react-i18next';
 import { SettingTile } from '../../../components/setting-tile';
 import { InsetGroup, InsetItem, InsetSection } from '../inset-list';
 import { PasswordInput } from '../../../components/password-input';
 import { ConfirmPasswordMatch } from '../../../components/ConfirmPasswordMatch';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import { exportNativeRoomKeysJson, importNativeRoomKeysJson } from '../../../../client/nativeRoomKeys';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { decryptMegolmKeyFile, encryptMegolmKeyFile } from '../../../../util/cryptE2ERoomKeys';
 import { useAlive } from '../../../hooks/useAlive';
 import { useFilePicker } from '../../../hooks/useFilePicker';
-import { useTranslation } from 'react-i18next';
 
 function ExportKeys() {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  // the native shell has no matrix-js-sdk client: its keys come from the sidecar
+  const mx = useMatrixClientOptional();
+  const nativeSession = useNativeSession();
   const alive = useAlive();
 
   const [exportState, exportKeys] = useAsyncCallback<void, Error, [string]>(
     useCallback(
       async (password) => {
-        const crypto = mx.getCrypto();
-        if (!crypto) throw new Error('Unexpected Error! Crypto module not found!');
-        const keysJSON = await crypto.exportRoomKeysAsJson();
+        let keysJSON: string;
+        if (nativeSession) {
+          keysJSON = await exportNativeRoomKeysJson(nativeSession);
+        } else {
+          const crypto = mx?.getCrypto();
+          if (!crypto) throw new Error('Unexpected Error! Crypto module not found!');
+          keysJSON = await crypto.exportRoomKeysAsJson();
+        }
 
         const encKeys = await encryptMegolmKeyFile(keysJSON, password);
 
@@ -31,7 +40,7 @@ function ExportKeys() {
         });
         FileSaver.saveAs(blob, 'diddy-keys.txt');
       },
-      [mx]
+      [mx, nativeSession]
     )
   );
 
@@ -163,21 +172,25 @@ type ImportKeysProps = {
 };
 function ImportKeys({ file, onDone }: ImportKeysProps) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const mx = useMatrixClientOptional();
+  const nativeSession = useNativeSession();
   const alive = useAlive();
 
   const [decryptState, decryptFile] = useAsyncCallback<void, Error, [string]>(
     useCallback(
       async (password) => {
-        const crypto = mx.getCrypto();
-        if (!crypto) throw new Error('Unexpected Error! Crypto module not found!');
-
         const arrayBuffer = await file.arrayBuffer();
         const keys = await decryptMegolmKeyFile(arrayBuffer, password);
 
+        if (nativeSession) {
+          await importNativeRoomKeysJson(nativeSession, keys);
+          return;
+        }
+        const crypto = mx?.getCrypto();
+        if (!crypto) throw new Error('Unexpected Error! Crypto module not found!');
         await crypto.importRoomKeysAsJson(keys);
       },
-      [file, mx]
+      [file, mx, nativeSession]
     )
   );
 
