@@ -3,6 +3,7 @@ import { Badge, Box, Button, Spinner, Text, color, config } from 'folds';
 import { useTranslation } from 'react-i18next';
 import type { NativeSession } from '../../../../client/nativeSession';
 import { NATIVE_UNSUPPORTED_NOTES } from '../../../../client/nativeAccountData';
+import { NativeOtherDevices } from './NativeOtherDevices';
 import { formatNativeError } from '../../../../client/nativeErrorText';
 import { useNativeEncryptionState } from '../../../hooks/useNativeAccountData';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -441,11 +442,7 @@ export function NativeDevices({ session, requestClose }: NativeDevicesProps) {
         </InsetGroup>
       </InsetSection>
 
-      <InsetSection title={t('settings.devices.otherDevices')}>
-        <InsetGroup>
-          <InsetRow description={NATIVE_UNSUPPORTED_NOTES.otherDevices} />
-        </InsetGroup>
-      </InsetSection>
+      <NativeOtherDevices session={session} />
 
       <InsetSection title={t('settings.localBackup.localBackup')}>
         <InsetGroup>

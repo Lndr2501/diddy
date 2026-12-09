@@ -15,7 +15,7 @@ import { NotificationModeSwitcher } from './NotificationModeSwitcher';
 import { AsyncStatus, useAsyncCallback, ignoreRejection } from '../../../hooks/useAsyncCallback';
 import { useTranslation } from 'react-i18next';
 
-const NOTIFY_MODE_OPS: NotificationModeOptions = {
+export const NOTIFY_MODE_OPS: NotificationModeOptions = {
   highlight: true,
 };
 
