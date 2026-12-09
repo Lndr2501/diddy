@@ -32,6 +32,11 @@ import {
   NativeRoomJoinRulesSection,
   NativeRoomProfileSection,
 } from '../room-settings/NativeRoomSettings';
+import {
+  NativeRoomAddressesSection,
+  NativeRoomPublishSection,
+  NativeRoomUpgradeSection,
+} from '../room-settings/NativeRoomAddresses';
 import { usePermissionGroups as useSpacePermissionGroups } from './permissions/usePermissionItems';
 import { SpaceSettingsPage } from '../../state/spaceSettings';
 import { copyToClipboard } from '../../utils/dom';
@@ -138,6 +143,33 @@ export function NativeSpaceSettings({
             permissions={permissions}
             myUserId={myUserId}
             onUpdated={refresh}
+          />
+          <NativeRoomPublishSection
+            session={session}
+            snapshot={snapshot}
+            permissions={permissions}
+            myUserId={myUserId}
+          />
+        </Box>
+        <Box direction="Column" gap="100">
+          <Text size="L400">Addresses</Text>
+          <NativeRoomAddressesSection
+            session={session}
+            snapshot={snapshot}
+            permissions={permissions}
+            myUserId={myUserId}
+            onUpdated={refresh}
+          />
+        </Box>
+        <Box direction="Column" gap="100">
+          <Text size="L400">Advanced Options</Text>
+          <NativeRoomUpgradeSection
+            session={session}
+            snapshot={snapshot}
+            permissions={permissions}
+            myUserId={myUserId}
+            onUpdated={refresh}
+            requestClose={requestClose}
           />
         </Box>
       </Box>

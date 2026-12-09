@@ -90,6 +90,19 @@ const BACKEND_COMMANDS = Object.freeze([
   'backend_import_room_keys',
   'backend_clear_cache',
   'backend_access_token',
+  'backend_space_hierarchy',
+  'backend_notifications',
+  'backend_timestamp_to_event',
+  'backend_room_event',
+  'backend_delayed_events_list',
+  'backend_send_delayed_event',
+  'backend_update_delayed_event',
+  'backend_room_aliases',
+  'backend_set_room_alias',
+  'backend_delete_room_alias',
+  'backend_get_room_visibility',
+  'backend_set_room_visibility',
+  'backend_upgrade_room',
 ]);
 // Keep structured sidecar errors intact when main forwards them across Electron IPC.
 class SidecarCommandError extends Error {

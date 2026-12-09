@@ -13,6 +13,7 @@ pub mod media;
 mod maintenance;
 mod moderation;
 mod presence;
+mod room_tools;
 pub mod rtc;
 mod room_keys;
 pub mod protocol;

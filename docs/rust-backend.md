@@ -915,6 +915,44 @@ Pausiert auf Wunsch. Die Kommandos laufen gegen einen echten Homeserver
 Electron-Strategie entscheiden (Sidecar/NAPI vs. JS-Backend behalf),
 2) dann Stufe-2-Facade inkl. Element-Call-Abhängigkeiten.
 
+## Räume, Spaces und Benachrichtigungen (Sidecar)
+
+`rust-core/src/room_tools.rs`, Tests in `rust-core/src/backend/tests/room_tools.rs` (gegen den
+`MockHomeserver`) und `backend_acceptance.rs` (nur CI, Synapse). Argument-Schlüssel camelCase wie überall.
+
+| Befehl | Anfrage → Antwort | Endpunkt |
+|---|---|---|
+| `backend_space_hierarchy` | `{roomId, limit?, maxDepth?, suggestedOnly?, from?}` → `{rooms[], nextBatch}`; Raum: `roomId, name, topic, avatarUrl, canonicalAlias, joinRule, roomType, numJoinedMembers, worldReadable, guestCanJoin, childrenState[]`. `childrenState`: `{type, stateKey, content, originServerTs}` (so liest es das TS) plus `via`, `order`, `suggested` oben. Ohne `maxDepth` alle Ebenen; `limit` 1–100 (Standard 50). | `GET /v1/rooms/{roomId}/hierarchy` |
+| `backend_notifications` | `{from?, only?: "highlight", limit?}` → `{notifications: [{roomId, read, ts, actions, event, content}], nextToken}`. `event` hat die Form von `BackendMessage`; verschlüsselte Ereignisse entschlüsselt die SDK (Raum bekannt, Schlüssel da), sonst `utd: true`. `content` ist der Roh-Inhalt (Umfragen u. a.). | `GET /v3/notifications` |
+| `backend_timestamp_to_event` | `{roomId, ts, dir: "f"/"b"}` → `{eventId, ts}`. Kein Ereignis: Fehler mit `M_NOT_FOUND` (404); Server ohne den Endpunkt (< Matrix 1.6): typisierter Fehler `unsupported`. | `GET /v1/rooms/{roomId}/timestamp_to_event` |
+| `backend_room_event` | `{roomId, eventId}` → `BackendMessage` (entschlüsselt) oder `null`, wenn der Server es nicht (mehr) hat oder nicht herausgibt (404/403). Raum muss synchronisiert sein. | `GET /v3/rooms/{roomId}/event/{eventId}` |
+| `backend_delayed_events_list` | `{}` → `{events: [{delayId, roomId, eventType, stateKey, content, delayMs, runningSince, sendAt}]}`, früheste zuerst. Liest die Antwortformen von Synapse (`delayed_events`) und der MSC (`scheduled`). Verschlüsselte Ereignisse anderer Clients bleiben `m.room.encrypted`. | `GET /unstable/org.matrix.msc4140/delayed_events` |
+| `backend_send_delayed_event` | `{roomId, eventType, content, delayMs, stateKey?, txnId?}` → `{delayId}`. Mit `stateKey` (auch leer) ein Zustandsereignis. | `PUT …/send` / `…/state` mit `org.matrix.msc4140.delay` |
+| `backend_update_delayed_event` | `{delayId, action: "send"/"cancel"/"restart"}` → `void` | `POST /unstable/org.matrix.msc4140/delayed_events/{delayId}` |
+| `backend_room_aliases` | `{roomId}` → `{aliases[]}` (lokale Adressen) | `GET /v3/rooms/{roomId}/aliases` |
+| `backend_set_room_alias`, `backend_delete_room_alias` | `{roomId, alias}` → `void`; `{alias}` → `void`. Vergebene Adresse: Text enthält `[409 / M_ROOM_IN_USE]`. | `PUT/DELETE /v3/directory/room/{alias}` |
+| `backend_get_room_visibility`, `backend_set_room_visibility` | `{roomId}` → `{visibility: "public"/"private"}`; `{roomId, visibility}` → `void` | `GET/PUT /v3/directory/list/room/{roomId}` |
+| `backend_upgrade_room` | `{roomId, newVersion, additionalCreators?}` → `{replacementRoom}` | `POST /v3/rooms/{roomId}/upgrade` |
+
+**Verzögerte Ereignisse (MSC4140), Absicherungen.** Ein Server ohne MSC4140 ignoriert den Verzögerungs-Parameter und
+würde die Nachricht **sofort** senden. Darum prüfen alle drei Befehle zuerst `unstable_features`
+(`org.matrix.msc4140`) und antworten sonst den typisierten Fehler `{code: "unsupported", …}` (TS:
+`BackendErrorCode` `unsupported`, `formatNativeError`), ohne etwas gesendet zu haben. Für Nachrichten in
+**verschlüsselten Räumen** gilt dasselbe: die SDK kann ein Ereignis nicht vorab verschlüsseln, ohne es zu senden, und der
+Klartext darf nicht auf den Server — ebenfalls `unsupported`. (Der JS-Pfad verschlüsselt vorab; Zustandsereignisse wie
+Element Calls „Anruf verlassen" sind nie verschlüsselt und gehen immer durch.) Zu lange Verzögerung: Fehler mit
+`errcode: "M_MAX_DELAY_EXCEEDED"`, `status` und, wenn der Server sie nennt, `maxDelayMs`.
+`GET /delayed_events` hat in ruma keinen Typ; die Anfrage geht über den HTTP-Client der SDK mit dem Zugriffstoken
+(ohne automatische Token-Erneuerung).
+
+**Oberfläche.** Raum- und Space-Einstellungen → Allgemein haben nativ jetzt „In Verzeichnis veröffentlichen",
+„Adressen" (veröffentlichte und lokale, Haupt-Adresse setzen, veröffentlichen, löschen) und „Raum-Upgrade"
+(`cinny/src/app/features/room-settings/NativeRoomAddresses.tsx`, Logik in `cinny/src/client/nativeRoomAddresses.ts`,
+Klickstrecke in `tests/e2e/native-ui.spec.cjs`). Noch nicht angeschlossen: „Springen zu Zeit" über das geladene Fenster
+hinaus (`backendTimestampToEvent` in `rustBackend.ts` ist da; die Zeitleiste muss dafür um ein nicht geladenes
+Ereignis herum laden können) und „Später senden" auf dem Server (`backendDelayedEvents`, `backendSendDelayedEvent`,
+`backendUpdateDelayedEvent`; die lokal geplanten Nachrichten laufen weiter).
+
 ## Offene Sidecar-Befehle (Stand 2026-12-09)
 
 Die native Oberfläche (`cinny/src/app/pages/client/native/`) ist in TypeScript vollständig gegen den
@@ -924,12 +962,7 @@ Fehlertext zurück):
 
 | Befehl | Wofür | Anfrage → Antwort |
 |---|---|---|
-| `backend_timestamp_to_event` | „Springen zu Zeit" über das Rückwärtsfenster hinaus | `{roomId, ts, dir}` → `{eventId, ts}` |
-| `backend_room_event` | angeheftete Nachrichten außerhalb der geladenen Zeitleiste | `{roomId, eventId}` → `BackendMessage` |
-| `backend_space_hierarchy` | Auto-Beitritt in Spaces, Diddy-Optionen-Raum, Onboarding (die Lobby nutzt sie schon) | `{roomId, limit?, maxDepth?, suggestedOnly?, from?}` → `{rooms[], nextBatch}` |
-| `backend_delayed_events_list`, `backend_send_delayed_event`, `backend_update_delayed_event` | „Später senden" auf dem Server (MSC4140); lokal geplante Nachrichten laufen schon | `{roomId, eventType, content, delayMs}` → `{delayId}` |
-| `backend_set_room_alias`, `backend_delete_room_alias`, `backend_get_room_visibility`, `backend_set_room_visibility`, `backend_upgrade_room` | Raum-Adressen, Verzeichnis-Sichtbarkeit, Raum-Upgrade in den Einstellungen | je Matrix-Endpunkt |
-| `backend_notifications` | Posteingang → Benachrichtigungen (`GET /notifications` mit Entschlüsselung); Vertrag in `cinny/src/client/nativeInboxNotifications.ts` | `{from?, only?}` → `{notifications[], nextToken}` |
+| – | Keine: alle Befehle, die die Oberfläche aufruft, liefert der Sidecar (Stand 2026-12-09). | – |
 
 ## Kontoeinstellungen: Push-Regeln, Kontakte, Pusher, Account-Data-Typen
 

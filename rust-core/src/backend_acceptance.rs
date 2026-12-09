@@ -101,7 +101,7 @@ fn env_config() -> AcceptanceEnv {
         base: PathBuf::from(var("DIDDY_ACCEPTANCE_BASE")),
         phase: phase
             .parse()
-            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 8, got {phase:?}")),
+            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 9, got {phase:?}")),
         // The message text carries the git sha, so a CI log records which
         // commit was accepted; a local run stamps "local".
         sha: std::env::var("GITHUB_SHA").unwrap_or_else(|_| "local".to_owned()),
@@ -1818,6 +1818,169 @@ async fn phase_8(env: &AcceptanceEnv) {
     pass(6, "logout", "both devices logged out");
 }
 
+/// Phase 9 — rooms, spaces and notifications (`room_tools.rs`) through the sidecar protocol: a space and a
+/// room in it, the hierarchy, a single event and jump-to-time, local addresses and the directory, delayed
+/// events (the CI Synapse enables MSC4140), the notification list and a room upgrade.
+async fn phase_9(env: &AcceptanceEnv) {
+    use serde_json::json;
+    let backend = crate::protocol::Backend::new(env.base.join("room-tools"));
+    must(
+        1,
+        "login A",
+        backend
+            .invoke(
+                "backend_login",
+                json!({ "homeserver": env.homeserver, "user": env.a_user, "password": env.a_pass, "deviceName": "tools A" }),
+            )
+            .await,
+    );
+    let call = |cmd: &'static str, args: serde_json::Value| backend.invoke(cmd, args);
+    let space = must(
+        1,
+        "create the space",
+        call(
+            "backend_create_room",
+            json!({ "options": { "name": "Diddy acceptance space", "creation_content": { "type": "m.space" }, "preset": "public_chat" } }),
+        )
+        .await,
+    );
+    let room = must(
+        1,
+        "create the room",
+        call(
+            "backend_create_room",
+            json!({ "options": { "name": "Diddy acceptance tools", "preset": "public_chat" } }),
+        )
+        .await,
+    );
+    let (space, room) = (space.as_str().unwrap_or_default().to_owned(), room.as_str().unwrap_or_default().to_owned());
+    must(
+        1,
+        "link the room into the space",
+        call(
+            "backend_send_state",
+            json!({ "roomId": space, "eventType": "m.space.child", "stateKey": room,
+                "content": { "via": ["localhost"] } }),
+        )
+        .await,
+    );
+    pass(1, "setup", &format!("space {space} with room {room}"));
+
+    // Step 2 — the hierarchy lists the space first and the child with its state event.
+    let hierarchy = must(
+        2,
+        "hierarchy",
+        poll(Duration::from_secs(30), || async {
+            let page = call("backend_space_hierarchy", json!({ "roomId": space })).await.map_err(|e| e.to_string())?;
+            Ok((page["rooms"].as_array().is_some_and(|rooms| rooms.len() == 2)).then_some(page))
+        })
+        .await,
+    );
+    check(
+        2,
+        "hierarchy",
+        hierarchy["rooms"][0]["roomId"] == space.as_str()
+            && hierarchy["rooms"][0]["roomType"] == "m.space"
+            && hierarchy["rooms"][0]["childrenState"][0]["stateKey"] == room.as_str()
+            && hierarchy["rooms"][1]["roomId"] == room.as_str()
+            && hierarchy["nextBatch"].is_null(),
+        &format!("hierarchy: {hierarchy}"),
+    );
+    pass(2, "hierarchy", "the space, then its room, with the child state event");
+
+    // Step 3 — a single event and jump to time.
+    let sent_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let event_id = must(
+        3,
+        "send a message",
+        call("backend_send_message", json!({ "roomId": room, "body": "Abnahme room tools" })).await,
+    );
+    let fetched = must(
+        3,
+        "room event",
+        poll(Duration::from_secs(30), || async {
+            let event = call("backend_room_event", json!({ "roomId": room, "eventId": event_id })).await.map_err(|e| e.to_string())?;
+            Ok((!event.is_null()).then_some(event))
+        })
+        .await,
+    );
+    check(3, "room event", fetched["body"] == "Abnahme room tools", &format!("event: {fetched}"));
+    let found = must(
+        3,
+        "timestamp to event",
+        call("backend_timestamp_to_event", json!({ "roomId": room, "ts": sent_at.saturating_sub(60_000), "dir": "f" })).await,
+    );
+    check(3, "timestamp to event", found["eventId"].is_string() && found["ts"].is_u64(), &format!("found: {found}"));
+    let gone = call("backend_room_event", json!({ "roomId": room, "eventId": "$doesnotexist:localhost" })).await;
+    check(3, "missing event", matches!(&gone, Ok(value) if value.is_null()) || gone.is_err(), "a missing event is null or an error");
+    pass(3, "events", "room event decrypted, jump to time found an event");
+
+    // Step 4 — addresses, directory and visibility.
+    let local = format!("#diddy-tools-{}:localhost", std::process::id());
+    must(4, "set alias", call("backend_set_room_alias", json!({ "roomId": room, "alias": local })).await);
+    let taken = call("backend_set_room_alias", json!({ "roomId": space, "alias": local })).await;
+    check(4, "alias in use", taken.as_ref().err().is_some_and(|e| e.to_string().contains("M_ROOM_IN_USE")), "a taken alias is refused");
+    let aliases = must(4, "aliases", call("backend_room_aliases", json!({ "roomId": room })).await);
+    check(4, "aliases", aliases["aliases"].as_array().is_some_and(|l| l.iter().any(|a| a == local.as_str())), &format!("{aliases}"));
+    must(4, "publish", call("backend_set_room_visibility", json!({ "roomId": room, "visibility": "public" })).await);
+    let visible = must(4, "visibility", call("backend_get_room_visibility", json!({ "roomId": room })).await);
+    check(4, "visibility", visible["visibility"] == "public", &format!("{visible}"));
+    must(4, "unpublish", call("backend_set_room_visibility", json!({ "roomId": room, "visibility": "private" })).await);
+    let visible = must(4, "visibility", call("backend_get_room_visibility", json!({ "roomId": room })).await);
+    check(4, "visibility", visible["visibility"] == "private", &format!("{visible}"));
+    must(4, "delete alias", call("backend_delete_room_alias", json!({ "alias": local })).await);
+    pass(4, "addresses", "alias set, refused when taken, listed, deleted; directory listing toggled");
+
+    // Step 5 — delayed events: scheduled, listed, cancelled; never in plain text for an encrypted room.
+    let delayed = must(
+        5,
+        "schedule",
+        call(
+            "backend_send_delayed_event",
+            json!({ "roomId": room, "eventType": "m.room.message", "delayMs": 3_600_000,
+                "content": { "msgtype": "m.text", "body": "Abnahme delayed" } }),
+        )
+        .await,
+    );
+    let delay_id = delayed["delayId"].as_str().unwrap_or_default().to_owned();
+    let list = must(5, "list", call("backend_delayed_events_list", json!({})).await);
+    check(
+        5,
+        "list",
+        list["events"].as_array().is_some_and(|events| events.iter().any(|e| e["delayId"] == delay_id.as_str() && e["roomId"] == room.as_str())),
+        &format!("{list}"),
+    );
+    must(5, "cancel", call("backend_update_delayed_event", json!({ "delayId": delay_id, "action": "cancel" })).await);
+    let list = must(5, "list after cancel", call("backend_delayed_events_list", json!({})).await);
+    check(
+        5,
+        "list after cancel",
+        !list["events"].as_array().is_some_and(|events| events.iter().any(|e| e["delayId"] == delay_id.as_str())),
+        &format!("{list}"),
+    );
+    pass(5, "delayed events", "scheduled, listed and cancelled on the server");
+
+    // Step 6 — the notification list answers (the account has no unread notification worth asserting).
+    let notifications = must(6, "notifications", call("backend_notifications", json!({ "limit": 5 })).await);
+    check(6, "notifications", notifications["notifications"].is_array(), &format!("{notifications}"));
+    pass(6, "notifications", &format!("{} entries", notifications["notifications"].as_array().map_or(0, Vec::len)));
+
+    // Step 7 — a room upgrade leaves a tombstone that names the replacement.
+    let upgraded = must(
+        7,
+        "upgrade",
+        call("backend_upgrade_room", json!({ "roomId": room, "newVersion": "10" })).await,
+    );
+    check(7, "upgrade", upgraded["replacementRoom"].is_string(), &format!("{upgraded}"));
+    pass(7, "upgrade", &format!("replacement {}", upgraded["replacementRoom"]));
+
+    must(8, "logout", call("backend_logout", json!({})).await);
+    pass(8, "logout", "A logged out");
+}
+
 /// The automated acceptance (docs/rust-backend.md, "Abnahme auf einem Mac —
 /// automatisiert"): one phase per `cargo test` process — that is what makes
 /// "the app restarts" a real restart. `DIDDY_ACCEPTANCE_PHASE` selects the
@@ -1843,6 +2006,7 @@ async fn acceptance() {
         6 => phase_6(&env).await,
         7 => phase_7(&env).await,
         8 => phase_8(&env).await,
-        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 8, got {other}"),
+        9 => phase_9(&env).await,
+        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 9, got {other}"),
     }
 }

@@ -48,7 +48,7 @@ pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 71] = [
+pub const COMMANDS: [&str; 84] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -120,6 +120,19 @@ pub const COMMANDS: [&str; 71] = [
     "backend_import_room_keys",
     "backend_clear_cache",
     "backend_access_token",
+    "backend_space_hierarchy",
+    "backend_notifications",
+    "backend_timestamp_to_event",
+    "backend_room_event",
+    "backend_delayed_events_list",
+    "backend_send_delayed_event",
+    "backend_update_delayed_event",
+    "backend_room_aliases",
+    "backend_set_room_alias",
+    "backend_delete_room_alias",
+    "backend_get_room_visibility",
+    "backend_set_room_visibility",
+    "backend_upgrade_room",
 ];
 
 /// Size and concurrency bounds of one [`serve_with`] loop.
@@ -856,6 +869,56 @@ impl Backend {
             "backend_clear_cache" => to_value(crate::maintenance::backend_clear_cache(state).await?),
             "backend_access_token" => {
                 Ok(json!({ "accessToken": crate::maintenance::backend_access_token(state)? }))
+            }
+            "backend_space_hierarchy" => {
+                let a = parse_args(cmd, args, false)?;
+                Ok(crate::room_tools::space_hierarchy(state, a).await?)
+            }
+            "backend_notifications" => {
+                let a = parse_args(cmd, args, false)?;
+                Ok(crate::room_tools::notifications(state, a).await?)
+            }
+            "backend_timestamp_to_event" => {
+                let a = parse_args(cmd, args, false)?;
+                crate::room_tools::timestamp_to_event(state, a).await
+            }
+            "backend_room_event" => {
+                let a = parse_args(cmd, args, false)?;
+                Ok(crate::room_tools::room_event(state, a).await?)
+            }
+            "backend_delayed_events_list" => crate::room_tools::delayed_events_list(state).await,
+            "backend_send_delayed_event" => {
+                // The content is the message text.
+                let a = parse_args(cmd, args, true)?;
+                crate::room_tools::send_delayed_event(state, a).await
+            }
+            "backend_update_delayed_event" => {
+                let a = parse_args(cmd, args, false)?;
+                to_value(crate::room_tools::update_delayed_event(state, a).await?)
+            }
+            "backend_room_aliases" => {
+                let a = parse_args(cmd, args, false)?;
+                Ok(crate::room_tools::room_aliases(state, a).await?)
+            }
+            "backend_set_room_alias" => {
+                let a = parse_args(cmd, args, false)?;
+                to_value(crate::room_tools::set_room_alias(state, a).await?)
+            }
+            "backend_delete_room_alias" => {
+                let a = parse_args(cmd, args, false)?;
+                to_value(crate::room_tools::delete_room_alias(state, a).await?)
+            }
+            "backend_get_room_visibility" => {
+                let a = parse_args(cmd, args, false)?;
+                Ok(crate::room_tools::get_room_visibility(state, a).await?)
+            }
+            "backend_set_room_visibility" => {
+                let a = parse_args(cmd, args, false)?;
+                to_value(crate::room_tools::set_room_visibility(state, a).await?)
+            }
+            "backend_upgrade_room" => {
+                let a = parse_args(cmd, args, false)?;
+                Ok(crate::room_tools::upgrade_room(state, a).await?)
             }
             _ => Err(format!("unknown command: {cmd}").into()),
         }

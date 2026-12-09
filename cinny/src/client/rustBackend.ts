@@ -803,3 +803,89 @@ export const backendClearCache = (): Promise<void> =>
 /** The access token of the running session (sidecar only). */
 export const backendAccessToken = (): Promise<{ accessToken: string }> =>
   withNativeError(invoke<{ accessToken: string }>('backend_access_token'));
+/** The event closest to a time (`GET /rooms/{roomId}/timestamp_to_event`), sidecar only. */
+export type BackendTimestampEvent = { eventId: string; ts: number };
+
+/**
+ * Jump to time on the server: `dir` `'f'` finds the first event at or after `ts`, `'b'` the last
+ * one before it. Rejects `unsupported` on a server older than Matrix 1.6, and with `M_NOT_FOUND`
+ * (status 404) when the room has no such event.
+ */
+export const backendTimestampToEvent = (
+  roomId: string,
+  ts: number,
+  dir: 'f' | 'b'
+): Promise<BackendTimestampEvent> =>
+  withNativeError(invoke('backend_timestamp_to_event', { roomId, ts, dir }));
+
+/** A pending server-side delayed event (MSC4140), soonest first in `backendDelayedEvents`. */
+export type BackendDelayedEvent = {
+  delayId: string;
+  roomId: string;
+  /** `m.room.encrypted` for a message another client scheduled in an encrypted room. */
+  eventType: string;
+  /** Present for a state event. */
+  stateKey: string | null;
+  content: Record<string, unknown>;
+  delayMs: number;
+  runningSince: number;
+  /** When the server will send it (`runningSince + delayMs`), ms since the epoch. */
+  sendAt: number;
+};
+
+/** Pending delayed events; rejects `unsupported` when the homeserver lacks MSC4140. */
+export const backendDelayedEvents = (): Promise<{ events: BackendDelayedEvent[] }> =>
+  withNativeError(invoke('backend_delayed_events_list'));
+
+/**
+ * Schedules an event on the server and resolves to its delay id. With `stateKey` it is a state
+ * event. Rejects `unsupported` (no MSC4140, or a message for an encrypted room: the sidecar cannot
+ * encrypt ahead) and, for a delay beyond the server's limit, errcode `M_MAX_DELAY_EXCEEDED` with
+ * `maxDelayMs` when the server names it.
+ */
+export const backendSendDelayedEvent = (event: {
+  roomId: string;
+  eventType: string;
+  content: Record<string, unknown>;
+  delayMs: number;
+  stateKey?: string;
+  txnId?: string;
+}): Promise<{ delayId: string }> => withNativeError(invoke('backend_send_delayed_event', event));
+
+/** Sends a delayed event now, cancels it, or restarts its timer (MSC4140 `restart`). */
+export const backendUpdateDelayedEvent = (
+  delayId: string,
+  action: 'send' | 'cancel' | 'restart'
+): Promise<void> => withNativeError(invoke('backend_update_delayed_event', { delayId, action }));
+
+/** The local addresses (`#alias:server`) of a room, from the server. */
+export const backendRoomAliases = (roomId: string): Promise<{ aliases: string[] }> =>
+  withNativeError(invoke('backend_room_aliases', { roomId }));
+
+/** Points a new local address at a room; a taken one rejects with `M_ROOM_IN_USE` in the text. */
+export const backendSetRoomAlias = (roomId: string, alias: string): Promise<void> =>
+  withNativeError(invoke('backend_set_room_alias', { roomId, alias }));
+
+export const backendDeleteRoomAlias = (alias: string): Promise<void> =>
+  withNativeError(invoke('backend_delete_room_alias', { alias }));
+
+/** Whether the room is listed in the homeserver's public room directory. */
+export type BackendRoomVisibility = 'public' | 'private';
+
+export const backendGetRoomVisibility = (
+  roomId: string
+): Promise<{ visibility: BackendRoomVisibility }> =>
+  withNativeError(invoke('backend_get_room_visibility', { roomId }));
+
+export const backendSetRoomVisibility = (
+  roomId: string,
+  visibility: BackendRoomVisibility
+): Promise<void> => withNativeError(invoke('backend_set_room_visibility', { roomId, visibility }));
+
+/** Upgrades a room to `newVersion`; resolves to the replacement room's id. */
+export const backendUpgradeRoom = (
+  roomId: string,
+  newVersion: string,
+  additionalCreators?: string[]
+): Promise<{ replacementRoom: string }> =>
+  withNativeError(invoke('backend_upgrade_room', { roomId, newVersion, additionalCreators }));
