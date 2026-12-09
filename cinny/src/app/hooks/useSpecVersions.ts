@@ -10,3 +10,8 @@ export function useSpecVersions(): SpecVersions {
   if (!versions) throw new Error('Server versions are not provided!');
   return versions;
 }
+
+/** The versions when there are some; the native shell (Rust backend) has no JS client to ask. */
+export function useSpecVersionsOptional(): SpecVersions | null {
+  return useContext(SpecVersionsContext);
+}

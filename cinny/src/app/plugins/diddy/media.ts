@@ -1,7 +1,9 @@
 import { MatrixClient } from 'matrix-js-sdk';
 import { mxcUrlToHttp } from '../../utils/matrix';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useMediaAuthenticationOptional } from '../../hooks/useMediaAuthentication';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { useNativeMediaUrl } from '../../hooks/useNativeMediaUrl';
 import { safeMxc } from './sanitize';
 import { checkNameplateFile, checkNameplateVideoDuration } from './nameplate';
 import type { ProfileEffect, ProfileFrame } from './types';
@@ -246,17 +248,26 @@ export const uploadProfileFrame = async (
   return out;
 };
 
-/** Converts an mxc:// url to an http(s) url (authenticated media aware). */
+/**
+ * Converts an mxc:// url to a url the page can load: an http(s) url (authenticated media aware)
+ * with the matrix-js-sdk client, a `blob:` url from the sidecar's media download on the native
+ * session (Rust backend), which has no JS client.
+ */
 export const useMxcUrl = (
   mxc: string | undefined,
   size?: { w: number; h: number },
   options?: { animated?: boolean }
 ): string | undefined => {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+  const mx = useMatrixClientOptional();
+  const nativeSession = useNativeSession();
+  const useAuthentication = useMediaAuthenticationOptional();
   // remote data is untrusted: only well-formed mxc:// uris become urls
   const safe = safeMxc(mxc);
+  const thumbnail =
+    size && !options?.animated ? { width: size.w, height: size.h, method: 'crop' as const } : undefined;
+  const nativeUrl = useNativeMediaUrl(mx ? undefined : nativeSession, safe, thumbnail);
   if (!safe) return undefined;
+  if (!mx) return nativeUrl;
   return (
     mxcUrlToHttp(
       mx,

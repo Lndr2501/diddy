@@ -10,6 +10,8 @@ import * as sheetCss from '../sheet/Sheet.css';
 import { ViewerFrame } from './ImageViewer.css';
 import { stopPropagation } from '../../utils/keyboard';
 
+const VIEWER_FRAME_ID = 'image-viewer-frame';
+
 export function ImageViewerHost() {
   const [image, setImage] = useAtom(imageViewerAtom);
   const close = () => setImage(undefined);
@@ -33,6 +35,9 @@ export function ImageViewerHost() {
         <FocusTrap
           focusTrapOptions={{
             initialFocus: false,
+            // a blob image is shown one render later, so the frame can be empty when the trap
+            // starts; without a fallback the trap throws and takes the app down
+            fallbackFocus: `#${VIEWER_FRAME_ID}`,
             onDeactivate: close,
             clickOutsideDeactivates: true,
             escapeDeactivates: stopPropagation,
@@ -41,6 +46,8 @@ export function ImageViewerHost() {
           <Modal
             className={classNames(ModalWide, sheetCss.Sheet, ViewerFrame)}
             size="500"
+            id={VIEWER_FRAME_ID}
+            tabIndex={-1}
             onContextMenu={(evt: any) => evt.stopPropagation()}
           >
             {image && src && <ImageViewer src={src} alt={image.alt} requestClose={close} />}

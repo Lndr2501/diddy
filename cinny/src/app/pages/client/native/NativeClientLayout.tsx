@@ -18,7 +18,7 @@ import { SpaceProvider } from '../../../hooks/useSpace';
 import { resolveRoomIdFromAlias } from '../../../../client/nativeRoomListStore';
 import { leaveNativeBackend } from '../../../../client/nativeBackend';
 import { extractRoomIdFromPath } from '../../../../client/nativeRoomSettings';
-import { Modal500 } from '../../../components/Modal500';
+import { SettingsSheet } from '../../../components/SettingsSheet';
 import { Settings } from '../../../features/settings';
 import { RoomSettingsRenderer } from '../../../features/room-settings';
 import { UserRoomProfileRenderer } from '../../../components/UserRoomProfileRenderer';
@@ -219,9 +219,9 @@ export function NativeClientLayout({
         </Box>
       </Box>
       {settingsOpen && (
-        <Modal500 requestClose={() => setSettingsOpen(false)}>
+        <SettingsSheet requestClose={() => setSettingsOpen(false)}>
           <Settings requestClose={() => setSettingsOpen(false)} />
-        </Modal500>
+        </SettingsSheet>
       )}
       <RoomSettingsRenderer />
       <UserRoomProfileRenderer />
