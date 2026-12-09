@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Edit
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.filled.Add
@@ -69,10 +71,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.diddy.R
 import app.diddy.app.ChatSettings
 import app.diddy.app.OwnStatusOptions
 import app.diddy.app.SyncBannerKind
@@ -93,6 +97,7 @@ import app.diddy.matrix.refreshNotifyLevels
 import app.diddy.matrix.serverInfo
 import app.diddy.ui.AvatarView
 import app.diddy.ui.Card
+import app.diddy.ui.Divider
 import app.diddy.ui.InputField
 import app.diddy.ui.ListRow
 import app.diddy.ui.MessageDialog
@@ -231,6 +236,9 @@ fun ChannelList(account: MatrixAccount, navigator: Navigator, server: String?) {
                 RoundIconButton(Icons.Filled.Group, "Members") { navigator.show(Sheet.Members(server, serverName)) }
             } else {
                 Text("Chats", color = Theme.text, fontSize = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                RoundIconButton(Icons.Outlined.BookmarkBorder, stringResource(R.string.saved_messages_title)) {
+                    navigator.show(Sheet.SavedMessages)
+                }
                 Box {
                     RoundIconButton(Icons.Filled.Edit, "New Message or Room") { composeMenu = true }
                     DropdownMenu(composeMenu, { composeMenu = false }) {
@@ -844,6 +852,8 @@ private fun YouTab(account: MatrixAccount, navigator: Navigator) {
         }
         VoiceStatusBar(account, navigator, rounded = true)
         Card {
+            ListRow(Icons.Filled.Bookmark, stringResource(R.string.saved_messages_title), trailing = { Icon(Icons.Filled.ChevronRight, null, tint = Theme.faint) }) { navigator.show(Sheet.SavedMessages) }
+            Divider()
             ListRow(Icons.Filled.Settings, "Settings", trailing = { Icon(Icons.Filled.ChevronRight, null, tint = Theme.faint) }) { navigator.show(Sheet.Settings) }
         }
         app.diddy.ui.plugins.PluginDockSection(account, navigator)

@@ -5,4 +5,32 @@
     <string name="x_post_play_video">Play video</string>
     <string name="x_post_video_failed">Unable to play this video</string>
     <string name="x_post_image">Picture from %1$s</string>
+    <string name="saved_messages_title">Saved Messages</string>
+    <string name="saved_messages_close">Close</string>
+    <string name="saved_messages_save_action">Save Message</string>
+    <string name="saved_messages_remove_action">Remove from Saved</string>
+    <string name="saved_messages_open">Open</string>
+    <string name="saved_messages_empty_title">No Saved Messages</string>
+    <string name="saved_messages_empty_body">Long-press a message and choose Save Message. Your bookmarks sync across your devices.</string>
+    <plurals name="saved_messages_limit_reached">
+        <item quantity="one">You can save up to %1$d message. Remove one from Saved first.</item>
+        <item quantity="other">You can save up to %1$d messages. Remove one from Saved first.</item>
+    </plurals>
+    <string name="saved_messages_loading">Loading message</string>
+    <string name="saved_messages_decrypting">Decrypting message</string>
+    <string name="saved_messages_not_in_room">You are no longer in this room. This message cannot be shown.</string>
+    <string name="saved_messages_deleted">This message was deleted.</string>
+    <string name="saved_messages_load_failed">This message could not be loaded. You can remove its bookmark.</string>
+    <string name="saved_messages_unavailable">This message is no longer available to you. You can remove its bookmark.</string>
+    <string name="saved_messages_preview_message">Message</string>
+    <string name="saved_messages_preview_photo">Photo</string>
+    <string name="saved_messages_preview_photo_named">Photo: %1$s</string>
+    <string name="saved_messages_preview_video">Video</string>
+    <string name="saved_messages_preview_audio">Audio</string>
+    <string name="saved_messages_preview_voice">Voice message</string>
+    <string name="saved_messages_preview_file">File</string>
+    <string name="saved_messages_preview_file_named">File: %1$s</string>
+    <string name="saved_messages_preview_location">Location</string>
+    <string name="saved_messages_preview_sticker">Sticker</string>
+    <string name="saved_messages_preview_encrypted">Encrypted message (keys unavailable on this device)</string>
 </resources>

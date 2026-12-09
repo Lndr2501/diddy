@@ -37,6 +37,15 @@ test('uses a Diddy account data type', () => {
   assert.equal(S.SAVED_MESSAGES_LIMIT, 300);
 });
 
+const androidFixture = path.join(__dirname, '../../android/app/src/test/resources/saved-messages.json');
+test('Android and desktop share the saved messages wire format', { skip: !fs.existsSync(androidFixture) }, () => {
+  const fixtures = JSON.parse(fs.readFileSync(androidFixture, 'utf8'));
+  fixtures.forEach((fixture) => {
+    const state = fixture.inputs.reduce((merged, input) => S.mergeSavedMessages(merged, input, fixture.now), {});
+    assert.deepEqual(S.toSavedMessagesContent(state), fixture.expected, fixture.name);
+  });
+});
+
 test('saving puts the message on top, once', () => {
   let state = S.emptySavedMessages();
   let step = S.saveMessage(state, R1, '$a', NOW);

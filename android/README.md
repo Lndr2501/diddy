@@ -86,7 +86,7 @@ into the APK, so all apps sound and work the same.
   receivers control it with your voice volume, and noise suppression and auto gain are off while it
   plays.
 - Not on Android yet: Agent Voice, changing the app icon, and what 1.12.0 added elsewhere
-  (push to talk, polls, saved messages, send later).
+  (push to talk, polls, send later).
 
 ## Implementation and verification (#233)
 
@@ -116,7 +116,7 @@ hardware acceptance [#253](https://github.com/Lndr2501/diddy/issues/253).
 
 Still outside this implementation: the F-Droid listing itself (prepared, see
 [fdroid/README.md](fdroid/README.md)), a Play Store build, and full parity with every newly added
-desktop/iOS feature (for example Saved Messages and language import).
+desktop/iOS feature (for example language import).
 UnifiedPush is implemented; FCM is not provided. An attached distributor and actual homeserver/gateway
 must be tested end to end. A permanent background connection is an optional fallback, not a push guarantee.
 

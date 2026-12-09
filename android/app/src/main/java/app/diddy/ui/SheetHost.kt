@@ -2,6 +2,7 @@ package app.diddy.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import app.diddy.matrix.Destination
 import app.diddy.matrix.MatrixAccount
 import app.diddy.ui.chat.MessageSearchSheet
 import app.diddy.ui.profile.ProfileEditorSheet
@@ -21,6 +22,7 @@ import app.diddy.ui.sheets.NewMessageSheet
 import app.diddy.ui.sheets.PublicRoomPreviewSheet
 import app.diddy.ui.sheets.QuickSwitchSheet
 import app.diddy.ui.sheets.RoomSettingsSheet
+import app.diddy.ui.sheets.SavedMessagesSheet
 import app.diddy.ui.sheets.UserProfileSheet
 import app.diddy.ui.sheets.VerificationHost
 
@@ -43,6 +45,12 @@ fun SheetHost(account: MatrixAccount, navigator: Navigator) {
                 Sheet.MessageSearch -> MessageSearchSheet(account, null, close) { roomId, eventId ->
                     navigator.closeAll()
                     navigator.open(roomId, account)
+                    navigator.searchTarget = SearchEventTarget(roomId, eventId)
+                }
+                Sheet.SavedMessages -> SavedMessagesSheet(account, close) { roomId, eventId ->
+                    navigator.closeAll()
+                    navigator.open(roomId, account)
+                    navigator.destination = Destination.Text(roomId)
                     navigator.searchTarget = SearchEventTarget(roomId, eventId)
                 }
                 Sheet.Recovery -> RecoverySheet(account, close)

@@ -16,12 +16,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.diddy.R
 import app.diddy.app.AppModel
 import app.diddy.matrix.Destination
 import app.diddy.matrix.MatrixAccount
 import app.diddy.matrix.PresenceStore
+import app.diddy.matrix.SavedMessagesLogic
 import app.diddy.matrix.loadDiddyProfiles
 import app.diddy.ui.chat.ChatScreen
 import app.diddy.ui.home.PhoneHome
@@ -62,6 +66,7 @@ fun MainScreen(account: MatrixAccount) {
         val store = PresenceStore.of(account)
         val job = account.scope.launch { store.runForeground() }
         account.scope.launch { account.loadDiddyProfiles(staleAfterSeconds = 15) }
+        account.scope.launch { account.savedMessages.refresh(reportError = false) }
         onPauseOrDispose {
             job.cancel()
             account.scope.launch { store.enterBackground() }
@@ -102,6 +107,19 @@ fun MainScreen(account: MatrixAccount) {
         app.diddy.ui.call.CallOverlay(account, navigator)
         app.diddy.app.ShareInbox.incoming?.let { app.diddy.ui.sheets.ShareTargetSheet(account, it, navigator) }
         SheetHost(account, navigator)
+        if (account.savedMessages.limitReached) {
+            MessageDialog(
+                stringResource(R.string.saved_messages_title),
+                pluralStringResource(
+                    R.plurals.saved_messages_limit_reached,
+                    SavedMessagesLogic.SAVED_MESSAGES_LIMIT,
+                    SavedMessagesLogic.SAVED_MESSAGES_LIMIT,
+                ),
+            ) { account.savedMessages.limitReached = false }
+        }
+        MessageDialog(stringResource(R.string.saved_messages_title), account.savedMessages.error) {
+            account.savedMessages.error = null
+        }
     }
 }
 

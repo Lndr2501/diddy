@@ -1,0 +1,259 @@
+[
+  {
+    "name": "round trip of desktop and iOS wire format",
+    "now": 1800000000000,
+    "inputs": [
+      {
+        "version": 1,
+        "saved": [
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$older",
+            "saved_ts": 1799999999000
+          },
+          {
+            "room_id": "!two:example.org",
+            "event_id": "$newer",
+            "saved_ts": 1800000000000
+          }
+        ],
+        "removed": [
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$gone",
+            "removed_ts": 1799999995000
+          }
+        ]
+      }
+    ],
+    "expected": {
+      "version": 1,
+      "saved": [
+        {
+          "room_id": "!two:example.org",
+          "event_id": "$newer",
+          "saved_ts": 1800000000000
+        },
+        {
+          "room_id": "!one:example.org",
+          "event_id": "$older",
+          "saved_ts": 1799999999000
+        }
+      ],
+      "removed": [
+        {
+          "room_id": "!one:example.org",
+          "event_id": "$gone",
+          "removed_ts": 1799999995000
+        }
+      ]
+    }
+  },
+  {
+    "name": "concurrent save and removal across two devices",
+    "now": 1800000000012,
+    "inputs": [
+      {
+        "version": 1,
+        "saved": [
+          {
+            "room_id": "!two:example.org",
+            "event_id": "$c",
+            "saved_ts": 1800000000011
+          },
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$b",
+            "saved_ts": 1800000000001
+          },
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$a",
+            "saved_ts": 1800000000000
+          }
+        ],
+        "removed": []
+      },
+      {
+        "version": 1,
+        "saved": [
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$b",
+            "saved_ts": 1800000000001
+          }
+        ],
+        "removed": [
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$a",
+            "removed_ts": 1800000000010
+          }
+        ]
+      }
+    ],
+    "expected": {
+      "version": 1,
+      "saved": [
+        {
+          "room_id": "!two:example.org",
+          "event_id": "$c",
+          "saved_ts": 1800000000011
+        },
+        {
+          "room_id": "!one:example.org",
+          "event_id": "$b",
+          "saved_ts": 1800000000001
+        }
+      ],
+      "removed": [
+        {
+          "room_id": "!one:example.org",
+          "event_id": "$a",
+          "removed_ts": 1800000000010
+        }
+      ]
+    }
+  },
+  {
+    "name": "equal timestamp removal wins and deterministic tie-breaking by id",
+    "now": 1800000000100,
+    "inputs": [
+      {
+        "saved": [
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$same",
+            "saved_ts": 1800000000050
+          },
+          {
+            "room_id": "!two:example.org",
+            "event_id": "$tie",
+            "saved_ts": 1800000000020
+          },
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$tie",
+            "saved_ts": 1800000000020
+          }
+        ],
+        "removed": [
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$same",
+            "removed_ts": 1800000000050
+          }
+        ]
+      }
+    ],
+    "expected": {
+      "version": 1,
+      "saved": [
+        {
+          "room_id": "!one:example.org",
+          "event_id": "$tie",
+          "saved_ts": 1800000000020
+        },
+        {
+          "room_id": "!two:example.org",
+          "event_id": "$tie",
+          "saved_ts": 1800000000020
+        }
+      ],
+      "removed": [
+        {
+          "room_id": "!one:example.org",
+          "event_id": "$same",
+          "removed_ts": 1800000000050
+        }
+      ]
+    }
+  },
+  {
+    "name": "broken entries skipped, duplicates keep newest, expired removals dropped",
+    "now": 1803000000000,
+    "inputs": [
+      {
+        "saved": [
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$ok",
+            "saved_ts": 1800000000000
+          },
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$ok",
+            "saved_ts": 1800000005000
+          },
+          {
+            "room_id": "missing-sigil:example.org",
+            "event_id": "$bad1",
+            "saved_ts": 1800000000000
+          },
+          {
+            "room_id": "!one:example.org",
+            "event_id": "missing-sigil",
+            "saved_ts": 1800000000000
+          },
+          {
+            "room_id": "!",
+            "event_id": "$short",
+            "saved_ts": 1800000000000
+          },
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$",
+            "saved_ts": 1800000000000
+          },
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$neg",
+            "saved_ts": -1
+          },
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$strts",
+            "saved_ts": "1800000000000"
+          },
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$boolts",
+            "saved_ts": true
+          },
+          null,
+          "not-an-object"
+        ],
+        "removed": [
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$expired",
+            "removed_ts": 1800000000000
+          },
+          {
+            "room_id": "!one:example.org",
+            "event_id": "$fresh",
+            "removed_ts": 1802999999000
+          },
+          null
+        ]
+      }
+    ],
+    "expected": {
+      "version": 1,
+      "saved": [
+        {
+          "room_id": "!one:example.org",
+          "event_id": "$ok",
+          "saved_ts": 1800000005000
+        }
+      ],
+      "removed": [
+        {
+          "room_id": "!one:example.org",
+          "event_id": "$fresh",
+          "removed_ts": 1802999999000
+        }
+      ]
+    }
+  }
+]
