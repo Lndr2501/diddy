@@ -16,6 +16,7 @@ import {
 import FocusTrap from 'focus-trap-react';
 import { useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { stopPropagation } from '../utils/keyboard';
 import { copyToClipboard } from '../utils/dom';
 import {
@@ -26,7 +27,10 @@ import {
   openCallTileMenu,
 } from '../plugins/callFrameMenu';
 import { callEmbedAtom } from '../state/callEmbed';
-import { useMatrixClient } from '../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../hooks/useMatrixClient';
+import { useNativeSession } from '../hooks/useMatrixSession';
+import { useNativeCall } from '../hooks/useNativeCall';
+import { useNativeRoomListState } from '../hooks/useNativeRoomList';
 import { useOpenUserRoomProfile } from '../state/hooks/userRoomProfile';
 import { getMxIdLocalPart } from '../utils/matrix';
 import { getMemberDisplayName } from '../utils/room';
@@ -34,7 +38,6 @@ import { getDirectCreatePath, withSearchParam } from '../pages/pathUtils';
 import { RangeInput } from './diddy/RangeInput';
 import { ShareVolume, useShareVolume } from '../features/call/useShareVolume';
 import * as sheetCss from './sheet/Sheet.css';
-import { useTranslation } from 'react-i18next';
 
 /** The volume of somebody's screen share, for you only: mute button and slider. */
 export function StreamVolume({ volume }: { volume: ShareVolume }) {
@@ -103,9 +106,12 @@ export function StreamVolume({ volume }: { volume: ShareVolume }) {
  */
 export function CallUserMenu() {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const nativeCall = useNativeCall();
+  const nativeRooms = useNativeRoomListState();
+  const mx = useMatrixClientOptional();
   const navigate = useNavigate();
-  const callEmbed = useAtomValue(callEmbedAtom);
+  const jsCallEmbed = useAtomValue(callEmbedAtom);
   const openUserProfile = useOpenUserRoomProfile();
   const [menu, setMenu] = useState<{ anchor: RectCords; userId: string; shareId?: string }>();
 
@@ -121,26 +127,35 @@ export function CallUserMenu() {
   const close = () => setMenu(undefined);
 
   const userId = menu?.userId;
-  const callRoom = callEmbed ? mx.getRoom(callEmbed.roomId) : null;
-  const isMe = userId === mx.getUserId();
-  const name =
-    userId && callRoom
-      ? getMemberDisplayName(callRoom, userId) ?? getMxIdLocalPart(userId) ?? userId
-      : userId;
+  const activeCallEmbed = nativeSession ? nativeCall?.embed : jsCallEmbed;
+  const callRoomId = activeCallEmbed?.roomId;
+  const callRoom = !nativeSession && callRoomId && mx ? mx.getRoom(callRoomId) : null;
+  const hasCallRoom = nativeSession
+    ? Boolean(callRoomId && nativeRooms?.roomsById[callRoomId])
+    : Boolean(callRoom);
+  const myUserId = nativeSession ? nativeSession.identity()?.userId : mx?.getUserId();
+  const isMe = Boolean(userId && myUserId && userId === myUserId);
+  let name: string | undefined;
+  if (userId && callRoom) {
+    name = getMemberDisplayName(callRoom, userId) ?? getMxIdLocalPart(userId) ?? userId;
+  } else if (userId) {
+    name = getMxIdLocalPart(userId) ?? userId;
+  }
   // Element Call has a volume slider and "mute for me" on the tile of everyone but yourself,
   // reachable only while the call view is visible
-  const tile = userId && !isMe ? findCallTile(callEmbed?.document, userId) : undefined;
-  const tileVisible = !!tile && !isCallFrameHidden(callEmbed?.iframe.style);
+  const callDoc = activeCallEmbed?.iframe?.contentDocument ?? undefined;
+  const tile = userId && !isMe ? findCallTile(callDoc, userId) : undefined;
+  const tileVisible = !!tile && !isCallFrameHidden(activeCallEmbed?.iframe.style);
   // opened on somebody else's screen share: its sound, turned down only for you
   const streamVolume = useShareVolume(
-    callEmbed?.document,
+    callDoc,
     menu?.shareId && !isMe ? menu.shareId : undefined,
     userId
   );
 
   const handleProfile = () => {
-    if (!menu || !userId || !callRoom) return;
-    openUserProfile(callRoom.roomId, undefined, userId, menu.anchor, 'Right');
+    if (!menu || !userId || !callRoomId || !hasCallRoom) return;
+    openUserProfile(callRoomId, undefined, userId, menu.anchor, 'Right');
     close();
   };
   const handleMessage = () => {
@@ -152,7 +167,7 @@ export function CallUserMenu() {
     close();
     if (!tile) return;
     // the menu of Element Call opens where this one was, in the coordinates of the call view
-    const box = callEmbed?.iframe.getBoundingClientRect();
+    const box = activeCallEmbed?.iframe.getBoundingClientRect();
     const point =
       box && menu ? { x: menu.anchor.x - box.left, y: menu.anchor.y - box.top } : undefined;
     window.setTimeout(() => openCallTileMenu(tile, point), 50);
@@ -193,7 +208,7 @@ export function CallUserMenu() {
                   <Line variant="Surface" size="300" />
                 </>
               )}
-              {callRoom && (
+              {hasCallRoom && (
                 <MenuItem
                   className={sheetCss.MenuRow}
                   size="300"

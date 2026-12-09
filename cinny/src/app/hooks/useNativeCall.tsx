@@ -16,13 +16,17 @@ import { nativeCallStatusOf } from '../../client/nativeCallStatus';
 import { asNativeError } from '../../client/nativeBackendError';
 import { roomDisplayName } from '../../client/nativeRoomListStore';
 import { NativeCallEmbed } from '../plugins/call/NativeCallEmbed';
+import { playCallSound } from '../plugins/call/callSounds';
 import { ElementWidgetActions } from '../plugins/call/types';
+import { canInvoke, invoke, isTauriMacShell } from '../plugins/tauri';
 import {
   NativeCallMember,
   callParticipants,
   describeWarning,
 } from '../plugins/call/nativeCallModel';
+import { SoundboardHotkeysSync } from '../components/SoundboardHotkeysSync';
 import { useCallPreferencesAtom } from '../state/hooks/callPreferences';
+import { useRoomNavigate } from './useRoomNavigate';
 import { ThemeKind, useTheme } from './useTheme';
 import { useNativeRoomListState } from './useNativeRoomList';
 
@@ -83,10 +87,12 @@ type NativeCallProviderProps = { session: NativeSession; children: ReactNode };
 export function NativeCallProvider({ session, children }: NativeCallProviderProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [embed, setEmbed] = useState<NativeCallEmbed>();
+  const [joined, setJoined] = useState(false);
   const [problem, setProblem] = useState<string>();
   const theme = useTheme();
   const callPref = useAtomValue(useCallPreferencesAtom());
   const rooms = useNativeRoomListState();
+  const { navigateRoom } = useRoomNavigate();
   const embedRef = useRef<NativeCallEmbed>();
   embedRef.current = embed;
 
@@ -94,6 +100,7 @@ export function NativeCallProvider({ session, children }: NativeCallProviderProp
     const { current } = embedRef;
     embedRef.current = undefined;
     setEmbed(undefined);
+    setJoined(false);
     // lets the call page send its leave event before it goes
     current?.disposeAfterLeave();
   }, []);
@@ -103,6 +110,7 @@ export function NativeCallProvider({ session, children }: NativeCallProviderProp
       const container = hostRef.current;
       if (!container) return;
       setProblem(undefined);
+      setJoined(false);
       embedRef.current?.disposeAfterLeave();
       try {
         const room = rooms?.roomsById[roomId];
@@ -121,16 +129,31 @@ export function NativeCallProvider({ session, children }: NativeCallProviderProp
       } catch (err) {
         embedRef.current = undefined;
         setEmbed(undefined);
+        setJoined(false);
         setProblem(asNativeError(err).message || 'The call could not be started.');
       }
     },
     [session, rooms, theme.kind, callPref.microphone, callPref.sound]
   );
 
+  // Linux/Electron shell: keep window awake while in a call so audio is not throttled.
+  const inCall = !!embed;
+  useEffect(() => {
+    if (!canInvoke() || isTauriMacShell()) return;
+    invoke('set_in_call', { active: inCall }).catch(() => undefined);
+  }, [inCall]);
+
   // Hang up from the call page, or the call ended under it: back to no call.
   useEffect(() => {
     if (!embed) return undefined;
+    let joinSoundPlayed = false;
     const offs = [
+      embed.listenAction(ElementWidgetActions.JoinCall, () => {
+        setJoined(true);
+        if (joinSoundPlayed) return;
+        joinSoundPlayed = true;
+        playCallSound('callJoined');
+      }),
       embed.listenAction(ElementWidgetActions.HangupCall, leave),
       embed.listenAction(ElementWidgetActions.Close, leave),
       embed.onWarning((warning) => setProblem(describeWarning(warning))),
@@ -138,11 +161,38 @@ export function NativeCallProvider({ session, children }: NativeCallProviderProp
         if (embedRef.current === embed) {
           embedRef.current = undefined;
           setEmbed(undefined);
+          setJoined(false);
         }
       }),
     ];
     return () => offs.forEach((off) => off());
   }, [embed, leave]);
+
+  // Join / leave sounds for other participants in the active call.
+  const activeCallParticipants = useNativeCallParticipants(
+    embed ? session : undefined,
+    embed?.roomId ?? ''
+  );
+  const participantJoinedAtRef = useRef(0);
+  const knownParticipantsRef = useRef<Set<string> | undefined>();
+  useEffect(() => {
+    if (!embed || !joined) {
+      knownParticipantsRef.current = undefined;
+      return;
+    }
+    const ownId = session.identity()?.userId;
+    const ids = new Set(activeCallParticipants.filter((id) => id !== ownId));
+    const before = knownParticipantsRef.current;
+    if (!before) {
+      knownParticipantsRef.current = ids;
+      participantJoinedAtRef.current = Date.now();
+      return;
+    }
+    knownParticipantsRef.current = ids;
+    if (Date.now() - participantJoinedAtRef.current < 4000) return;
+    if ([...ids].some((id) => !before.has(id))) playCallSound('userJoin');
+    else if ([...before].some((id) => !ids.has(id))) playCallSound('userLeave');
+  }, [embed, joined, activeCallParticipants, session]);
 
   useEffect(() => {
     embed?.setTheme(theme.kind === ThemeKind.Dark ? 'dark' : 'light');
@@ -173,6 +223,7 @@ export function NativeCallProvider({ session, children }: NativeCallProviderProp
   const title = room ? roomDisplayName(room) : embed?.roomId;
   return (
     <NativeCallContext.Provider value={value}>
+      <SoundboardHotkeysSync joined={joined} />
       {children}
       <div
         data-native-call-window
@@ -198,9 +249,20 @@ export function NativeCallProvider({ session, children }: NativeCallProviderProp
           gap="200"
           style={{ padding: `${config.space.S100} ${config.space.S200}` }}
         >
-          <Text size="L400" truncate style={{ flexGrow: 1 }}>
-            {title}
-          </Text>
+          <Button
+            size="300"
+            variant="Secondary"
+            fill="None"
+            onClick={() => {
+              if (embed) navigateRoom(embed.roomId);
+            }}
+            style={{ flexGrow: 1, minWidth: 0, justifyContent: 'flex-start' }}
+          >
+            <Text size="L400" truncate>
+              {title}
+              {activeCallParticipants.length > 0 ? ` (${activeCallParticipants.length})` : ''}
+            </Text>
+          </Button>
           <Button size="300" variant="Critical" fill="Soft" onClick={leave}>
             <Text size="B300">Leave</Text>
           </Button>

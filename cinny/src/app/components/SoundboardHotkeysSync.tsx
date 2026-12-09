@@ -21,6 +21,7 @@ import {
   typingFlags,
 } from '../plugins/call/soundboardHotkeys';
 import { callEmbedAtom } from '../state/callEmbed';
+import { useNativeCall } from '../hooks/useNativeCall';
 import { canInvoke, invoke, isTauriMacShell } from '../plugins/tauri';
 import { diag } from '../plugins/diagnostics';
 import { isMacOS } from '../utils/user-agent';
@@ -36,7 +37,9 @@ const editingInDocument = (doc: Document): boolean => {
 };
 
 export function SoundboardHotkeysSync({ joined }: Props) {
-  const callEmbed = useAtomValue(callEmbedAtom);
+  const jsCallEmbed = useAtomValue(callEmbedAtom);
+  const nativeCall = useNativeCall();
+  const callEmbed = nativeCall?.embed ?? jsCallEmbed;
   const { hotkeys, hotkeysGlobal, clips } = useSoundboard();
   const agentPrefs = useAgentVoicePrefs();
   const active = joined && !!callEmbed;
