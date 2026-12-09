@@ -1,31 +1,39 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Avatar, AvatarFallback, AvatarImage, Button, Icon, Icons, Text } from 'folds';
+import { useTranslation } from 'react-i18next';
 import { useUserImagePack } from '../../../hooks/useImagePacks';
-import { ImagePack, ImageUsage } from '../../../plugins/custom-emoji';
+import { ImagePack, ImageUsage, PackContent } from '../../../plugins/custom-emoji';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { mxcUrlToHttp } from '../../../utils/matrix';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import { useAccountData } from '../../../hooks/useAccountData';
+import { useMxcUrl } from '../../../plugins/diddy/media';
+import { USER_PACK_TYPE } from '../../../../client/nativeImagePacks';
+import type { NativeSession } from '../../../../client/nativeSession';
 import { InsetGroup, InsetRow, InsetSection } from '../inset-list';
 import * as sheetCss from '../../../components/sheet/Sheet.css';
-import { useTranslation } from 'react-i18next';
 
 type UserPackProps = {
   onViewPack: (imagePack: ImagePack) => void;
 };
-export function UserPack({ onViewPack }: UserPackProps) {
-  const { t } = useTranslation();
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
 
-  const userPack = useUserImagePack();
+function UserPackView({
+  userPack,
+  userId,
+  onViewPack,
+}: {
+  userPack: ImagePack | undefined;
+  userId: string;
+  onViewPack: (imagePack: ImagePack) => void;
+}) {
+  const { t } = useTranslation();
   const avatarMxc = userPack?.getAvatarUrl(ImageUsage.Emoticon);
-  const avatarUrl = avatarMxc ? mxcUrlToHttp(mx, avatarMxc, useAuthentication) : undefined;
+  const avatarUrl = useMxcUrl(avatarMxc);
 
   const handleView = () => {
     if (userPack) {
       onViewPack(userPack);
     } else {
-      const defaultPack = new ImagePack(mx.getUserId() ?? '', {}, undefined);
+      const defaultPack = new ImagePack(userId, {}, undefined);
       onViewPack(defaultPack);
     }
   };
@@ -63,4 +71,30 @@ export function UserPack({ onViewPack }: UserPackProps) {
       </InsetGroup>
     </InsetSection>
   );
+}
+
+function NativeUserPack({
+  session,
+  onViewPack,
+}: UserPackProps & { session: NativeSession }) {
+  const userId = session.identity()?.userId ?? '';
+  const event = useAccountData(USER_PACK_TYPE);
+  const content = event?.getContent<PackContent>();
+  const userPack = useMemo(
+    () => (content ? new ImagePack(userId, content, undefined) : undefined),
+    [userId, content]
+  );
+  return <UserPackView userPack={userPack} userId={userId} onViewPack={onViewPack} />;
+}
+
+function JsUserPack({ onViewPack }: UserPackProps) {
+  const mx = useMatrixClient();
+  const userPack = useUserImagePack();
+  return <UserPackView userPack={userPack} userId={mx.getUserId() ?? ''} onViewPack={onViewPack} />;
+}
+
+export function UserPack({ onViewPack }: UserPackProps) {
+  const nativeSession = useNativeSession();
+  if (nativeSession) return <NativeUserPack session={nativeSession} onViewPack={onViewPack} />;
+  return <JsUserPack onViewPack={onViewPack} />;
 }

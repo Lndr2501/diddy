@@ -2,8 +2,9 @@ import React from 'react';
 import { Box, IconButton, Text, Icon, Icons, Scroll, Chip } from 'folds';
 import { PackAddress } from '../../plugins/custom-emoji';
 import { Page, PageHeader, PageContent } from '../page';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { RoomImagePack } from './RoomImagePack';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { NativeRoomImagePack, RoomImagePack } from './RoomImagePack';
 import { UserImagePack } from './UserImagePack';
 
 type ImagePackViewProps = {
@@ -11,8 +12,22 @@ type ImagePackViewProps = {
   requestClose: () => void;
 };
 export function ImagePackView({ address, requestClose }: ImagePackViewProps) {
-  const mx = useMatrixClient();
-  const room = address && mx.getRoom(address.roomId);
+  const nativeSession = useNativeSession();
+  const mx = useMatrixClientOptional();
+  const room = !nativeSession && address ? mx?.getRoom(address.roomId) : undefined;
+
+  let body: React.ReactNode = <UserImagePack />;
+  if (nativeSession && address) {
+    body = (
+      <NativeRoomImagePack
+        session={nativeSession}
+        roomId={address.roomId}
+        stateKey={address.stateKey}
+      />
+    );
+  } else if (room && address) {
+    body = <RoomImagePack room={room} stateKey={address.stateKey} />;
+  }
 
   return (
     <Page>
@@ -37,13 +52,7 @@ export function ImagePackView({ address, requestClose }: ImagePackViewProps) {
       </PageHeader>
       <Box grow="Yes">
         <Scroll hideTrack visibility="Hover">
-          <PageContent>
-            {room && address ? (
-              <RoomImagePack room={room} stateKey={address.stateKey} />
-            ) : (
-              <UserImagePack />
-            )}
-          </PageContent>
+          <PageContent>{body}</PageContent>
         </Scroll>
       </Box>
     </Page>
