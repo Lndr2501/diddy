@@ -1099,7 +1099,7 @@ fn relation_of(content: &serde_json::Value) -> Option<RelationSummary> {
 
 /// [`summarize_fields`] plus what only the whole event knows: the state key,
 /// whether it was redacted and our own transaction id.
-fn summarize_value(event: &serde_json::Value, timestamp_ms: Option<u64>, utd: bool) -> MessageSummary {
+pub(crate) fn summarize_value(event: &serde_json::Value, timestamp_ms: Option<u64>, utd: bool) -> MessageSummary {
     fn text(value: Option<&serde_json::Value>) -> &str {
         value.and_then(|v| v.as_str()).unwrap_or_default()
     }
@@ -2493,6 +2493,7 @@ mod moderation_tests;
 #[cfg(test)]
 mod tests {
     mod presence;
+    mod room_tools;
     mod threads;
 
     use super::*;

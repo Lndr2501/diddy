@@ -41,6 +41,9 @@ pub struct ApiFailure {
     pub(crate) status: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) errcode: Option<&'static str>,
+    /// `M_MAX_DELAY_EXCEEDED` (MSC4140): the longest delay the server accepts, in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) max_delay_ms: Option<u64>,
 }
 
 impl ApiFailure {
@@ -55,6 +58,7 @@ impl ApiFailure {
             retryable,
             status: None,
             errcode: None,
+            max_delay_ms: None,
         }
     }
 

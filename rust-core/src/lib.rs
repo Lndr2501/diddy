@@ -12,6 +12,7 @@ mod diag;
 pub mod media;
 mod moderation;
 mod presence;
+mod room_tools;
 pub mod rtc;
 pub mod protocol;
 mod threads;
