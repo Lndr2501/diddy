@@ -937,3 +937,4 @@ Fehlertext zurück):
 | `backend_pushers`, `backend_set_pusher` | E-Mail-Benachrichtigung an/aus | `{}` → `{pushers[]}` (`GET /pushers`); `{pusher}` → `void` (`POST /pushers/set`, `kind: null` entfernt) |
 | `backend_export_room_keys`, `backend_import_room_keys` | Einstellungen → Geräte → Lokale Sicherung (die Datei wird passwortgeschützt in der Oberfläche gebaut); Vertrag in `cinny/src/client/nativeRoomKeys.ts` | `{}` → `{keys: string}` (JSON wie `exportRoomKeysAsJson`); `{keys}` → `void` |
 | `backend_clear_cache` | Einstellungen → Über → Cache leeren und neu laden (Räume, Zeitleisten, Medien; die Anmeldung bleibt) | `{}` → `void` |
+| `backend_access_token`, `backend_account_data_types` | Einstellungen → Entwicklerwerkzeuge (Zugriffstoken kopieren, alle Account-Data-Typen listen); Vertrag in `cinny/src/client/nativeDeveloper.ts` | `{}` → `{accessToken}`; `{}` → `{types: string[]}` |

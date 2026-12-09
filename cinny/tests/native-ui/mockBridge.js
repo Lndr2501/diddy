@@ -29,6 +29,7 @@
     'backend_set_push_rule_actions', 'backend_put_push_rule', 'backend_delete_push_rule',
     'backend_threepids', 'backend_pushers', 'backend_set_pusher', 'backend_clear_cache',
     'backend_set_presence', 'backend_export_room_keys', 'backend_import_room_keys',
+    'backend_access_token', 'backend_account_data_types',
   ];
 
   const room = (roomId, name, extra) => ({
@@ -84,6 +85,7 @@
     '!dev:test.local': ['$e6'],
   };
   // contact details and pushers (the Matrix shapes of GET /account/3pid and GET /pushers)
+  const ownProfile = { displayName: 'Luis', avatarUrl: 'mxc://test.local/pic' };
   let lastPresence;
   let importedKeys;
   let threepids = [{ medium: 'email', address: 'luis@test.local', validatedAt: now, addedAt: now }];
@@ -183,8 +185,14 @@
       devices = devices.filter((d) => !a.deviceIds.includes(d.deviceId));
       return { deleted: true };
     },
-    backend_get_profile: (a) => ({ userId: a.userId, displayName: a.userId === ME ? 'Luis' : 'Someone', avatarUrl: null }),
-    backend_set_profile: () => null,
+    backend_get_profile: (a) => (a.userId === ME
+      ? { userId: a.userId, ...ownProfile }
+      : { userId: a.userId, displayName: 'Someone', avatarUrl: null }),
+    backend_set_profile: (a) => {
+      if ('displayName' in a) ownProfile.displayName = a.displayName;
+      if ('avatarUrl' in a) ownProfile.avatarUrl = a.avatarUrl;
+      return null;
+    },
     backend_send_message: () => `$sent${(n += 1)}`,
     backend_send_event: () => `$sent${(n += 1)}`,
     backend_redact: () => `$red${(n += 1)}`,
@@ -210,6 +218,8 @@
       return null;
     },
     backend_clear_cache: () => null,
+    backend_access_token: () => ({ accessToken: 'mock-access-token' }),
+    backend_account_data_types: () => ({ types: [...Object.keys(store), 'app.diddy.extra'] }),
     // Matrix presence of the chosen status (the last request is kept for the test)
     backend_set_presence: (a) => {
       lastPresence = { presence: a.presence, statusMsg: a.statusMsg };

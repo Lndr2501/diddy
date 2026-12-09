@@ -623,4 +623,51 @@ test.describe('native shell (Rust backend) UI', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });
+  test('settings account: display name reset, picture removal asks first', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Account', exact: true }).click();
+    await page.waitForTimeout(500);
+    const nameInput = dialog.locator('input[name="displayNameInput"]');
+    await expect(nameInput).toHaveValue('Luis');
+    await nameInput.fill('Luis H');
+    // the cross next to the field takes the typed name back, like the JS shell
+    await dialog.locator('button[type="reset"]').click();
+    await expect(nameInput).toHaveValue('Luis');
+    await healthy('display name reset');
+    // removing the picture asks first; cancelling keeps it
+    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(page.getByText('Are you sure', { exact: false }).first()).toBeVisible();
+    await healthy('remove avatar alert');
+    await page.keyboard.press('Escape');
+    await expect(dialog.getByRole('button', { name: 'Remove', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+    // the confirm button is the last "Remove" on the page (the alert opens above the settings)
+    await page.getByRole('button', { name: 'Remove', exact: true }).last().click();
+    await expect(dialog.getByRole('button', { name: 'Remove', exact: true })).toHaveCount(0);
+    await healthy('avatar removed');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+  test('settings developer tools: access token and all account data types natively', async () => {
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Developer Tools', exact: true }).click();
+    await page.waitForTimeout(400);
+    const enable = dialog.locator('xpath=.//p[normalize-space()="Enable Developer Tools"]/following::*[@role="switch"][1]');
+    if ((await enable.getAttribute('aria-checked')) !== 'true') await enable.click({ force: true });
+    await expect(dialog.getByText('Access Token', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.calls.filter((c) => c === 'backend_access_token').length))
+      .toBeGreaterThanOrEqual(1);
+    await healthy('access token');
+    await dialog.getByRole('button', { name: 'Expand', exact: true }).click();
+    await expect(dialog.getByText('app.diddy.extra', { exact: true })).toBeVisible();
+    await healthy('account data types');
+    // set developer tools back off for the later tests
+    await enable.click({ force: true });
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
 });

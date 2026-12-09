@@ -1,7 +1,8 @@
 import React, { FormEventHandler, useCallback, useEffect, useState } from 'react';
-import { Avatar, Box, Button, Input, Spinner, Text, color, config } from 'folds';
+import { Avatar, Box, Button, Icon, IconButton, Icons, Input, Spinner, Text, color, config } from 'folds';
 import { useTranslation } from 'react-i18next';
 import { InsetGroup, InsetRow, InsetSection } from '../inset-list';
+import { RemoveAvatarAlert } from './RemoveAvatarAlert';
 import { UserAvatar } from '../../../components/user-avatar';
 import { useAlive } from '../../../hooks/useAlive';
 import { useFilePicker } from '../../../hooks/useFilePicker';
@@ -35,6 +36,7 @@ export function NativeProfileEditor({ session }: { session: NativeSession }) {
   const [nameError, setNameError] = useState<string>();
   const [uploading, setUploading] = useState(false);
   const [pictureError, setPictureError] = useState<string>();
+  const [alertRemove, setAlertRemove] = useState(false);
 
   const fallbackName = getMxIdLocalPart(userId) ?? userId;
   const shownName = profile?.displayName ?? fallbackName;
@@ -104,6 +106,7 @@ export function NativeProfileEditor({ session }: { session: NativeSession }) {
   const pickFile = useFilePicker(handleFile, false);
 
   const handleRemove = async () => {
+    setAlertRemove(false);
     setUploading(true);
     setPictureError(undefined);
     try {
@@ -141,7 +144,7 @@ export function NativeProfileEditor({ session }: { session: NativeSession }) {
                     variant="Critical"
                     fill="None"
                     radii="300"
-                    onClick={handleRemove}
+                    onClick={() => setAlertRemove(true)}
                   >
                     <Text size="B300">{t('settings.profile.remove')}</Text>
                   </Button>
@@ -180,6 +183,11 @@ export function NativeProfileEditor({ session }: { session: NativeSession }) {
               {t('settings.profile.pngJpgGifWebp')}
             </Text>
           )}
+          <RemoveAvatarAlert
+            open={alertRemove}
+            onClose={() => setAlertRemove(false)}
+            onConfirm={handleRemove}
+          />
         </InsetRow>
         <InsetRow
           title={t('settings.profile.displayName')}
@@ -202,6 +210,23 @@ export function NativeProfileEditor({ session }: { session: NativeSession }) {
                   radii="300"
                   style={{ paddingRight: config.space.S200 }}
                   readOnly={saving || !profile}
+                  after={
+                    hasChanges &&
+                    !saving && (
+                      <IconButton
+                        type="reset"
+                        onClick={() => {
+                          setName(profile?.displayName ?? '');
+                          setNameError(undefined);
+                        }}
+                        size="300"
+                        radii="300"
+                        variant="Secondary"
+                      >
+                        <Icon src={Icons.Cross} size="100" />
+                      </IconButton>
+                    )
+                  }
                 />
               </Box>
               <Button
