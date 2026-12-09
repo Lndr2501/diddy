@@ -27,6 +27,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Room } from 'matrix-js-sdk';
 import FocusTrap from 'focus-trap-react';
+import { useTranslation } from 'react-i18next';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { mDirectAtom } from '../../../state/mDirectList';
 import {
@@ -89,7 +90,6 @@ import { SpaceJoinMenuItems } from '../../../components/space-join/SpaceJoinMenu
 import * as css from './Space.css';
 import { useDirectRooms } from '../direct/useDirectRooms';
 import { factoryRoomIdByActivity } from '../../../utils/sort';
-import { useTranslation } from 'react-i18next';
 import { useNativeSession } from '../../../hooks/useMatrixSession';
 import {
   useNativeRoomAdapter,
@@ -663,6 +663,7 @@ const NativeSpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ room, requ
   const { t } = useTranslation();
   const store = useNativeRoomListStore();
   const nativeState = useNativeRoomListState();
+  const openSpaceSettings = useOpenSpaceSettings();
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const [invitePrompt, setInvitePrompt] = useState(false);
 
@@ -692,6 +693,11 @@ const NativeSpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ room, requ
       ? canonicalAliasOrRoomId(nativeState.roomsById, room.roomId)
       : room.roomId;
     copyToClipboard(getMatrixToRoom(roomIdOrAlias));
+    requestClose();
+  };
+
+  const handleSpaceSettings = () => {
+    openSpaceSettings(room.roomId);
     requestClose();
   };
 
@@ -742,6 +748,16 @@ const NativeSpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ room, requ
         >
           <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
             {t('nav.space.copyLink')}
+          </Text>
+        </MenuItem>
+        <MenuItem
+          onClick={handleSpaceSettings}
+          size="300"
+          after={<Icon size="100" src={Icons.Setting} />}
+          radii="300"
+        >
+          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+            {t('nav.space.spaceSettings')}
           </Text>
         </MenuItem>
       </Box>

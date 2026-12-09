@@ -11,7 +11,8 @@ import {
   Text,
 } from 'folds';
 import FocusTrap from 'focus-trap-react';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
 import { stopPropagation } from '../../utils/keyboard';
 import { hasSeenIntro, markIntroSeen, onOpenIntro } from '../../plugins/diddy/intro';
 import { INTRO_STEPS } from './introSteps';
@@ -22,8 +23,9 @@ import * as css from './MatrixIntro.css';
  * start of an account and again from the account menu.
  */
 export function MatrixIntro() {
-  const mx = useMatrixClient();
-  const userId = mx.getSafeUserId();
+  const nativeSession = useNativeSession();
+  const mx = useMatrixClientOptional();
+  const userId = nativeSession?.identity()?.userId ?? mx?.getSafeUserId() ?? '';
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(0);
 

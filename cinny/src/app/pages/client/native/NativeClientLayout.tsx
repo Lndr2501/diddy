@@ -17,10 +17,13 @@ import { SpaceProvider } from '../../../hooks/useSpace';
 import { resolveRoomIdFromAlias } from '../../../../client/nativeRoomListStore';
 import { extractRoomIdFromPath } from '../../../../client/nativeRoomSettings';
 import { RoomSettingsRenderer } from '../../../features/room-settings';
+import { SpaceSettingsRenderer } from '../../../features/space-settings';
+import { SearchModalRenderer } from '../../../features/search';
+import { CreateRoomModalRenderer } from '../../../features/create-room';
+import { CreateSpaceModalRenderer } from '../../../features/create-space';
 import { UserRoomProfileRenderer } from '../../../components/UserRoomProfileRenderer';
 import { NativeMembersDrawer } from '../../../features/room/NativeMembersDrawer';
 import { ClientRoomsNotificationPreferences } from '../ClientRoomsNotificationPreferences';
-import { useSettingsSync } from '../../../plugins/diddy/useSettingsSync';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { ClientInitStorageAtom } from '../ClientInitStorageAtom';
@@ -30,13 +33,9 @@ import { Inbox } from '../inbox';
 import { Space } from '../space';
 import { isRoomAlias } from '../../../utils/matrix';
 import { NativeLoginSecurity } from './NativeLoginSecurity';
+import { NativeClientNonUIFeatures } from './NativeClientNonUIFeatures';
 
 const EMPTY_CAPABILITIES = {};
-
-function NativeSettingsSync() {
-  useSettingsSync();
-  return null;
-}
 
 /**
  * Keeps the active area's room list (Home, Space, or Inbox) mounted alongside `<Outlet />` so
@@ -107,27 +106,32 @@ export function NativeClientLayout({
 
   const content = (
     <ClientRoomsNotificationPreferences>
-      <NativeSettingsSync />
-      <Box grow="Yes" direction="Column" style={{ minWidth: 0, minHeight: 0 }}>
-        {session?.capabilities.recovery && (
-          <NativeLoginSecurity session={session} freshLogin={freshLogin} />
-        )}
-        <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
-          <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
-            {session ? <NativeNavigationBody>{children}</NativeNavigationBody> : children}
-          </Box>
-          {session && activeRoomId && membersOpen && (
-            <NativeMembersDrawer
-              roomId={activeRoomId}
-              session={session}
-              onClose={() => setMembersOpen(false)}
-            />
+      <NativeClientNonUIFeatures>
+        <Box grow="Yes" direction="Column" style={{ minWidth: 0, minHeight: 0 }}>
+          {session?.capabilities.recovery && (
+            <NativeLoginSecurity session={session} freshLogin={freshLogin} />
           )}
+          <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
+            <Box grow="Yes" style={{ minWidth: 0, minHeight: 0 }}>
+              {session ? <NativeNavigationBody>{children}</NativeNavigationBody> : children}
+            </Box>
+            {session && activeRoomId && membersOpen && (
+              <NativeMembersDrawer
+                roomId={activeRoomId}
+                session={session}
+                onClose={() => setMembersOpen(false)}
+              />
+            )}
+          </Box>
         </Box>
-      </Box>
-      <RoomSettingsRenderer />
-      <UserRoomProfileRenderer />
-      <ImageViewerHost />
+        <SearchModalRenderer />
+        <CreateRoomModalRenderer />
+        <CreateSpaceModalRenderer />
+        <RoomSettingsRenderer />
+        <SpaceSettingsRenderer />
+        <UserRoomProfileRenderer />
+        <ImageViewerHost />
+      </NativeClientNonUIFeatures>
     </ClientRoomsNotificationPreferences>
   );
   // The room list store and the providers the shared lists expect wrap everything, so settings,

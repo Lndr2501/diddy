@@ -2,7 +2,9 @@ import { Room } from 'matrix-js-sdk';
 import { useAtomValue } from 'jotai';
 import { useCallback, useMemo } from 'react';
 import { allRoomsAtom } from '../state/room-list/roomList';
-import { useMatrixClient } from './useMatrixClient';
+import { useMatrixClientOptional } from './useMatrixClient';
+import { useNativeSession } from './useMatrixSession';
+import { useNativeRoomAdapter } from './useNativeRoomList';
 
 export const useAllJoinedRoomsSet = () => {
   const allRooms = useAtomValue(allRoomsAtom);
@@ -13,16 +15,19 @@ export const useAllJoinedRoomsSet = () => {
 
 export type GetRoomCallback = (roomId: string) => Room | undefined;
 export const useGetRoom = (rooms: Set<string>): GetRoomCallback => {
-  const mx = useMatrixClient();
+  const nativeSession = useNativeSession();
+  const getNativeRoom = useNativeRoomAdapter();
+  const mx = useMatrixClientOptional();
 
   const getRoom: GetRoomCallback = useCallback(
     (rId: string) => {
       if (rooms.has(rId)) {
-        return mx.getRoom(rId) ?? undefined;
+        if (nativeSession) return getNativeRoom(rId);
+        return mx?.getRoom(rId) ?? undefined;
       }
       return undefined;
     },
-    [mx, rooms]
+    [nativeSession, getNativeRoom, mx, rooms]
   );
 
   return getRoom;

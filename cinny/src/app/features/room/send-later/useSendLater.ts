@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { ClientEvent, IContent, MatrixClient, Room, SyncState } from 'matrix-js-sdk';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useMatrixClient, useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import { useNativeRoomListState } from '../../../hooks/useNativeRoomList';
+import { roomDisplayName } from '../../../../client/nativeRoomListStore';
 import {
   otherServerMessagesAtomFamily,
   scheduledMessagesAtomFamily,
@@ -140,11 +143,87 @@ export const useScheduleMessage = (room: Room) => {
 };
 
 /**
+ * Runs for the logged-in account on the native Rust backend: sends due local scheduled messages
+ * via `backend_send_event` and posts the same late / not-in-room toasts as the JS runner.
+ */
+export function useNativeScheduledMessagesRunner() {
+  const session = useNativeSession();
+  const nativeRooms = useNativeRoomListState();
+  const userId = session?.identity()?.userId ?? '';
+  const listAtom = scheduledMessagesAtomFamily(userId);
+  const items = useAtomValue(listAtom);
+  const dispatch = useSetAtom(listAtom);
+  const pushToast = useSetAtom(pushToastAtom);
+  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const [tick, setTick] = useState(0);
+  const sentRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    const wake = () => setTick((t) => t + 1);
+    window.addEventListener('online', wake);
+    window.addEventListener('focus', wake);
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      window.removeEventListener('online', wake);
+      window.removeEventListener('focus', wake);
+      document.removeEventListener('visibilitychange', wake);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!session || !nativeRooms?.loaded || session.getState() !== 'syncing') return undefined;
+    const now = Date.now();
+    const due = dueMessages(items, now).filter((m) => !sentRef.current.has(m.id));
+    due.forEach((m) => {
+      sentRef.current.add(m.id);
+      const room = nativeRooms.roomsById[m.roomId];
+      const roomName = room ? roomDisplayName(room) : 'a room';
+      if (!room) {
+        pushToast({
+          key: `send-later-${m.id}`,
+          title: 'Scheduled message not sent',
+          body: `You are no longer in ${roomName}.`,
+          stamp: now,
+        });
+      } else {
+        session
+          .call('backend_send_event', {
+            roomId: m.roomId,
+            eventType: 'm.room.message',
+            content: m.content as Record<string, unknown>,
+          })
+          .catch(() => undefined);
+        if (wasSentLate(m.sendAt, now)) {
+          pushToast({
+            key: `send-later-${m.id}`,
+            title: 'Scheduled message sent late',
+            body: `${roomName}: it was due ${formatSendAt(
+              m.sendAt,
+              now,
+              hour24Clock
+            )}, but Diddy was not running.`,
+            roomId: m.roomId,
+            stamp: now,
+          });
+        }
+      }
+    });
+    if (due.length > 0) dispatch({ type: 'REMOVE_MANY', ids: due.map((m) => m.id) });
+    const waiting = items.filter((m) => !sentRef.current.has(m.id));
+    const wait = nextDueIn(waiting, now);
+    if (wait === undefined) return undefined;
+    const timer = window.setTimeout(() => setTick((t) => t + 1), Math.min(wait + 50, MAX_TIMER_MS));
+    return () => window.clearTimeout(timer);
+  }, [session, nativeRooms, items, tick, dispatch, pushToast, hour24Clock]);
+}
+
+/**
  * Runs for the logged-in account: sends local messages when they are due (on start the overdue
  * ones, marked as sent late) and keeps the server messages in line with the server's list.
  */
 export function useScheduledMessagesRunner() {
-  const mx = useMatrixClient();
+  const mx = useMatrixClientOptional();
+  if (!mx) throw new Error('MatrixClient not initialized!');
   const userId = mx.getUserId() ?? '';
   const store = useStore();
   const listAtom = scheduledMessagesAtomFamily(userId);

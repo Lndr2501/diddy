@@ -76,6 +76,7 @@ import { copyToClipboard } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
 import { getMatrixToRoom } from '../../../plugins/matrix-to';
 import { millify } from '../../../plugins/millify';
+import { HeaderSearchField } from '../../../components/top-actions';
 import * as css from '../RoomViewHeader.css';
 import { NativeCallBar } from './NativeCallBar';
 import { NativeRoomPinMenu } from './NativeRoomPinMenu';
@@ -714,6 +715,7 @@ export function NativeRoomHeader({
               </FocusTrap>
             }
           />
+          {screenSize !== ScreenSize.Mobile && <HeaderSearchField />}
         </Box>
       </Box>
     </PageHeader>

@@ -112,7 +112,9 @@
   const transfers = new Map();
   let handle = 0;
   const pending = [];
-  const store = {};
+  const store = {
+    'm.direct': { '@anton:test.local': ['!anton:test.local'] },
+  };
   const calls = [];
   const unknown = [];
 
@@ -189,7 +191,19 @@
     backend_kick: () => null,
     backend_ban: () => null,
     backend_unban: () => null,
-    backend_create_room: () => ({ roomId: '!new:test.local' }),
+    backend_create_room: (a) => {
+      const opts = a.options || {};
+      const roomId = `!new${(n += 1)}:test.local`;
+      const isSpace = Boolean(opts.creation_content && opts.creation_content.type === 'm.space');
+      rooms.push(room(roomId, opts.name || (isSpace ? 'New Space' : 'New Room'), {
+        topic: opts.topic || null,
+        isSpace,
+        isDirect: Boolean(opts.is_direct),
+        encrypted: Boolean(opts.encrypted),
+        joinedMembers: 1,
+      }));
+      return roomId;
+    },
     backend_public_rooms: () => ({
       chunk: [{
         roomId: '!pub:test.local', name: 'Public Room', topic: 'Open', canonicalAlias: '#pub:test.local',
@@ -260,6 +274,40 @@
   window.__mock = {
     calls, unknown,
     push: (delta) => pending.splice(0).forEach((resolve) => resolve(delta)),
+    addIncomingMessage: (roomId, sender, body, highlight = false) => {
+      const m = msg(sender, body, 0);
+      if (!messages[roomId]) messages[roomId] = [];
+      messages[roomId].push(m);
+      const target = rooms.find((r) => r.roomId === roomId);
+      if (target) {
+        target.notifications = (target.notifications || 0) + 1;
+        if (highlight) target.highlights = (target.highlights || 0) + 1;
+      }
+      pending.splice(0).forEach((resolve) => resolve({
+        nextBatch: `b${(n += 1)}`,
+        rooms: [{ roomId, newEvents: 1, limited: false }],
+      }));
+      return m.eventId;
+    },
+    markReadElsewhere: (roomId, eventId) => {
+      const target = rooms.find((r) => r.roomId === roomId);
+      if (target) {
+        target.notifications = 0;
+        target.highlights = 0;
+      }
+      pending.splice(0).forEach((resolve) => resolve({
+        nextBatch: `b${(n += 1)}`,
+        rooms: [{ roomId, newEvents: 0, limited: false }],
+        ephemeral: [{ roomId, receipts: [{ eventId: eventId || '$read', userId: ME, receiptType: 'm.read' }] }],
+      }));
+    },
+    addInvite: (roomId, displayName, inviter) => {
+      invites.push({ roomId, displayName, avatarUrl: null, isDirect: false, inviter });
+      pending.splice(0).forEach((resolve) => resolve({
+        nextBatch: `b${(n += 1)}`,
+        invitedRoomIds: [roomId],
+      }));
+    },
     errors: [],
   };
   window.addEventListener('error', (e) => window.__mock.errors.push(String(e.message)));
@@ -271,4 +319,5 @@
   // opted in and already signed in, as after the first run
   localStorage.setItem('diddy_rust_backend', '1');
   localStorage.setItem('diddy_rust_backend_identity', JSON.stringify({ homeserver: HS, userId: ME }));
+  localStorage.setItem(`diddy-intro-seen:${ME}`, '1');
 })();
