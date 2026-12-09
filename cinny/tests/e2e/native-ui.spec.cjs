@@ -379,8 +379,47 @@ test.describe('native shell (Rust backend) UI', () => {
 
     await page.getByRole('button', { name: 'More Options', exact: true }).last().click();
     await expect(page.getByRole('button', { name: 'Space Settings', exact: true })).toBeVisible();
-    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: 'Join All Rooms', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Auto-Join Rooms', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
     await healthy('space lobby header menu');
+
+    // Join All Rooms: the lobby's rooms are joined already, so the menu says so (no crash, no error text)
+    await page.getByRole('button', { name: 'Join All Rooms', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Already in all rooms', exact: true })).toBeVisible();
+    await healthy('space lobby join all rooms');
+
+    // Auto-Join Rooms is stored like the JS shell does (same key, per user) and can be switched off again
+    await page.getByRole('button', { name: 'Auto-Join Rooms', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Auto-Join Rooms', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(
+      await page.evaluate(() => localStorage.getItem('autoJoinSpaces:@luis:test.local') ?? '')
+    ).toContain('!team:test.local');
+    await page.getByRole('button', { name: 'Auto-Join Rooms', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Auto-Join Rooms', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+    await healthy('space lobby auto-join rooms');
+
+    // Space Settings from the lobby opens the SPACE settings (the room settings have a Media & Files page)
+    await page.getByRole('button', { name: 'Space Settings', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Permissions', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Media & Files', exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await healthy('space lobby space settings');
+
+    // the header search field opens the global search (desktop only, like the JS lobby)
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.getByLabel('Search rooms, people and spaces')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByLabel('Search rooms, people and spaces')).toHaveCount(0);
+    await healthy('space lobby header search');
 
     await page.getByRole('link', { name: 'Team Lounge' }).first().click();
     await healthy('space room');
@@ -394,6 +433,9 @@ test.describe('native shell (Rust backend) UI', () => {
     await expect(page.getByText('Release 1.16.1 ist raus').first()).toBeVisible();
     await expect(page.getByText('Hey, hast du den Build gesehen?').first()).toBeVisible();
     await expect(page.getByText(/not available with the Rust backend yet/i)).toHaveCount(0);
+    // a reply shows the quote of the message it answers (the first is the notification itself)
+    await expect(page.getByText('Sehr gut').first()).toBeVisible();
+    expect(await page.getByText('Release 1.16.1 ist raus').count()).toBeGreaterThan(1);
     await healthy('inbox Notifications');
 
     await page.getByRole('button', { name: 'Highlighted', exact: true }).click();

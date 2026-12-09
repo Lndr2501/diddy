@@ -221,6 +221,14 @@
           actions: ['notify'],
           event: messages['!anton:test.local'][0],
         },
+        {
+          // a reply: its quote is the earlier message of the same room
+          roomId: '!dev:test.local',
+          read: false,
+          ts: messages['!dev:test.local'][1].timestampMs,
+          actions: ['notify'],
+          event: messages['!dev:test.local'][1],
+        },
       ];
       const filtered = a.only === 'highlight'
         ? all.filter((item) => item.actions.some((act) => act && act.set_tweak === 'highlight'))
