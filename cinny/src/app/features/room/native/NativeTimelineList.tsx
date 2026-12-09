@@ -15,6 +15,10 @@ type NativeTimelineListProps = {
   renderItem: (item: NativeTimelineItem, jumpTo: (eventId: string) => void) => ReactNode;
   /** Whether the newest message is on screen (drives the read receipt). */
   onAtBottomChange: (atBottom: boolean) => void;
+  /** Event ID to scroll into view (e.g. from pinned messages, jump-to-time, search, media). */
+  focusEventId?: string;
+  /** Monotonic counter so re-selecting the same event ID scrolls again. */
+  focusRequestId?: number;
   empty: ReactNode;
 };
 
@@ -28,6 +32,8 @@ export function NativeTimelineList({
   loadOlder,
   renderItem,
   onAtBottomChange,
+  focusEventId,
+  focusRequestId,
   empty,
 }: NativeTimelineListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -105,6 +111,19 @@ export function NativeTimelineList({
     const target = scrollRef.current?.querySelector(`[data-event-id="${CSS.escape(eventId)}"]`);
     target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }, []);
+
+  const lastFocusedRef = useRef<string>();
+  useEffect(() => {
+    if (!focusEventId) return;
+    const token = `${focusEventId}:${focusRequestId ?? 0}`;
+    if (lastFocusedRef.current === token) return;
+    const target = scrollRef.current?.querySelector(
+      `[data-event-id="${CSS.escape(focusEventId)}"]`
+    );
+    if (!target) return;
+    lastFocusedRef.current = token;
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [focusEventId, focusRequestId, items]);
 
   return (
     <Box grow="Yes" direction="Column" style={{ minHeight: 0, position: 'relative' }}>

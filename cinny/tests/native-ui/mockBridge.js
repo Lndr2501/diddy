@@ -76,10 +76,17 @@
     { userId: '@anton:test.local', displayName: 'Anton', avatarUrl: null, membership: 'join', powerLevel: 0 },
     { userId: '@kim:test.local', displayName: 'Kim', avatarUrl: null, membership: 'join', powerLevel: 50 },
   ];
+  const pinnedByRoom = {
+    '!dev:test.local': ['$e6'],
+  };
+  const pushRules = {
+    global: { override: [], content: [], room: [], sender: [], underride: [] },
+  };
   const stateEvents = (roomId, type, key) => {
     const ev = (t, k, content) => ({
       type: t, state_key: k, content, sender: ME, event_id: `$s_${t}_${k}`, origin_server_ts: now - 1e7, room_id: roomId,
     });
+    const pinned = pinnedByRoom[roomId] || [];
     const all = [
       ev('m.room.create', '', { creator: ME, room_version: '10', ...(roomId === '!team:test.local' ? { type: 'm.space' } : {}) }),
       ev('m.room.power_levels', '', {
@@ -90,6 +97,8 @@
       ev('m.room.join_rules', '', { join_rule: 'invite' }),
       ev('m.room.history_visibility', '', { history_visibility: 'shared' }),
       ev('m.room.guest_access', '', { guest_access: 'forbidden' }),
+      ...(pinned.length > 0 ? [ev('m.room.pinned_events', '', { pinned: [...pinned] })] : []),
+      ...(roomId === '!child:test.local' ? [ev('m.room.retention', '', { max_lifetime: 86400000 })] : []),
       ...(roomId === '!team:test.local'
         ? [ev('m.space.child', '!child:test.local', { via: ['test.local'] })]
         : []),
@@ -130,7 +139,7 @@
     backend_room_state: (a) => stateEvents(a.roomId, a.eventType, a.stateKey),
     backend_get_account_data: (a) => (a.roomId ? null : store[a.eventType] ?? null),
     backend_set_account_data: (a) => { store[a.eventType] = a.content; return null; },
-    backend_push_rules: () => ({ global: { override: [], content: [], room: [], sender: [], underride: [] } }),
+    backend_push_rules: () => JSON.parse(JSON.stringify(pushRules)),
     backend_encryption_state: () => ({
       crossSigning: true, crossSigningComplete: true, backup: 'enabled', backupOnServer: true,
       recovery: 'enabled', deviceVerified: true,
@@ -146,8 +155,34 @@
     backend_redact: () => `$red${(n += 1)}`,
     backend_send_receipt: () => null,
     backend_set_typing: () => null,
-    backend_set_room_notification_mode: () => null,
-    backend_send_state: () => `$st${(n += 1)}`,
+    backend_set_room_notification_mode: (a) => {
+      pushRules.global.override = pushRules.global.override.filter((r) => r.rule_id !== a.roomId);
+      pushRules.global.room = pushRules.global.room.filter((r) => r.rule_id !== a.roomId);
+      if (a.mode === 'mute') {
+        pushRules.global.override.push({
+          rule_id: a.roomId, default: false, enabled: true,
+          conditions: [{ kind: 'event_match', key: 'room_id', pattern: a.roomId }],
+          actions: ['dont_notify'],
+        });
+      } else if (a.mode === 'all') {
+        pushRules.global.room.push({
+          rule_id: a.roomId, default: false, enabled: true,
+          actions: ['notify', { set_tweak: 'sound', value: 'default' }],
+        });
+      } else if (a.mode === 'mentions') {
+        pushRules.global.room.push({
+          rule_id: a.roomId, default: false, enabled: true,
+          actions: ['dont_notify'],
+        });
+      }
+      return null;
+    },
+    backend_send_state: (a) => {
+      if (a.eventType === 'm.room.pinned_events') {
+        pinnedByRoom[a.roomId] = Array.isArray(a.content && a.content.pinned) ? [...a.content.pinned] : [];
+      }
+      return `$st${(n += 1)}`;
+    },
     backend_join: (a) => a.room,
     backend_leave: () => null,
     backend_invite: () => null,
@@ -164,7 +199,10 @@
     }),
     backend_search_users: () => ({ results: [{ userId: '@kim:test.local', displayName: 'Kim', avatarUrl: null }], limited: false }),
     backend_search_messages: (a) => {
-      const all = Object.entries(messages).flatMap(([roomId, list]) => list.map((m) => ({ roomId, m })));
+      const allowed = Array.isArray(a.roomIds) && a.roomIds.length > 0 ? new Set(a.roomIds) : null;
+      const all = Object.entries(messages)
+        .filter(([roomId]) => !allowed || allowed.has(roomId))
+        .flatMap(([roomId, list]) => list.map((m) => ({ roomId, m })));
       const hits = all.filter(({ m }) => m.body && m.body.toLowerCase().includes(String(a.term || '').toLowerCase()));
       return {
         results: hits.map(({ roomId, m }, i) => ({

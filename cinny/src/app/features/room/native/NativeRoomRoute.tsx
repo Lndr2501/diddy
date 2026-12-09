@@ -14,12 +14,28 @@ import { NativeRoomView } from './NativeRoomView';
 export function NativeRoomRoute() {
   const session = useNativeSession();
   const listState = useNativeRoomListState();
-  const { roomIdOrAlias } = useParams();
+  const { roomIdOrAlias, eventId, spaceIdOrAlias } = useParams();
   if (!session || !roomIdOrAlias) return null;
   const routed = decodeURIComponent(roomIdOrAlias);
   const roomId = routed.startsWith('#')
     ? listState && resolveRouteRoomId(listState.roomsById, routed)
     : routed;
   if (!roomId) return null;
-  return <NativeRoomView key={roomId} session={session} roomId={roomId} />;
+  const spaceRouted = spaceIdOrAlias ? decodeURIComponent(spaceIdOrAlias) : undefined;
+  let parentSpaceId: string | undefined;
+  if (spaceRouted) {
+    parentSpaceId = spaceRouted.startsWith('#')
+      ? listState && resolveRouteRoomId(listState.roomsById, spaceRouted)
+      : spaceRouted;
+  }
+  const focusEventId = eventId ? decodeURIComponent(eventId) : undefined;
+  return (
+    <NativeRoomView
+      key={roomId}
+      session={session}
+      roomId={roomId}
+      focusEventId={focusEventId}
+      parentSpaceId={parentSpaceId}
+    />
+  );
 }

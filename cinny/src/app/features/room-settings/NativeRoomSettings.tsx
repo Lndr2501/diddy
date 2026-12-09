@@ -77,6 +77,7 @@ import {
 import { PowerColorBadge, PowerSwitcher } from '../../components/power';
 import { CutoutCard } from '../../components/cutout-card';
 import { NativeMembersPage } from '../room/NativeMembersDrawer';
+import { NativeMediaFiles } from './media-files/NativeMediaFiles';
 import { usePermissionGroups } from './permissions/usePermissionItems';
 import { RoomSettingsPage } from '../../state/roomSettings';
 import { StateEvent } from '../../../types/matrix/room';
@@ -1136,6 +1137,7 @@ type NativeRoomSettingsProps = {
 const NATIVE_ROOM_SETTINGS_PAGES: SettingsNavItem<RoomSettingsPage>[] = [
   { page: RoomSettingsPage.GeneralPage, name: 'General', icon: Icons.Setting },
   { page: RoomSettingsPage.MembersPage, name: 'Members', icon: Icons.User },
+  { page: RoomSettingsPage.MediaFilesPage, name: 'Media & Files', icon: Icons.Photo },
   { page: RoomSettingsPage.PermissionsPage, name: 'Permissions', icon: Icons.Lock },
 ];
 
@@ -1300,6 +1302,13 @@ export function NativeRoomSettings({
       )}
       {activePage === RoomSettingsPage.MembersPage && (
         <NativeMembersPage
+          roomId={roomId}
+          session={session}
+          requestClose={handlePageRequestClose}
+        />
+      )}
+      {activePage === RoomSettingsPage.MediaFilesPage && (
+        <NativeMediaFiles
           roomId={roomId}
           session={session}
           requestClose={handlePageRequestClose}
