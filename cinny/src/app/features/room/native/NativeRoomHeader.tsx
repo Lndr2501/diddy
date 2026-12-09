@@ -48,6 +48,7 @@ import { copyToClipboard } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
 import { getMatrixToRoom } from '../../../plugins/matrix-to';
 import { millify } from '../../../plugins/millify';
+import { HeaderSearchField } from '../../../components/top-actions';
 import type { NativeSession } from '../../../../client/nativeSession';
 import * as css from '../RoomViewHeader.css';
 import { NativeCallBar } from './NativeCallBar';
@@ -372,6 +373,7 @@ export function NativeRoomHeader({ session, roomId, room, title, nameOf }: Nativ
               </FocusTrap>
             }
           />
+          {screenSize !== ScreenSize.Mobile && <HeaderSearchField />}
         </Box>
       </Box>
     </PageHeader>
