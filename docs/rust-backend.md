@@ -924,17 +924,12 @@ Fehlertext zurück):
 
 | Befehl | Wofür | Anfrage → Antwort |
 |---|---|---|
-| `backend_get_presence`, `backend_set_presence`, Sync-Feld `presence` | Präsenz in DM-Kopfzeile, Statusanzeige serverseitig | `{userId}` → `{presence, statusMsg, lastActiveAgo}`; `{presence, statusMsg?}` → `void` |
 | `backend_timestamp_to_event` | „Springen zu Zeit" über das Rückwärtsfenster hinaus | `{roomId, ts, dir}` → `{eventId, ts}` |
 | `backend_room_event` | angeheftete Nachrichten außerhalb der geladenen Zeitleiste | `{roomId, eventId}` → `BackendMessage` |
-| `backend_verification_*` (`accept`, `start_sas`, `confirm_sas`, `cancel`) + Sync-Feld `verification` | interaktive Geräte-Verifizierung (Emoji), Backup-Wiederherstellung nach Verifizierung | siehe `ReceiveSelfDeviceVerification` |
 | `backend_space_hierarchy` | Auto-Beitritt in Spaces, Diddy-Optionen-Raum, Onboarding (die Lobby nutzt sie schon) | `{roomId, limit?, maxDepth?, suggestedOnly?, from?}` → `{rooms[], nextBatch}` |
 | `backend_delayed_events_list`, `backend_send_delayed_event`, `backend_update_delayed_event` | „Später senden" auf dem Server (MSC4140); lokal geplante Nachrichten laufen schon | `{roomId, eventType, content, delayMs}` → `{delayId}` |
 | `backend_set_room_alias`, `backend_delete_room_alias`, `backend_get_room_visibility`, `backend_set_room_visibility`, `backend_upgrade_room` | Raum-Adressen, Verzeichnis-Sichtbarkeit, Raum-Upgrade in den Einstellungen | je Matrix-Endpunkt |
 | `backend_notifications` | Posteingang → Benachrichtigungen (`GET /notifications` mit Entschlüsselung); Vertrag in `cinny/src/client/nativeInboxNotifications.ts` | `{from?, only?}` → `{notifications[], nextToken}` |
-| `backend_export_room_keys`, `backend_import_room_keys` | Einstellungen → Geräte → Lokale Sicherung (die Datei wird passwortgeschützt in der Oberfläche gebaut); Vertrag in `cinny/src/client/nativeRoomKeys.ts` | `{}` → `{keys: string}` (JSON wie `exportRoomKeysAsJson`); `{keys}` → `void` |
-| `backend_clear_cache` | Einstellungen → Über → Cache leeren und neu laden (Räume, Zeitleisten, Medien; die Anmeldung bleibt) | `{}` → `void` |
-| `backend_access_token` | Einstellungen → Entwicklerwerkzeuge (Zugriffstoken kopieren); Vertrag in `cinny/src/client/nativeDeveloper.ts` | `{}` → `{accessToken}` |
 
 ## Kontoeinstellungen: Push-Regeln, Kontakte, Pusher, Account-Data-Typen
 
@@ -964,3 +959,60 @@ direkt an die Matrix-Endpunkte, funktionieren also schon vor dem ersten Sync; ei
   keinen Listen-Endpunkt. Der Sync liest nur die Account-Daten und berührt die Sync-Position des Backends nicht.
 - Nicht eingebaut: `backend_set_push_rule_enabled` (die Oberfläche schaltet Regeln über Aktionen, nicht über `enabled`),
   E-Mail-Adressen hinzufügen/entfernen (die native Oberfläche liest nur).
+
+## Präsenz, Geräte-Verifizierung, Schlüssel-Sicherung, Cache (Sidecar, 2026-12-09)
+
+Elf Sidecar-Befehle (`rust-core/src/protocol.rs`, auch in `electron/lib/rustBackend.cjs`; Tauri hat sie nicht, die
+native Oberfläche gibt es nur in Electron):
+
+| Befehl | Anfrage → Antwort | Wo |
+|---|---|---|
+| `backend_set_presence` | `{presence: 'online'\|'unavailable'\|'offline', statusMsg?}` → `null` | `user_presence.rs` |
+| `backend_get_presence` | `{userId}` → `{presence, statusMsg, lastActiveAgo, currentlyActive}` | `user_presence.rs` |
+| `backend_verification_request` | `{deviceId?}` → `{flowId}` | `verification.rs` |
+| `backend_verification_accept`, `_start_sas`, `_confirm_sas` | `{flowId}` → `null` | `verification.rs` |
+| `backend_verification_cancel` | `{flowId, mismatch?}` → `null` | `verification.rs` |
+| `backend_export_room_keys` | `{}` → `{keys: string}` | `room_keys.rs` |
+| `backend_import_room_keys` | `{keys}` → `null` | `room_keys.rs` |
+| `backend_clear_cache` | `{}` → `null` | `maintenance.rs` |
+| `backend_access_token` | `{}` → `{accessToken}` | `maintenance.rs` |
+
+- **Präsenz.** `backend_set_presence` setzt zuerst, was die Sync-Schleife bei jeder Anfrage als `set_presence`
+  mitschickt (sonst machte der nächste `/sync` einen Abwesenden wieder online), dann `PUT /presence/{user}/status`
+  mit der Statusnachricht (leer = keine). Schlägt das PUT fehl (Präsenz am Server aus), bleibt der Sync-Zustand
+  trotzdem gesetzt; die Seite ignoriert den Fehler. Standard ist `online`. Das Sync-Delta bekommt ein Feld
+  `presence: [{userId, presence, statusMsg, lastActiveAgo, currentlyActive}]` aus `m.presence`-Ereignissen.
+  `backend_get_presence` fragt `GET /presence/{user}/status`. Die native Oberfläche liest `presence` noch nirgends
+  (nur Typ und Ereignis `presence` in `nativeSession.ts`).
+- **Verifizierung (SAS, Emoji, nur eigene Geräte).** `verification::watch` läuft mit der Sync-Schleife (und
+  endet mit ihr), hängt einen Event-Handler für `m.key.verification.request` (To-Device) an und verfolgt jede
+  Anfrage, eigene wie fremde, mit einem Tracker. Er schickt Änderungen als eigene Deltas
+  `{verification: [{flowId, userId, deviceId?, isSelf, initiatedByMe, phase, emojis?, cancelReason?}]}`;
+  `phase` ist `requested`, `ready`, `started` (mit `emojis: [[emoji, name]]`, sobald verglichen werden kann),
+  `done` oder `cancelled`. Gleiche Zustände werden nicht doppelt gemeldet; `done`/`cancelled` beenden den Tracker.
+  Den SAS-Start der Gegenseite nimmt der Tracker selbst an (`sas.accept()`), die Seite fragt dafür nichts.
+  Ablauf: wer anfragt (`backend_verification_request`, alle eigenen Geräte oder nur `deviceId`) bekommt
+  `requested`, nach der Antwort `ready` und ruft dann `backend_verification_start_sas`; der andere ruft
+  `backend_verification_accept`. Beide zeigen die gleichen sieben Emojis, jede Seite ruft `…_confirm_sas`
+  (`…_cancel` mit `mismatch: true` meldet „stimmt nicht“). Das Gerät, das die Geheimnisse
+  (Cross-Signing-Schlüssel) hält, signiert das andere beim Abschluss. Nicht umgesetzt: QR-Code-Verifizierung,
+  Verifizierung anderer Personen im Raum.
+  Oberfläche: `NativeDeviceVerification.tsx` (Dialog wie `DeviceVerification` der JS-Hülle, teilt dessen
+  Bausteine), `ReceiveNativeDeviceVerification` hängt in `NativeClientLayout`, Einstellungen → Geräte hat bei
+  unverifiziertem Gerät „Verify with another device“. Fähigkeit `verification` in `CAPABILITY_COMMANDS`.
+- **Schlüssel-Sicherung.** Das SDK (0.16) macht die Krypto-Maschine nicht öffentlich und exportiert nur in
+  verschlüsselte Dateien. `room_keys.rs` geht deshalb über eine kurzlebige Datei im Datenordner des Sidecars,
+  verschlüsselt mit einem zufälligen Einmal-Passwort, das den Prozess nie verlässt; die Datei wird in jedem Fall
+  wieder gelöscht. Heraus kommt dieselbe JSON-Liste wie bei `exportRoomKeysAsJson` (Format `ExportedRoomKey`,
+  dafür die Abhängigkeit `matrix-sdk-crypto`, gleiche Version wie im SDK). Fehler zitieren nie Schlüsseltext.
+- **Cache leeren.** `backend_clear_cache` leert den Event-Cache aller Räume (`event_cache().clear_all_rooms()`)
+  und räumt den Medien-Cache nach der Aufbewahrungsregel auf (`media().clean()`, nicht „alles löschen“).
+  Anmeldung, Krypto-Store und Raumliste bleiben.
+- **Zugriffstoken.** `backend_access_token` gibt den Token der laufenden Sitzung zurück (nie im Log).
+
+Tests: `user_presence.rs`, `verification.rs`, `room_keys.rs` und `session_tools_tests.rs` (Mock-Homeserver:
+Wire-Anfragen, `set_presence` im `/sync`, Schlüssel-Hin-und-zurück mit echter Megolm-Sitzung, Fehlerpfade);
+`cinny/tests/nativeVerification.test.cjs`, `nativeSession.test.cjs` und der Playwright-Test „verification“
+(`npm run test:native-ui`). Nur mit einem echten Homeserver prüfbar: Phase 8 von `backend_acceptance.rs`
+(`.github/workflows/backend-acceptance.yml`): Präsenz setzen und lesen, Schlüssel von Gerät 1 nach Gerät 2,
+vollständige SAS-Verifizierung zweier Geräte desselben Kontos bis `deviceVerified`, Abbruch.
