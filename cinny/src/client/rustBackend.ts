@@ -625,3 +625,59 @@ export const backendNotifications = (
       only: options.only,
     })
   );
+
+/** One `m.space.child` stripped state event returned by `/hierarchy`. */
+export type BackendHierarchyChildState = {
+  type: string;
+  stateKey: string;
+  content: {
+    via?: string[];
+    order?: string;
+    suggested?: boolean;
+    auto_join?: boolean;
+  };
+  originServerTs: number;
+};
+
+/** One room or subspace summary from `GET /_matrix/client/v1/rooms/{roomId}/hierarchy`. */
+export type BackendHierarchyRoom = {
+  roomId: string;
+  name: string | null;
+  topic: string | null;
+  canonicalAlias: string | null;
+  avatarUrl: string | null;
+  numJoinedMembers: number;
+  worldReadable: boolean;
+  guestCanJoin: boolean;
+  joinRule: string | null;
+  roomType: string | null;
+  childrenState: BackendHierarchyChildState[];
+};
+
+export type BackendSpaceHierarchyPage = {
+  rooms: BackendHierarchyRoom[];
+  /** Pass back as `from` for the next page; `null` when there are no more pages. */
+  nextBatch: string | null;
+};
+
+export type BackendSpaceHierarchyOptions = {
+  roomId: string;
+  suggestedOnly?: boolean;
+  limit?: number;
+  maxDepth?: number;
+  from?: string | null;
+};
+
+/** Paginated space hierarchy (`GET /_matrix/client/v1/rooms/{roomId}/hierarchy`), sidecar only. */
+export const backendSpaceHierarchy = (
+  options: BackendSpaceHierarchyOptions
+): Promise<BackendSpaceHierarchyPage> =>
+  withNativeError(
+    invoke('backend_space_hierarchy', {
+      roomId: options.roomId,
+      suggestedOnly: options.suggestedOnly,
+      limit: options.limit,
+      maxDepth: options.maxDepth,
+      from: options.from ?? undefined,
+    })
+  );

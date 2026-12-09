@@ -1,6 +1,5 @@
 import React from 'react';
 import { Outlet, Route, createRoutesFromElements } from 'react-router-dom';
-import { useTranslation } from 'react-i18next';
 import {
   CREATE_PATH,
   DIRECT_CREATE_PATH,
@@ -18,7 +17,6 @@ import {
   SPACE_SEARCH_PATH,
 } from '../../paths';
 import { NativeClientRoot } from './NativeClientRoot';
-import { NativeUnavailable } from './NativeUnavailable';
 import { nativeRoomRoutes } from '../../../features/room/native/nativeRoomRoutes';
 import { WelcomePage } from '../WelcomePage';
 import { HomeCreateRoom } from '../home/CreateRoom';
@@ -28,6 +26,7 @@ import { Invites, NativeNotifications, NativeSaved } from '../inbox';
 import { Create } from '../create';
 import { NativeSearchPage } from '../../../features/native-directory/NativeSearchPage';
 import { NativeExplore } from '../../../features/native-directory/NativeExplore';
+import { NativeLobby } from '../../../features/lobby/native';
 
 /**
  * The routes of the native shell (opt-in Rust backend). Every area starts as `NativeUnavailable`;
@@ -52,10 +51,9 @@ function AreaSpace() {
   );
 }
 function AreaSpaceLobby() {
-  const { t } = useTranslation();
   return (
     <RouteSpaceProvider>
-      <NativeUnavailable area={t('nav.space.lobby')} />
+      <NativeLobby />
     </RouteSpaceProvider>
   );
 }
