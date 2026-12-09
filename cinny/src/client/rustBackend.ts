@@ -415,6 +415,59 @@ export const backendSetRoomNotificationMode = (
   mode: BackendRoomNotificationMode
 ): Promise<void> => withNativeError(invoke('backend_set_room_notification_mode', { roomId, mode }));
 
+/** Rule kinds of the account's global push rules (`PUT /pushrules/global/{kind}/{ruleId}`). */
+export type BackendPushRuleKind = 'override' | 'underride' | 'sender' | 'room' | 'content';
+
+/** A global push rule as the sidecar takes it; `enabled` switches the rule after it is written. */
+export type BackendPushRule = {
+  rule_id: string;
+  enabled?: boolean;
+  default?: boolean;
+  pattern?: string;
+  conditions?: unknown[];
+  actions: unknown[];
+};
+
+/** Sets the actions of one rule (default rules the account has not stored yet included). */
+export const backendSetPushRuleActions = (
+  kind: BackendPushRuleKind,
+  ruleId: string,
+  actions: unknown[]
+): Promise<void> =>
+  withNativeError(invoke('backend_set_push_rule_actions', { kind, ruleId, actions }));
+
+/** Creates or replaces a rule (a keyword is a `content` rule with a `pattern`). */
+export const backendPutPushRule = (kind: BackendPushRuleKind, rule: BackendPushRule): Promise<void> =>
+  withNativeError(invoke('backend_put_push_rule', { kind, rule }));
+
+/** Removes a rule; one that is already gone counts as removed. */
+export const backendDeletePushRule = (kind: BackendPushRuleKind, ruleId: string): Promise<void> =>
+  withNativeError(invoke('backend_delete_push_rule', { kind, ruleId }));
+
+/** Email addresses and phone numbers of the account (`GET /account/3pid`), times in ms. */
+export const backendThreepids = (): Promise<{
+  threepids: { medium: string; address: string; validatedAt?: number; addedAt?: number }[];
+}> => withNativeError(invoke('backend_threepids'));
+
+/** The account's pushers in the Matrix shape (`GET /pushers`). */
+export const backendPushers = (): Promise<{ pushers: Record<string, unknown>[] }> =>
+  withNativeError(invoke('backend_pushers'));
+
+/** Sets a pusher (`POST /pushers/set`); `kind: null` removes the one with this key and app id. */
+export const backendSetPusher = (pusher: {
+  pushkey: string;
+  app_id: string;
+  kind: string | null;
+  app_display_name?: string;
+  device_display_name?: string;
+  lang?: string;
+  data?: Record<string, unknown>;
+}): Promise<void> => withNativeError(invoke('backend_set_pusher', { pusher }));
+
+/** Global account-data event types of the account, sorted. */
+export const backendAccountDataTypes = (): Promise<{ types: string[] }> =>
+  withNativeError(invoke('backend_account_data_types'));
+
 /** Matrix createRoom options, including is_direct for DMs and creation_content.type for spaces. */
 export type BackendCreateRoomOptions = Omit<ICreateRoomOpts, 'invite_3pid'> & {
   /** Include the standard Megolm encryption event at creation. */
