@@ -48,7 +48,7 @@ pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The commands the sidecar serves: the ten stage-1 `backend_*` commands of
 /// the Tauri shell (same names) plus the sidecar-only ones after them.
-pub const COMMANDS: [&str; 53] = [
+pub const COMMANDS: [&str; 60] = [
     "backend_info",
     "backend_login_flows",
     "backend_login_token",
@@ -102,6 +102,13 @@ pub const COMMANDS: [&str; 53] = [
     "backend_kick",
     "backend_ban",
     "backend_unban",
+    "backend_set_push_rule_actions",
+    "backend_put_push_rule",
+    "backend_delete_push_rule",
+    "backend_threepids",
+    "backend_pushers",
+    "backend_set_pusher",
+    "backend_account_data_types",
 ];
 
 /// Size and concurrency bounds of one [`serve_with`] loop.
@@ -400,6 +407,32 @@ struct RoomNotificationArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetPushRuleActionsArgs {
+    kind: String,
+    rule_id: String,
+    actions: Vec<matrix_sdk::ruma::push::Action>,
+}
+
+#[derive(Deserialize)]
+struct PutPushRuleArgs {
+    kind: String,
+    rule: crate::account_settings::PushRuleArg,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeletePushRuleArgs {
+    kind: String,
+    rule_id: String,
+}
+
+#[derive(Deserialize)]
+struct SetPusherArgs {
+    pusher: crate::account_settings::PusherArg,
+}
+
+#[derive(Deserialize)]
 struct CreateRoomArgs {
     options: crate::account::CreateRoomOptions,
 }
@@ -637,6 +670,26 @@ impl Backend {
                 let a: RoomNotificationArgs = parse_args(cmd, args, false)?;
                 to_value(crate::account::set_room_notification_mode(state, a.room_id, a.mode).await?)
             }
+            "backend_set_push_rule_actions" => {
+                let a: SetPushRuleActionsArgs = parse_args(cmd, args, false)?;
+                to_value(crate::account_settings::set_push_rule_actions(state, &a.kind, a.rule_id, a.actions).await?)
+            }
+            "backend_put_push_rule" => {
+                let a: PutPushRuleArgs = parse_args(cmd, args, false)?;
+                to_value(crate::account_settings::put_push_rule(state, &a.kind, a.rule).await?)
+            }
+            "backend_delete_push_rule" => {
+                let a: DeletePushRuleArgs = parse_args(cmd, args, false)?;
+                to_value(crate::account_settings::delete_push_rule(state, &a.kind, a.rule_id).await?)
+            }
+            "backend_threepids" => crate::account_settings::threepids(state).await.map_err(Into::into),
+            "backend_pushers" => crate::account_settings::pushers(state).await.map_err(Into::into),
+            "backend_set_pusher" => {
+                // The push key of an email pusher is the address: no serde detail that could quote it.
+                let a: SetPusherArgs = parse_args(cmd, args, true)?;
+                to_value(crate::account_settings::set_pusher(state, a.pusher).await?)
+            }
+            "backend_account_data_types" => crate::account_settings::account_data_types(state).await.map_err(Into::into),
             "backend_create_room" => {
                 let a: CreateRoomArgs = parse_args(cmd, args, true)?;
                 to_value(crate::account::create_room(state, a.options).await?)
