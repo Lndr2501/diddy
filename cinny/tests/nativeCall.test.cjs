@@ -483,7 +483,9 @@ test('wiring: layout, room header and room list use the native call', () => {
   const layout = read('app/pages/client/native/NativeClientLayout.tsx');
   assert.match(layout, /<NativeCallProvider session=\{session\}>/);
   const view = read('app/features/room/native/NativeRoomView.tsx');
-  assert.match(view, /<NativeCallBar session=\{session\} roomId=\{roomId\}/);
+  assert.match(view, /<NativeRoomHeader/);
+  const header = read('app/features/room/native/NativeRoomHeader.tsx');
+  assert.match(header, /<NativeCallBar session=\{session\} roomId=\{roomId\}/);
   const nav = read('app/features/room-nav/RoomNavItem.tsx');
   const nativeItem = nav.slice(nav.indexOf('function NativeRoomNavItemView'));
   assert.match(nativeItem, /useNativeCallMembers\(nativeSession, room\.roomId\)/);

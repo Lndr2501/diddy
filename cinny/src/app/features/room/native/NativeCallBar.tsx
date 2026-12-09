@@ -1,5 +1,23 @@
-import React from 'react';
-import { Box, Button, Icon, Icons, Text, color, config } from 'folds';
+import React, { MouseEventHandler, useState } from 'react';
+import FocusTrap from 'focus-trap-react';
+import {
+  Box,
+  Button,
+  Icon,
+  IconButton,
+  Icons,
+  PopOut,
+  RectCords,
+  Text,
+  Tooltip,
+  TooltipProvider,
+  color,
+  config,
+} from 'folds';
+import { useTranslation } from 'react-i18next';
+import * as headerCss from '../RoomViewHeader.css';
+import { CallMenu } from '../RoomViewHeader';
+import { stopPropagation } from '../../../utils/keyboard';
 import type { NativeSession } from '../../../../client/nativeSession';
 import {
   nativeCallUnavailable,
@@ -21,6 +39,11 @@ type NativeCallBarProps = {
  * the room header of `NativeRoomView`.
  */
 export function NativeCallBar({ session, roomId, nameOf }: NativeCallBarProps) {
+  const { t } = useTranslation();
+  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMenuAnchor(evt.currentTarget.getBoundingClientRect());
+  };
   const call = useNativeCall();
   const people = useNativeCallParticipants(session, roomId);
   const unavailable = nativeCallUnavailable(session, webRTCSupported());
@@ -55,28 +78,63 @@ export function NativeCallBar({ session, roomId, nameOf }: NativeCallBarProps) {
         </Button>
       ) : (
         <>
-          <Button
-            size="300"
-            variant={ongoing ? 'Success' : 'Secondary'}
-            fill="Soft"
-            disabled={!!unavailable}
-            title={unavailable ?? (inOtherCall ? 'Leaves the call you are in' : undefined)}
-            before={<Icon size="100" src={Icons.Phone} />}
-            onClick={() => call.start(roomId, { video: false })}
+          <TooltipProvider
+            position="Bottom"
+            offset={4}
+            tooltip={
+              <Tooltip>
+                <Text>
+                  {unavailable ??
+                    (inOtherCall ? t('room.viewHeader.youReInAnother') : t('room.viewHeader.call'))}
+                </Text>
+              </Tooltip>
+            }
           >
-            <Text size="B300">{ongoing ? 'Join call' : 'Voice call'}</Text>
-          </Button>
-          <Button
-            size="300"
-            variant="Secondary"
-            fill="Soft"
-            disabled={!!unavailable}
-            title={unavailable}
-            before={<Icon size="100" src={Icons.VideoCamera} />}
-            onClick={() => call.start(roomId, { video: true })}
-          >
-            <Text size="B300">{ongoing ? 'Join with video' : 'Video call'}</Text>
-          </Button>
+            {(triggerRef) => (
+              <IconButton
+                className={headerCss.SoftButton}
+                variant="Surface"
+                fill="Soft"
+                size="300"
+                radii="300"
+                ref={triggerRef}
+                onClick={handleOpenMenu}
+                onContextMenu={(evt: React.MouseEvent<HTMLButtonElement>) => {
+                  evt.preventDefault();
+                  if (!unavailable) call.start(roomId, { video: true });
+                }}
+                disabled={!!unavailable}
+                aria-label={t('room.viewHeader.call')}
+                aria-pressed={!!menuAnchor}
+              >
+                <Icon size="200" src={Icons.VideoCamera} filled={!!menuAnchor} />
+              </IconButton>
+            )}
+          </TooltipProvider>
+          <PopOut
+            anchor={menuAnchor}
+            position="Bottom"
+            align="Center"
+            content={
+              <FocusTrap
+                focusTrapOptions={{
+                  initialFocus: false,
+                  returnFocusOnDeactivate: false,
+                  onDeactivate: () => setMenuAnchor(undefined),
+                  clickOutsideDeactivates: true,
+                  isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                  isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                <CallMenu
+                  onVideoCall={() => call.start(roomId, { video: true })}
+                  onVoiceCall={() => call.start(roomId, { video: false })}
+                  requestClose={() => setMenuAnchor(undefined)}
+                />
+              </FocusTrap>
+            }
+          />
         </>
       )}
       {call.problem && (

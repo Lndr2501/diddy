@@ -1,0 +1,236 @@
+/*
+ * A fake desktop shell for the native (Rust backend) UI: defines the Electron-style
+ * `__TAURI_INTERNALS__.invoke` bridge and answers the sidecar commands with fixed data, so the
+ * real React app can be rendered and clicked through without a homeserver or the sidecar.
+ * Load it BEFORE the app (native-mock.html). Unknown commands are recorded in
+ * `window.__mock.unknown` and rejected, so a missing mock shows up instead of passing silently.
+ */
+(function mockBridge() {
+  const ME = '@luis:test.local';
+  const HS = 'https://test.local';
+  const now = Date.now();
+  const COMMANDS = [
+    'backend_info', 'backend_login_flows', 'backend_login_token', 'backend_encryption_state',
+    'backend_recover', 'backend_enable_recovery', 'backend_bootstrap_cross_signing',
+    'backend_room_history', 'backend_invites', 'backend_media_download', 'backend_media_read',
+    'backend_media_close', 'backend_media_upload_begin', 'backend_media_upload_append',
+    'backend_media_upload_finish', 'backend_send_event', 'backend_room_state', 'backend_send_state',
+    'backend_redact', 'backend_send_to_device', 'backend_openid_token', 'backend_login',
+    'backend_restore', 'backend_whoami', 'backend_rooms', 'backend_room_messages',
+    'backend_send_message', 'backend_join', 'backend_leave', 'backend_logout', 'backend_wait_sync',
+    'backend_get_account_data', 'backend_set_account_data', 'backend_push_rules',
+    'backend_set_room_notification_mode', 'backend_create_room', 'backend_invite',
+    'backend_send_receipt', 'backend_set_typing', 'backend_room_members', 'backend_devices',
+    'backend_rename_device', 'backend_delete_devices', 'backend_room_thread',
+    'backend_reauthenticate', 'backend_search_messages', 'backend_public_rooms',
+    'backend_search_users', 'backend_get_profile', 'backend_set_profile', 'backend_kick',
+    'backend_ban', 'backend_unban',
+  ];
+
+  const room = (roomId, name, extra) => ({
+    roomId, name, topic: null, encrypted: false, displayName: name, avatarUrl: null,
+    canonicalAlias: null, isDirect: false, isSpace: false, joinedMembers: 3, notifications: 0,
+    highlights: 0, ...extra,
+  });
+  const rooms = [
+    room('!anton:test.local', 'Anton', { isDirect: true, encrypted: true, joinedMembers: 2, notifications: 2 }),
+    room('!dev:test.local', 'Diddy Dev', { topic: 'Build things', joinedMembers: 12, canonicalAlias: '#dev:test.local' }),
+    room('!team:test.local', 'Team', { isSpace: true, joinedMembers: 5 }),
+    room('!child:test.local', 'Team Lounge', { joinedMembers: 4 }),
+  ];
+  const invites = [
+    { roomId: '!inv:test.local', displayName: 'New Project', avatarUrl: null, isDirect: false, inviter: '@kim:test.local' },
+  ];
+  let n = 0;
+  const msg = (sender, body, minsAgo, extra) => ({
+    eventId: `$e${(n += 1)}`, sender, eventType: 'm.room.message', msgtype: 'm.text', body,
+    timestampMs: now - minsAgo * 60000, utd: false, ...extra,
+  });
+  const messages = {
+    '!anton:test.local': [
+      msg('@anton:test.local', 'Hey, hast du den Build gesehen?', 50),
+      msg(ME, 'Ja, läuft grün.', 48),
+      msg('@anton:test.local', 'Top! **Fett** und `code`', 40, {
+        formattedBody: '<strong>Fett</strong> und <code>code</code>',
+      }),
+      msg('@anton:test.local', 'Verschlüsselt, nicht lesbar', 30, { utd: true, body: null, msgtype: null }),
+      msg(ME, 'Bild', 20, {
+        msgtype: 'm.image',
+        media: { url: 'mxc://test.local/pic', info: { w: 40, h: 30, mimetype: 'image/png' }, filename: 'pic.png' },
+      }),
+    ],
+    '!dev:test.local': [
+      msg('@kim:test.local', 'Release 1.16.1 ist raus', 120),
+      msg(ME, 'Sehr gut', 110, { relation: { relType: null, eventId: null, key: null, inReplyTo: '$e6' } }),
+      msg('@kim:test.local', 'Thread-Start', 100, { thread: { count: 2, participated: true, latestSender: ME, latestTs: now - 90 * 60000 } }),
+      msg('@kim:test.local', 'Bearbeitet (alt)', 80),
+      msg('@kim:test.local', 'Datei', 60, {
+        msgtype: 'm.file',
+        media: { url: 'mxc://test.local/doc', info: { size: 2048, mimetype: 'application/pdf' }, filename: 'doc.pdf' },
+      }),
+    ],
+    '!child:test.local': [msg(ME, 'Hallo Lounge', 10)],
+  };
+  const members = (id) => [
+    { userId: ME, displayName: 'Luis', avatarUrl: null, membership: 'join', powerLevel: 100 },
+    { userId: '@anton:test.local', displayName: 'Anton', avatarUrl: null, membership: 'join', powerLevel: 0 },
+    { userId: '@kim:test.local', displayName: 'Kim', avatarUrl: null, membership: 'join', powerLevel: 50 },
+  ];
+  const stateEvents = (roomId, type, key) => {
+    const ev = (t, k, content) => ({
+      type: t, state_key: k, content, sender: ME, event_id: `$s_${t}_${k}`, origin_server_ts: now - 1e7, room_id: roomId,
+    });
+    const all = [
+      ev('m.room.create', '', { creator: ME, room_version: '10', ...(roomId === '!team:test.local' ? { type: 'm.space' } : {}) }),
+      ev('m.room.power_levels', '', {
+        users: { [ME]: 100, '@kim:test.local': 50 }, users_default: 0, events_default: 0, state_default: 50,
+        ban: 50, kick: 50, invite: 0, redact: 50, events: {},
+      }),
+      ev('m.room.name', '', { name: (rooms.find((r) => r.roomId === roomId) || {}).name }),
+      ev('m.room.join_rules', '', { join_rule: 'invite' }),
+      ev('m.room.history_visibility', '', { history_visibility: 'shared' }),
+      ev('m.room.guest_access', '', { guest_access: 'forbidden' }),
+      ...(roomId === '!team:test.local'
+        ? [ev('m.space.child', '!child:test.local', { via: ['test.local'] })]
+        : []),
+      ...(roomId === '!child:test.local' ? [ev('m.space.parent', '!team:test.local', { via: ['test.local'], canonical: true })] : []),
+    ];
+    return all.filter((e) => e.type === type && (key === undefined || key === null || e.state_key === key));
+  };
+
+  // 1x1 PNG
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const transfers = new Map();
+  let handle = 0;
+  const pending = [];
+  const store = {};
+  const calls = [];
+  const unknown = [];
+
+  const handlers = {
+    backend_info: () => ({ kind: 'rust', protocol: 2, commands: COMMANDS, session: 1, active: true }),
+    backend_login_flows: (a) => ({ homeserver: a.homeserver, flows: ['m.login.password'], identityProviders: [] }),
+    backend_login: (a) => ({ userId: ME, deviceId: 'MOCKDEV', homeserver: HS, session: 1 }),
+    backend_restore: () => ({ userId: ME, deviceId: 'MOCKDEV', homeserver: HS, session: 1 }),
+    backend_whoami: () => ({ userId: ME, deviceId: 'MOCKDEV', homeserver: HS, session: 1 }),
+    backend_logout: () => null,
+    backend_rooms: () => rooms,
+    backend_invites: () => invites,
+    backend_room_messages: (a) => messages[a.roomId] || [],
+    backend_room_history: (a) => ({ messages: messages[a.roomId] || [], prevBatch: null }),
+    backend_room_thread: (a) => ({
+      root: (messages[a.roomId] || []).find((m) => m.eventId === a.rootId),
+      messages: [
+        msg(ME, 'Antwort im Thread', 95, { relation: { relType: 'm.thread', eventId: a.rootId, key: null, inReplyTo: a.rootId, isFallingBack: true } }),
+        msg('@kim:test.local', 'Zweite Antwort', 92, { relation: { relType: 'm.thread', eventId: a.rootId, key: null, inReplyTo: a.rootId, isFallingBack: true } }),
+      ],
+      prevBatch: null,
+    }),
+    backend_room_members: (a) => members(a.roomId),
+    backend_room_state: (a) => stateEvents(a.roomId, a.eventType, a.stateKey),
+    backend_get_account_data: (a) => (a.roomId ? null : store[a.eventType] ?? null),
+    backend_set_account_data: (a) => { store[a.eventType] = a.content; return null; },
+    backend_push_rules: () => ({ global: { override: [], content: [], room: [], sender: [], underride: [] } }),
+    backend_encryption_state: () => ({
+      crossSigning: true, crossSigningComplete: true, backup: 'enabled', backupOnServer: true,
+      recovery: 'enabled', deviceVerified: true,
+    }),
+    backend_devices: () => [
+      { deviceId: 'MOCKDEV', displayName: 'Diddy', verified: true, lastSeenTs: now, lastSeenIp: '127.0.0.1', isCurrent: true },
+      { deviceId: 'OTHER', displayName: 'Phone', verified: false, lastSeenTs: now - 1e8, lastSeenIp: null, isCurrent: false },
+    ],
+    backend_get_profile: (a) => ({ userId: a.userId, displayName: a.userId === ME ? 'Luis' : 'Someone', avatarUrl: null }),
+    backend_set_profile: () => null,
+    backend_send_message: () => `$sent${(n += 1)}`,
+    backend_send_event: () => `$sent${(n += 1)}`,
+    backend_redact: () => `$red${(n += 1)}`,
+    backend_send_receipt: () => null,
+    backend_set_typing: () => null,
+    backend_set_room_notification_mode: () => null,
+    backend_send_state: () => `$st${(n += 1)}`,
+    backend_join: (a) => a.room,
+    backend_leave: () => null,
+    backend_invite: () => null,
+    backend_kick: () => null,
+    backend_ban: () => null,
+    backend_unban: () => null,
+    backend_create_room: () => ({ roomId: '!new:test.local' }),
+    backend_public_rooms: () => ({
+      chunk: [{
+        roomId: '!pub:test.local', name: 'Public Room', topic: 'Open', canonicalAlias: '#pub:test.local',
+        avatarUrl: null, numJoinedMembers: 42, worldReadable: true, guestCanJoin: false, joinRule: 'public', roomType: null,
+      }],
+      nextBatch: null, prevBatch: null, totalRoomCountEstimate: 1,
+    }),
+    backend_search_users: () => ({ results: [{ userId: '@kim:test.local', displayName: 'Kim', avatarUrl: null }], limited: false }),
+    backend_search_messages: (a) => {
+      const all = Object.entries(messages).flatMap(([roomId, list]) => list.map((m) => ({ roomId, m })));
+      const hits = all.filter(({ m }) => m.body && m.body.toLowerCase().includes(String(a.term || '').toLowerCase()));
+      return {
+        results: hits.map(({ roomId, m }, i) => ({
+          rank: i, roomId, eventId: m.eventId, originalEventId: m.eventId, edited: false, sender: m.sender,
+          eventType: m.eventType, timestampMs: m.timestampMs, msgtype: m.msgtype, body: m.body,
+          formattedBody: m.formattedBody || null,
+          event: { type: m.eventType, sender: m.sender, event_id: m.eventId, room_id: roomId, origin_server_ts: m.timestampMs, content: { msgtype: m.msgtype, body: m.body } },
+        })),
+        nextBatch: null, count: hits.length, highlights: [a.term],
+      };
+    },
+    backend_media_download: () => { handle += 1; transfers.set(handle, PNG); return { handle, size: 70 }; },
+    backend_media_read: () => ({ data: PNG, eof: true }),
+    backend_media_close: () => null,
+    backend_openid_token: () => ({ access_token: 'x', token_type: 'Bearer', matrix_server_name: 'test.local', expires_in: 3600 }),
+    backend_wait_sync: () => new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ idle: true }), 20000);
+      pending.push((delta) => { clearTimeout(timer); resolve(delta); });
+    }),
+    // shell-level (not sidecar) commands the UI also invokes
+    diag_log: () => null,
+    log_path: () => '/tmp/diddy.log',
+    connection_profiles: () => [],
+    account_labels: () => ({}),
+    updater_set_config: () => null,
+    set_ui_language: () => null,
+    set_app_icon: () => null,
+    set_in_call: () => null,
+    set_account_label: () => null,
+    microphone_access: () => 'granted',
+    agent_voice_state: () => ({ enabled: false }),
+    agent_voice_bind: () => null,
+    agent_voice_wait: () => new Promise(() => undefined),
+    hotkey_wait: () => new Promise(() => undefined),
+    hotkey_bind: () => null,
+    soundboard_hotkeys_wait: () => new Promise(() => undefined),
+    soundboard_hotkeys_bind: () => null,
+    soundboard_hotkeys_editing: () => null,
+    native_session_deactivate: () => null,
+    link_preview_fetch: () => null,
+  };
+
+  window.__DIDDY_SHELL__ = 'electron';
+  window.__TAURI_INTERNALS__ = {
+    invoke(cmd, args) {
+      calls.push(cmd);
+      const fn = handlers[cmd];
+      if (!fn) {
+        unknown.push(cmd);
+        return Promise.reject({ code: 'unsupported', message: `mock: no handler for ${cmd}` });
+      }
+      return Promise.resolve().then(() => fn(args || {}));
+    },
+  };
+  window.__mock = {
+    calls, unknown,
+    push: (delta) => pending.splice(0).forEach((resolve) => resolve(delta)),
+    errors: [],
+  };
+  window.addEventListener('error', (e) => window.__mock.errors.push(String(e.message)));
+  window.addEventListener('unhandledrejection', (e) => window.__mock.errors.push(`rejection: ${e.reason && e.reason.message ? e.reason.message : e.reason}`));
+
+  // the page is served as /native-mock.html; the app routes by path, so present it as the root
+  if (location.pathname.endsWith('native-mock.html')) history.replaceState(null, '', '/');
+
+  // opted in and already signed in, as after the first run
+  localStorage.setItem('diddy_rust_backend', '1');
+  localStorage.setItem('diddy_rust_backend_identity', JSON.stringify({ homeserver: HS, userId: ME }));
+})();

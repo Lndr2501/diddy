@@ -15,6 +15,7 @@ folds, jotai). Dazu `electron/` (Linux), `ios/` (Swift) und `android/` (Kotlin, 
 | Typecheck | `npx tsc --noEmit` |
 | Unit-Tests (schnell, überall) | `npm test` (Node-Testrunner, `tests/*.test.cjs`) |
 | Web-Build | `cp ../config.json . && npm run build` |
+| Rust-Oberfläche im Browser (Chromium, Fake-Sidecar) | `npm run build && npx playwright test tests/e2e/native-ui.spec.cjs` (oder `npm run test:e2e`), Fake: `tests/native-ui/mockBridge.js` |
 | macOS-UI-Tests (WebKit) | `npm run test:ui:mac`, nur auf dem Mac, siehe Guide |
 | README-Screenshots | `npm run shots` (Mac oder Linux mit `DIDDY_SHOTS_CHROME`), nur Beispieldaten, siehe `docs/screenshots/README.md` |
 | Linux/Electron-Tests | `cd electron && npm test` |
@@ -55,6 +56,8 @@ ESLint hat viele Altlasten; neue Dateien trotzdem sauber halten (`npx eslint <da
 - `src-tauri/`: Rust-Teil (macOS), `capabilities/` regelt Rechte.
 
 ## Stolpersteine
+
+- Rust-Modus (`pages/client/native/`) ersetzt `ClientRoot`/`Router.tsx`: Provider und Oberfläche der JS-Hülle (Theme, Benutzerfeld, Raum-Kopfzeile, Seitenleiste) müssen dort ausdrücklich nachgebaut werden. Neue native Oberfläche immer in `tests/e2e/native-ui.spec.cjs` durchklicken; neue Sidecar-Befehle im Fake `tests/native-ui/mockBridge.js` ergänzen (unbekannte Befehle lassen den Test scheitern).
 
 - Der Call (Element Call) läuft als gleichherkunfts-iframe; Einstellungen dort sind `matrix-setting-*` in `localStorage`.
 - RNNoise braucht 48 kHz. Der Rauschfilter fällt sonst still aus (Log: `noise suppression`).

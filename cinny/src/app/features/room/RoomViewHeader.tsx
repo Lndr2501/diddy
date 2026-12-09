@@ -305,7 +305,7 @@ type CallMenuProps = {
   onVideoCall: () => void;
   requestClose: () => void;
 };
-const CallMenu = forwardRef<HTMLDivElement, CallMenuProps>(
+export const CallMenu = forwardRef<HTMLDivElement, CallMenuProps>(
   ({ requestClose, onVoiceCall, onVideoCall }, ref) => {
     const { t } = useTranslation();
     const handleVoice = () => {

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, Icon, Icons, Spinner, Text, color, config } from 'folds';
-import { Page, PageHeader } from '../../../components/page';
+import { Box, Button, Spinner, Text, color, config } from 'folds';
+import { Page } from '../../../components/page';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useFileDropZone } from '../../../hooks/useFileDrop';
 import { useNativeImagePacks } from '../../../hooks/useNativeImagePacks';
@@ -38,7 +38,7 @@ import { canDeleteNativeMessage } from '../../../../client/nativeModeration';
 import { readersByMessage, typingNames } from '../../../../client/nativeRoomActivity';
 import { roomNeedsEncryption } from '../../../../client/nativeAttachments';
 import { NativeReaders, NativeTypingIndicator } from './NativeActivity';
-import { NativeCallBar } from './NativeCallBar';
+import { NativeRoomHeader } from './NativeRoomHeader';
 import { NativeComposer, PickedSticker } from './NativeComposer';
 import { NativeMessage, NativeMessageActions, localPartName } from './NativeMessage';
 import { NativeThreadPanel } from './NativeThreadPanel';
@@ -358,20 +358,13 @@ export function NativeRoomView({ session, roomId }: NativeRoomViewProps) {
       style={{ minWidth: 0, position: 'relative', display: hideRoom ? 'none' : undefined }}
     >
     <Page>
-      <PageHeader balance>
-        <Box grow="Yes" alignItems="Center" gap="200">
-          {room?.encrypted && <Icon size="200" src={Icons.Lock} />}
-          <Text size="H3" truncate>
-            {title}
-          </Text>
-          {room?.topic && (
-            <Text size="T200" priority="300" truncate>
-              {room.topic}
-            </Text>
-          )}
-        </Box>
-        <NativeCallBar session={session} roomId={roomId} nameOf={nameOf} />
-      </PageHeader>
+      <NativeRoomHeader
+        session={session}
+        roomId={roomId}
+        room={room}
+        title={title}
+        nameOf={nameOf}
+      />
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         <NativeTimelineList
           key={roomId}

@@ -120,7 +120,7 @@ function ActiveCallButtons({ callEmbed }: ActiveCallButtonsProps) {
 }
 
 // No call running: visual only, nothing happens on click.
-function IdleCallButtons() {
+export function IdleCallButtons() {
   const { t } = useTranslation();
   return (
     <>

@@ -6,6 +6,7 @@ import { ContainerColor } from '../../styles/ContainerColor.css';
 import * as css from './style.css';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { UserPanel } from '../user-panel/UserPanel';
+import { NativeUserPanel } from '../user-panel/NativeUserPanel';
 import { CallPanel } from '../call-panel/CallPanel';
 import { useNativeSession } from '../../hooks/useMatrixSession';
 
@@ -41,7 +42,7 @@ export function PageNav({ size, children }: ClientDrawerLayoutProps & css.PageNa
   const nativeSession = useNativeSession();
   const isMobile = screenSize === ScreenSize.Mobile;
   // size 300 is the compact variant used by settings dialogs: no user panel there.
-  const showUserPanel = size !== '300' && !nativeSession;
+  const showUserPanel = size !== '300';
 
   return (
     <Box
@@ -53,9 +54,9 @@ export function PageNav({ size, children }: ClientDrawerLayoutProps & css.PageNa
         {children}
         {showUserPanel && (
           <div className={css.PageNavFooter}>
-            <PluginDock />
-            <CallPanel />
-            <UserPanel />
+            {!nativeSession && <PluginDock />}
+            {!nativeSession && <CallPanel />}
+            {nativeSession ? <NativeUserPanel /> : <UserPanel />}
           </div>
         )}
       </Box>
