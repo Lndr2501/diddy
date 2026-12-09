@@ -914,3 +914,21 @@ Pausiert auf Wunsch. Die Kommandos laufen gegen einen echten Homeserver
 (automatisierte Abnahme, siehe oben). Falls fortgesetzt: 1)
 Electron-Strategie entscheiden (Sidecar/NAPI vs. JS-Backend behalf),
 2) dann Stufe-2-Facade inkl. Element-Call-Abhängigkeiten.
+
+## Offene Sidecar-Befehle (Stand 2026-12-09)
+
+Die native Oberfläche (`cinny/src/app/pages/client/native/`) ist in TypeScript vollständig gegen den
+Fake-Sidecar (`cinny/tests/native-ui/mockBridge.js`, Browser-Test `npm run test:native-ui`) geprüft. Diese
+Befehle fehlen in `rust-core/` und begrenzen die Funktionen darunter (die UI fällt sonst auf ihren
+Fehlertext zurück):
+
+| Befehl | Wofür | Anfrage → Antwort |
+|---|---|---|
+| `backend_get_presence`, `backend_set_presence`, Sync-Feld `presence` | Präsenz in DM-Kopfzeile, Statusanzeige serverseitig | `{userId}` → `{presence, statusMsg, lastActiveAgo}`; `{presence, statusMsg?}` → `void` |
+| `backend_timestamp_to_event` | „Springen zu Zeit" über das Rückwärtsfenster hinaus | `{roomId, ts, dir}` → `{eventId, ts}` |
+| `backend_room_event` | angeheftete Nachrichten außerhalb der geladenen Zeitleiste | `{roomId, eventId}` → `BackendMessage` |
+| `backend_verification_*` (`accept`, `start_sas`, `confirm_sas`, `cancel`) + Sync-Feld `verification` | interaktive Geräte-Verifizierung (Emoji), Backup-Wiederherstellung nach Verifizierung | siehe `ReceiveSelfDeviceVerification` |
+| `backend_space_hierarchy` | Auto-Beitritt in Spaces, Diddy-Optionen-Raum, Onboarding (die Lobby nutzt sie schon) | `{roomId, limit?, maxDepth?, suggestedOnly?, from?}` → `{rooms[], nextBatch}` |
+| `backend_delayed_events_list`, `backend_send_delayed_event`, `backend_update_delayed_event` | „Später senden" auf dem Server (MSC4140); lokal geplante Nachrichten laufen schon | `{roomId, eventType, content, delayMs}` → `{delayId}` |
+| `backend_set_room_alias`, `backend_delete_room_alias`, `backend_get_room_visibility`, `backend_set_room_visibility`, `backend_upgrade_room` | Raum-Adressen, Verzeichnis-Sichtbarkeit, Raum-Upgrade in den Einstellungen | je Matrix-Endpunkt |
+| `backend_notifications` | Posteingang → Benachrichtigungen (`GET /notifications` mit Entschlüsselung); Vertrag in `cinny/src/client/nativeInboxNotifications.ts` | `{from?, only?}` → `{notifications[], nextToken}` |
