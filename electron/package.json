@@ -2,7 +2,7 @@
   "name": "diddy",
   "productName": "Diddy",
   "desktopName": "Diddy.desktop",
-  "version": "1.16.0",
+  "version": "1.16.1",
   "description": "Diddy - a Matrix chat client (Linux, Windows and macOS shell, Electron)",
   "private": true,
   "main": "main.cjs",

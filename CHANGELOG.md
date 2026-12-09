@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.16.1 (2026-12-09)
+
+- **Rust-Backend: Fehlerseite „No theme provided!“ behoben (Linux, Windows):** Nach dem Einschalten von „Rust-Backend (experimentell)“ erschien statt der Oberfläche die Fehlerseite „Unexpected Application Error – No theme provided!“. Die Rust-Oberfläche hatte das Farbschema nicht eingerichtet; jetzt gilt es auf allen Bildschirmen (Anmeldung, Laden, Hauptfenster). Der bisherige Weg, macOS, iOS und Android sind nicht betroffen.
+
 ## 1.16.0 (2026-12-09)
 
 - **Rust-Backend (experimentell, Linux und Windows):** Ein neuer Schalter „Rust-Backend (experimentell)" in den Einstellungen stellt die Matrix-Schicht auf einen eigenen Rust-Prozess um (matrix-rust-sdk): Sync, Verschlüsselung und Speicher laufen dann nativ statt in matrix-js-sdk. Die Oberfläche und Element Call bleiben gleich. Auf dem Rust-Weg funktionieren Anmeldung mit Passwort und SSO, Schlüssel-Wiederherstellung, Raumliste, Timeline mit Antworten, Bearbeiten, Reaktionen, Anhängen, Erwähnungen, Emoji, Stickern und Threads, Mitglieder, Raum- und Kontoeinstellungen, Geräte, Kick, Ban und Unban, Tipp-Anzeige und Lesemarker, Nachrichtensuche, Raumverzeichnis, Nutzersuche, das eigene Profil und Calls. Noch nicht auf dem Rust-Weg: Klingeln, Push-to-Talk, Soundboard-Tasten und Watch Together im Call; ein Suchtreffer öffnet nur den Raum. Standard bleibt der bisherige Weg, und mit ausgeschaltetem Schalter ändert sich nichts. Der macOS-Build (Tauri) bietet den Schalter nicht an; iOS und Android haben eigene Matrix-Clients und sind nicht betroffen. Live-Calls zwischen zwei Geräten, SSO mit einem echten Anbieter und die gepackte App sind noch nicht geprüft, nur mit Unit-Tests, Rust-Tests und einem lokalen Synapse-Abnahmetest für Anmeldung und Wiederherstellung. (#346)

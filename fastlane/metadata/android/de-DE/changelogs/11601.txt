@@ -1,0 +1,1 @@
+Keine Änderungen an der Android-App. Am Desktop behebt ein Fix den Fehler „No theme provided!“ im experimentellen Rust-Backend.
