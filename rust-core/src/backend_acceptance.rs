@@ -101,7 +101,7 @@ fn env_config() -> AcceptanceEnv {
         base: PathBuf::from(var("DIDDY_ACCEPTANCE_BASE")),
         phase: phase
             .parse()
-            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 7, got {phase:?}")),
+            .unwrap_or_else(|_| panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 8, got {phase:?}")),
         // The message text carries the git sha, so a CI log records which
         // commit was accepted; a local run stamps "local".
         sha: std::env::var("GITHUB_SHA").unwrap_or_else(|_| "local".to_owned()),
@@ -1603,6 +1603,221 @@ async fn phase_7(env: &AcceptanceEnv) {
     pass(6, "logout", "both sessions logged out");
 }
 
+/// The `verification` entries of a delta that belong to `flow_id`.
+fn flow_updates<'a>(delta: &'a serde_json::Value, flow_id: &'a str) -> impl Iterator<Item = &'a serde_json::Value> {
+    delta["verification"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |entry| entry["flowId"] == flow_id)
+}
+
+/// Phase 8 — presence, the local key backup and the interactive self-verification: A on two
+/// devices (the first one unlocked with the recovery key of phase 3, so it holds the
+/// cross-signing keys). The own presence is set and read back; the room keys of an encrypted
+/// message move from device 1 to device 2 through export and import; device 2 asks to be
+/// verified, device 1 accepts, device 2 starts the emoji flow, both see the same emojis and
+/// confirm — and the server then shows device 2 as signed by A's identity.
+async fn phase_8(env: &AcceptanceEnv) {
+    use crate::user_presence::{backend_get_presence, backend_set_presence, Presence};
+    use crate::verification::{
+        backend_verification_accept, backend_verification_confirm_sas, backend_verification_request,
+        backend_verification_start_sas,
+    };
+
+    let base = &env.base;
+    let second = base.join("second-device");
+    let hs = &env.homeserver;
+    let key = must(1, "read the recovery key", read_recovery_file(base));
+    let a1 = BackendState::default();
+    let a2 = BackendState::default();
+    let info1 = must(
+        1,
+        "A logs in (device 1)",
+        run_login(&a1, base, hs, &env.a_user, &env.a_pass, "verify 1").await,
+    );
+    must(1, "device 1 unlocks recovery", backend_recover(&a1, &key).await);
+    let info2 = must(
+        1,
+        "A logs in (device 2)",
+        run_login(&a2, &second, hs, &env.a_user, &env.a_pass, "verify 2").await,
+    );
+    check(1, "two devices", info1.device_id != info2.device_id, "the devices differ");
+    let before = must(1, "device 2 encryption state", backend_encryption_state(&a2).await);
+    check(1, "device 2 starts unverified", !before.device_verified, "a new device is not verified");
+    pass(1, "two devices", &format!("{} and {}", info1.device_id, info2.device_id));
+
+    // Step 2 — the own presence, set and read back.
+    let me: matrix_sdk::ruma::OwnedUserId = info1.user_id.parse().expect("A's user id");
+    must(
+        2,
+        "set presence",
+        backend_set_presence(&a1, Presence::Unavailable, Some("away".to_owned())).await,
+    );
+    let seen = must(
+        2,
+        "read the presence",
+        poll(Duration::from_secs(30), || async {
+            let answer = serde_json::to_value(backend_get_presence(&a1, me.clone()).await?).map_err(|e| e.to_string())?;
+            Ok((answer["presence"] == "unavailable").then_some(answer))
+        })
+        .await,
+    );
+    check(2, "presence message", seen["statusMsg"] == "away", &format!("the status message came back: {seen}"));
+    must(2, "back online", backend_set_presence(&a1, Presence::Online, None).await);
+    pass(2, "presence", "unavailable with a status message, read back, then online again");
+
+    // Step 3 — the room keys of an encrypted message reach device 2 through export and import.
+    let client = must(3, "device 1 client", client_of(&a1));
+    let mut request = create_room_api::Request::new();
+    request.name = Some("Diddy acceptance keys".to_owned());
+    request.preset = Some(RoomPreset::PrivateChat);
+    request.initial_state =
+        vec![
+            InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults())
+                .to_raw_any(),
+        ];
+    let room = must(3, "create the room", client.create_room(request).await.map_err(|e| e.to_string()));
+    let room_id = room.room_id().to_string();
+    let room = must(3, "the room in the client", client.get_room(room.room_id()).ok_or("room unknown"));
+    must(3, "the room is synced", wait_room_synced(&room, Duration::from_secs(30)).await);
+    must(3, "send an encrypted message", send_message_core(&a1, &room_id, "Abnahme Schluessel").await);
+    let exported = must(3, "export the keys", crate::room_keys::backend_export_room_keys(&a1, base).await);
+    let list: serde_json::Value = must(3, "the export is JSON", serde_json::from_str(&exported));
+    let session_id = list
+        .as_array()
+        .and_then(|keys| keys.iter().find(|key| key["room_id"] == room_id.as_str()))
+        .and_then(|key| key["session_id"].as_str())
+        .map(str::to_owned);
+    check(3, "export holds the room's key", session_id.is_some(), "a key of the new room is exported");
+    must(
+        3,
+        "import on device 2",
+        crate::room_keys::backend_import_room_keys(&a2, &second, &exported).await,
+    );
+    let again = must(3, "export on device 2", crate::room_keys::backend_export_room_keys(&a2, &second).await);
+    check(
+        3,
+        "device 2 holds the key",
+        again.contains(session_id.as_deref().unwrap_or("-")),
+        "the imported key is exported again",
+    );
+    must(
+        3,
+        "keys must not stay on disk",
+        std::fs::read_dir(base)
+            .and_then(|dir| {
+                let leftovers = dir.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("room-keys-")).count();
+                if leftovers == 0 { Ok(()) } else { Err(std::io::Error::other("a temporary key file is left")) }
+            }),
+    );
+    pass(3, "room keys", "exported on device 1, imported on device 2, no temporary file left");
+
+    // Step 4 — the interactive verification of device 2 from device 1.
+    let flow = must(4, "device 2 asks", backend_verification_request(&a2, None).await);
+    let timeout = Duration::from_secs(30);
+    must(
+        4,
+        "device 1 sees the request",
+        wait_delta(&a1, timeout, |delta| {
+            flow_updates(delta, &flow)
+                .find(|e| e["phase"] == "requested" && e["isSelf"] == true)
+                .map(|_| ())
+        })
+        .await,
+    );
+    must(4, "device 1 accepts", backend_verification_accept(&a1, &flow).await);
+    must(
+        4,
+        "device 2 sees ready",
+        wait_delta(&a2, timeout, |delta| {
+            flow_updates(delta, &flow).find(|e| e["phase"] == "ready").map(|_| ())
+        })
+        .await,
+    );
+    must(4, "device 2 starts the emoji flow", backend_verification_start_sas(&a2, &flow).await);
+    let emojis = |state: &BackendState| {
+        let flow = flow.clone();
+        let feed = inner_of(state).ok().and_then(|inner| inner.sync_feed.clone());
+        async move {
+            let feed = feed.ok_or("no sync feed")?;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("no emojis within 30 s".to_owned());
+                }
+                let delta = wait_sync(&feed, remaining.min(Duration::from_secs(5))).await?;
+                let found = flow_updates(&delta, &flow)
+                    .find(|e| e["phase"] == "started" && e["emojis"].is_array())
+                    .map(|e| e["emojis"].clone());
+                if let Some(found) = found {
+                    return Ok::<_, String>(found);
+                }
+            }
+        }
+    };
+    let on_1 = must(4, "device 1 sees emojis", emojis(&a1).await);
+    let on_2 = must(4, "device 2 sees emojis", emojis(&a2).await);
+    check(
+        4,
+        "same emojis",
+        on_1 == on_2 && on_1.as_array().is_some_and(|list| list.len() == 7),
+        &format!("both sides show the same seven emojis: {on_1} / {on_2}"),
+    );
+    must(4, "device 1 confirms", backend_verification_confirm_sas(&a1, &flow).await);
+    must(4, "device 2 confirms", backend_verification_confirm_sas(&a2, &flow).await);
+    for (who, state) in [("device 1", &a1), ("device 2", &a2)] {
+        must(
+            4,
+            &format!("{who} is done"),
+            wait_delta(state, timeout, |delta| {
+                flow_updates(delta, &flow).find(|e| e["phase"] == "done").map(|_| ())
+            })
+            .await,
+        );
+    }
+    let verified = must(
+        4,
+        "device 2 is signed",
+        poll(Duration::from_secs(30), || async {
+            Ok(backend_encryption_state(&a2).await?.device_verified.then_some(()))
+        })
+        .await,
+    );
+    let _ = verified;
+    pass(4, "verification", "device 2 asked, device 1 accepted, same emojis, both done, device 2 verified");
+
+    // Step 5 — a cancelled flow ends as cancelled on both sides.
+    let flow = must(5, "device 2 asks again", backend_verification_request(&a2, None).await);
+    must(
+        5,
+        "device 1 sees the second request",
+        wait_delta(&a1, timeout, |delta| {
+            flow_updates(delta, &flow).find(|e| e["phase"] == "requested").map(|_| ())
+        })
+        .await,
+    );
+    must(
+        5,
+        "device 1 cancels",
+        crate::verification::backend_verification_cancel(&a1, &flow, false).await,
+    );
+    must(
+        5,
+        "device 2 sees the cancellation",
+        wait_delta(&a2, timeout, |delta| {
+            flow_updates(delta, &flow).find(|e| e["phase"] == "cancelled").map(|_| ())
+        })
+        .await,
+    );
+    pass(5, "cancel", "the other side saw the flow cancelled");
+
+    must(6, "logout device 2", run_logout(&a2, LifecycleHooks::default()).await);
+    must(6, "logout device 1", run_logout(&a1, LifecycleHooks::default()).await);
+    pass(6, "logout", "both devices logged out");
+}
+
 /// The automated acceptance (docs/rust-backend.md, "Abnahme auf einem Mac —
 /// automatisiert"): one phase per `cargo test` process — that is what makes
 /// "the app restarts" a real restart. `DIDDY_ACCEPTANCE_PHASE` selects the
@@ -1627,6 +1842,7 @@ async fn acceptance() {
         5 => phase_5(&env).await,
         6 => phase_6(&env).await,
         7 => phase_7(&env).await,
-        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 7, got {other}"),
+        8 => phase_8(&env).await,
+        other => panic!("DIDDY_ACCEPTANCE_PHASE must be 1 to 8, got {other}"),
     }
 }

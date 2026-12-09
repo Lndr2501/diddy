@@ -251,6 +251,13 @@ jobs:
           DIDDY_ACCEPTANCE_PHASE: "7"
         run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
 
+      - name: "Sidecar core phase 8 — presence, room key export/import, interactive self-verification"
+        env:
+          DIDDY_ACCEPTANCE_A_PASS: ${{ steps.users.outputs.a_pass }}
+          DIDDY_ACCEPTANCE_B_PASS: ${{ steps.users.outputs.b_pass }}
+          DIDDY_ACCEPTANCE_PHASE: "8"
+        run: cd rust-core && cargo test --locked --lib backend_acceptance -- --ignored --nocapture --test-threads=1
+
       - name: Upload the Synapse log
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
