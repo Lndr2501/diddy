@@ -1176,17 +1176,17 @@ const subscribeProfileUser = (
 
 /** The customization of a user, or undefined if they have none / are not on Diddy. */
 export const useDiddyProfile = (
-  mx: MatrixClient,
+  mx: MatrixClient | undefined,
   userId: string | undefined
 ): DiddyProfile | undefined => {
-  attach(mx);
+  if (mx) attach(mx);
   const subscribe = useCallback(
-    (listener: () => void) => subscribeProfileUser(mx, userId, listener),
+    (listener: () => void) => (mx ? subscribeProfileUser(mx, userId, listener) : () => undefined),
     [mx, userId]
   );
   // the snapshot is the user's own (stable) profile object: views of other users do not re-render
   const stored = useSyncExternalStore(subscribe, () =>
-    userId ? readProfileForView(mx, userId) : undefined
+    mx && userId ? readProfileForView(mx, userId) : undefined
   );
   // the profile editor's previews show the unsaved draft here (#105)
   const override = usePreviewOverride(userId);

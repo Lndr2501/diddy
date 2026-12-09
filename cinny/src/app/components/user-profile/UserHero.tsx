@@ -26,6 +26,8 @@ import { stopPropagation } from '../../utils/keyboard';
 import { copyToClipboard } from '../../utils/dom';
 import { useTimeoutToggle } from '../../hooks/useTimeoutToggle';
 import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
+import { useNativeShownBadges } from '../../plugins/diddy/nativeProfiles';
 import type { MatrixClient } from 'matrix-js-sdk';
 import { BadgeDef, CardStyle, DiddyProfile } from '../../plugins/diddy/types';
 import type { BigProfileAvatar, BigProfileBanner } from '../../plugins/diddy/profileExtras';
@@ -269,15 +271,32 @@ function JsNameBadges({
   );
 }
 
+function NativeNameBadges({
+  userId,
+  size,
+  bot,
+}: {
+  userId: string;
+  size: number;
+  bot?: boolean;
+}) {
+  const session = useNativeSession();
+  const badges = useNativeShownBadges(session, userId);
+  if (badges.length === 0 && !bot) return null;
+  return (
+    <span className={css.NameBadges}>
+      {bot && <BadgeChip badge={BOT_BADGE} size={size} />}
+      {badges.map((b) => (
+        <BadgeChip key={b.id} badge={b} size={size} />
+      ))}
+    </span>
+  );
+}
+
 function NameBadges({ userId, size, bot }: { userId: string; size: number; bot?: boolean }) {
   const mx = useMatrixClientOptional();
   if (!mx) {
-    if (!bot) return null;
-    return (
-      <span className={css.NameBadges}>
-        <BadgeChip badge={BOT_BADGE} size={size} />
-      </span>
-    );
+    return <NativeNameBadges userId={userId} size={size} bot={bot} />;
   }
   return <JsNameBadges mx={mx} userId={userId} size={size} bot={bot} />;
 }

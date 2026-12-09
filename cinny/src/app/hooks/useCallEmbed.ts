@@ -85,7 +85,7 @@ export const useCallStart = (dm = false) => {
   return startCall;
 };
 
-export const useCallJoined = (embed?: CallEmbed): boolean => {
+export const useCallJoined = (embed?: Pick<CallEmbed, 'joined' | 'call'>): boolean => {
   const [joined, setJoined] = useState(embed?.joined ?? false);
 
   useClientWidgetApiEvent(

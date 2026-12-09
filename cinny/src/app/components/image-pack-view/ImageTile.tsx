@@ -1,10 +1,9 @@
 import React, { FormEventHandler, ReactNode, useMemo, useState } from 'react';
 import { Badge, Box, Button, Chip, Icon, Icons, Input, Text } from 'folds';
 import { UsageSwitcher, useUsageStr } from './UsageSwitcher';
-import { mxcUrlToHttp } from '../../utils/matrix';
 import * as css from './style.css';
 import { ImageUsage, imageUsageEqual, PackImageReader } from '../../plugins/custom-emoji';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useMxcUrl } from '../../plugins/diddy/media';
 import { SettingTile } from '../setting-tile';
 import { useObjectURL } from '../../hooks/useObjectURL';
 import { createUploadAtom, TUploadAtom } from '../../state/upload';
@@ -12,7 +11,6 @@ import { replaceSpaceWithDash } from '../../utils/common';
 
 type ImageTileProps = {
   defaultShortcode: string;
-  useAuthentication: boolean;
   packUsage: ImageUsage[];
   image: PackImageReader;
   canEdit?: boolean;
@@ -24,13 +22,12 @@ export function ImageTile({
   defaultShortcode,
   image,
   packUsage,
-  useAuthentication,
   canEdit,
   onEdit,
   onDeleteToggle,
   deleted,
 }: ImageTileProps) {
-  const mx = useMatrixClient();
+  const imageUrl = useMxcUrl(image.url, undefined, { animated: true });
   const getUsageStr = useUsageStr();
 
   return (
@@ -38,7 +35,7 @@ export function ImageTile({
       before={
         <img
           className={css.ImagePackImage}
-          src={mxcUrlToHttp(mx, image.url, useAuthentication) ?? ''}
+          src={imageUrl ?? ''}
           alt={image.shortcode}
           loading="lazy"
         />
@@ -106,7 +103,6 @@ export function ImageTileUpload({ file, children }: ImageTileUploadProps) {
 
 type ImageTileEditProps = {
   defaultShortcode: string;
-  useAuthentication: boolean;
   packUsage: ImageUsage[];
   image: PackImageReader;
   onCancel: (shortcode: string) => void;
@@ -114,13 +110,12 @@ type ImageTileEditProps = {
 };
 export function ImageTileEdit({
   defaultShortcode,
-  useAuthentication,
   packUsage,
   image,
   onCancel,
   onSave,
 }: ImageTileEditProps) {
-  const mx = useMatrixClient();
+  const imageUrl = useMxcUrl(image.url, undefined, { animated: true });
   const defaultUsage = image.usage ?? packUsage;
 
   const [unsavedUsage, setUnsavedUsages] = useState(defaultUsage);
@@ -162,7 +157,7 @@ export function ImageTileEdit({
       before={
         <img
           className={css.ImagePackImage}
-          src={mxcUrlToHttp(mx, image.url, useAuthentication) ?? ''}
+          src={imageUrl ?? ''}
           alt={image.shortcode}
           loading="lazy"
         />

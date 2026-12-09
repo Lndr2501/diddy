@@ -1,10 +1,12 @@
 import React, { ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Switch, Text, toRem } from 'folds';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
+import { useTranslation } from 'react-i18next';
+import { useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useMediaAuthenticationOptional } from '../../../hooks/useMediaAuthentication';
+import { useMxcUrl } from '../../../plugins/diddy/media';
 import { usePrefersReducedMotion } from '../../../hooks/usePrefersReducedMotion';
 import { useAvatarPrefs } from '../../../state/avatarPrefs';
-import { getMxIdServer, mxcUrlToHttp } from '../../../utils/matrix';
+import { getMxIdServer } from '../../../utils/matrix';
 import { safeColor } from '../../../plugins/diddy/sanitize';
 import { DiddyProfile, DiddyStatus } from '../../../plugins/diddy/types';
 import { CARD_LAYOUTS, CardLayout } from '../../../plugins/diddy/profileExtras';
@@ -34,12 +36,11 @@ import {
   useNameplateAnimation,
 } from '../../../components/diddy/Nameplate';
 import { SIDE_TONE } from '../../../components/sidebar/diddyTokens';
-import { UserPanelPreview, userPanelAvatarUrl } from '../../../components/user-panel/UserPanelFace';
+import { UserPanelPreview } from '../../../components/user-panel/UserPanelFace';
 import { CallRosterChipView } from '../../call/CallMemberCard';
 import { PersonTileView } from '../../call/CallStage';
 import { Field, Hint, Segmented } from './ProfileSettingsUI';
 import * as css from './DiddyProfileSettings.css';
-import { useTranslation } from 'react-i18next';
 import { translate } from '../../../i18n';
 
 /*
@@ -141,11 +142,9 @@ function CardPreview({
   layout: CardLayout;
   large?: boolean;
 }) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
   const { userId, displayName, avatarMxc, profile, presence } = subject;
   // the same full-size picture UserRoomProfile asks for
-  const avatarUrl = (avatarMxc && mxcUrlToHttp(mx, avatarMxc, useAuthentication)) ?? undefined;
+  const avatarUrl = useMxcUrl(avatarMxc);
   const server = getMxIdServer(userId);
   return (
     <ScaledPreview>
@@ -173,15 +172,15 @@ function CardPreview({
 }
 
 function MembersPreview({ subject }: { subject: PreviewSubject }) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+  const mx = useMatrixClientOptional();
+  const useAuthentication = useMediaAuthenticationOptional();
   return (
     <div
       className={css.PreviewList}
       style={{ maxWidth: toRem(LIST_COLUMN_PX), background: SIDE_TONE }}
     >
       <MemberRowView
-        mx={mx}
+        mx={mx ?? undefined}
         useAuthentication={useAuthentication}
         userId={subject.userId}
         name={subject.displayName}
@@ -195,15 +194,11 @@ function MembersPreview({ subject }: { subject: PreviewSubject }) {
 }
 
 function DirectPreview({ subject }: { subject: PreviewSubject }) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
   const animate = useNameplateAnimation();
   const plate = subject.profile?.nameplate;
   const withNameplate = hasNameplate(plate);
   // what getDirectRoomAvatarUrl gives for a 1:1 DM with you
-  const src = subject.avatarMxc
-    ? mxcUrlToHttp(mx, subject.avatarMxc, useAuthentication, 96, 96, 'crop') ?? undefined
-    : undefined;
+  const src = useMxcUrl(subject.avatarMxc, { w: 96, h: 96 });
   return (
     <div
       className={css.PreviewList}
@@ -235,8 +230,7 @@ function DirectPreview({ subject }: { subject: PreviewSubject }) {
 }
 
 function PanelPreview({ subject }: { subject: PreviewSubject }) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+  const avatarUrl = useMxcUrl(subject.avatarMxc, { w: 96, h: 96 });
   return (
     <div
       className={css.PreviewList}
@@ -245,7 +239,7 @@ function PanelPreview({ subject }: { subject: PreviewSubject }) {
       <UserPanelPreview
         userId={subject.userId}
         displayName={subject.displayName}
-        avatarUrl={userPanelAvatarUrl(mx, subject.avatarMxc, useAuthentication)}
+        avatarUrl={avatarUrl}
         status={subject.status}
       />
     </div>
@@ -353,7 +347,11 @@ export function ProfilePreviewPanel({ target, onTarget, ...subject }: ProfilePre
         label={t('settings.profilePreviews.preview')}
         value={target}
         columns={3}
-        options={PREVIEW_TARGETS.map((t) => ({ id: t.id, label: t.label, title: t.title }))}
+        options={PREVIEW_TARGETS.map((item) => ({
+          id: item.id,
+          label: item.label,
+          title: item.title,
+        }))}
         onChange={onTarget}
       />
       {target === 'card' && (

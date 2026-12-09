@@ -1,8 +1,10 @@
 import React, { ChangeEventHandler, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { Box, Button, color, config, Icons, Spinner, Text, toRem } from 'folds';
+import { useTranslation } from 'react-i18next';
 import { BadgeChip } from '../../../components/diddy/BadgeChip';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
 import { useOptionsRooms } from '../../../plugins/diddy/optionsRoom';
 import {
   awardBadge,
@@ -14,13 +16,24 @@ import {
   useDiddyProfile,
   useUserBadges,
 } from '../../../plugins/diddy/profiles';
+import {
+  awardNativeBadgeAction,
+  createNativeCustomBadgeAction,
+  deleteNativeBadgeDefAction,
+  patchNativeMyProfile,
+  revokeNativeBadgeAction,
+  useNativeBadgeDefs,
+  useNativeDiddyProfile,
+  useNativeOptionsRooms,
+  useNativeUserBadges,
+} from '../../../plugins/diddy/nativeProfiles';
 import { BadgeDef, MAX_SHOWN_BADGES } from '../../../plugins/diddy/types';
-import { uploadDiddyMedia } from '../../../plugins/diddy/media';
+import { uploadDiddyMedia, uploadNativeDiddyMedia } from '../../../plugins/diddy/media';
+import type { NativeSession } from '../../../../client/nativeSession';
 import * as css from './DiddyProfileSettings.css';
 import { ColorField, Counter, Field, Hint, SettingsCard } from './ProfileSettingsUI';
 import { SPACE } from './editorSpace';
 import { RADIUS_ROW } from '../../../components/sidebar/diddyTokens';
-import { useTranslation } from 'react-i18next';
 
 const DEFAULT_BADGE_COLOR = '#7AA2F7';
 const MAX_EMOJI_CODEPOINTS = 6;
@@ -30,12 +43,24 @@ const errorMessage = (e: unknown, fallback: string): string =>
 
 const normalizeColor = (c?: string): string => (c ?? '').trim().toLowerCase();
 
-function BadgeLibrary() {
+type BadgeBackend = {
+  myUserId: string;
+  hasOptionsRoom: boolean;
+  defs: BadgeDef[];
+  owned: BadgeDef[];
+  shownBadges: string[] | undefined;
+  displayNameOf: (userId: string) => string | undefined;
+  award: (badgeId: string) => Promise<void>;
+  revoke: (badgeId: string) => Promise<void>;
+  deleteDef: (badge: BadgeDef) => Promise<void>;
+  createDef: (def: Omit<BadgeDef, 'id' | 'createdBy' | 'global'>) => Promise<string>;
+  saveShown: (ids: string[]) => Promise<void>;
+  uploadMedia: (file: File) => Promise<string>;
+};
+
+function BadgeLibrary({ backend }: { backend: BadgeBackend }) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
-  const myUserId = mx.getSafeUserId();
-  const defs = useBadgeDefs(mx);
-  const owned = useUserBadges(mx, myUserId);
+  const { myUserId, defs, owned } = backend;
   const [filter, setFilter] = useState('');
   const [busyId, setBusyId] = useState<string>();
   const [error, setError] = useState<string>();
@@ -49,7 +74,7 @@ function BadgeLibrary() {
     setBusyId(badge.id);
     setError(undefined);
     try {
-      await deleteBadgeDef(mx, badge);
+      await backend.deleteDef(badge);
     } catch (e) {
       setError(errorMessage(e, t('settings.badgeEditor.failedToDeleteBadge')));
     } finally {
@@ -64,7 +89,7 @@ function BadgeLibrary() {
   const authorLabel = (badge: BadgeDef): string => {
     if (badge.global) return t('settings.badgeEditor.builtIn');
     if (!badge.createdBy) return 'by unknown';
-    const displayName = mx.getUser(badge.createdBy)?.displayName;
+    const displayName = backend.displayNameOf(badge.createdBy);
     const localpart = badge.createdBy.replace(/^@/, '').split(':')[0];
     return `by ${displayName || localpart || badge.createdBy}`;
   };
@@ -73,8 +98,8 @@ function BadgeLibrary() {
     setBusyId(badge.id);
     setError(undefined);
     try {
-      if (ownedIds.has(badge.id)) await revokeBadge(mx, badge.id, myUserId);
-      else await awardBadge(mx, badge.id, myUserId);
+      if (ownedIds.has(badge.id)) await backend.revoke(badge.id);
+      else await backend.award(badge.id);
     } catch (e) {
       setError(errorMessage(e, t('settings.badgeEditor.failedToUpdateBadge')));
     } finally {
@@ -182,16 +207,13 @@ function BadgeLibrary() {
   );
 }
 
-function YourBadges() {
+function YourBadges({ backend }: { backend: BadgeBackend }) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
-  const myUserId = mx.getSafeUserId();
-  const owned = useUserBadges(mx, myUserId);
-  const profile = useDiddyProfile(mx, myUserId);
+  const { owned, shownBadges } = backend;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
 
-  const shownIds = (profile?.shownBadges ?? []).filter((id) => owned.some((b) => b.id === id));
+  const shownIds = (shownBadges ?? []).filter((id) => owned.some((b) => b.id === id));
 
   const handleToggle = async (badge: BadgeDef) => {
     const isShown = shownIds.includes(badge.id);
@@ -200,7 +222,7 @@ function YourBadges() {
     setSaving(true);
     setError(undefined);
     try {
-      await patchMyProfile(mx, { shownBadges: next });
+      await backend.saveShown(next);
     } catch (e) {
       setError(errorMessage(e, t('settings.badgeEditor.failedToSaveShown')));
     } finally {
@@ -248,10 +270,9 @@ function YourBadges() {
   );
 }
 
-function CreateBadge() {
+function CreateBadge({ backend }: { backend: BadgeBackend }) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
-  const defs = useBadgeDefs(mx);
+  const { defs } = backend;
   const fileRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState('');
   const [emoji, setEmoji] = useState('');
@@ -290,7 +311,7 @@ function CreateBadge() {
     setUploading(true);
     setError(undefined);
     try {
-      setImageMxc(await uploadDiddyMedia(mx, file));
+      setImageMxc(await backend.uploadMedia(file));
     } catch (e) {
       setError(errorMessage(e, t('settings.badgeEditor.failedToUploadImage')));
     } finally {
@@ -313,7 +334,7 @@ function CreateBadge() {
     setCreating(true);
     setError(undefined);
     try {
-      await awardBadge(mx, duplicate.id, mx.getSafeUserId());
+      await backend.award(duplicate.id);
       setName('');
       setEmoji('');
       setImageMxc(undefined);
@@ -329,12 +350,12 @@ function CreateBadge() {
     setCreating(true);
     setError(undefined);
     try {
-      const id = await createCustomBadge(mx, {
+      const id = await backend.createDef({
         name: trimmedName,
         color: badgeColor,
         ...(imageMxc ? { imageMxc } : { emoji: trimmedEmoji }),
       });
-      await awardBadge(mx, id, mx.getSafeUserId());
+      await backend.award(id);
       setName('');
       setEmoji('');
       setImageMxc(undefined);
@@ -464,13 +485,9 @@ function CreateBadge() {
   );
 }
 
-/** Badge cards for the "Status & badges" tab; renders straight into the tab grid. */
-export function BadgeEditor() {
+function BadgeEditorBody({ backend }: { backend: BadgeBackend }) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
-  const optionsRooms = useOptionsRooms(mx);
-
-  if (optionsRooms.length === 0) {
+  if (!backend.hasOptionsRoom) {
     return (
       <SettingsCard
         icon={Icons.Star}
@@ -479,12 +496,67 @@ export function BadgeEditor() {
       />
     );
   }
-
   return (
     <>
-      <YourBadges />
-      <BadgeLibrary />
-      <CreateBadge />
+      <YourBadges backend={backend} />
+      <BadgeLibrary backend={backend} />
+      <CreateBadge backend={backend} />
     </>
   );
+}
+
+function JsBadgeEditor() {
+  const mx = useMatrixClient();
+  const myUserId = mx.getSafeUserId();
+  const optionsRooms = useOptionsRooms(mx);
+  const defs = useBadgeDefs(mx);
+  const owned = useUserBadges(mx, myUserId);
+  const profile = useDiddyProfile(mx, myUserId);
+
+  const backend: BadgeBackend = {
+    myUserId,
+    hasOptionsRoom: optionsRooms.length > 0,
+    defs,
+    owned,
+    shownBadges: profile?.shownBadges,
+    displayNameOf: (userId) => mx.getUser(userId)?.displayName,
+    award: (badgeId) => awardBadge(mx, badgeId, myUserId),
+    revoke: (badgeId) => revokeBadge(mx, badgeId, myUserId),
+    deleteDef: (badge) => deleteBadgeDef(mx, badge),
+    createDef: (def) => createCustomBadge(mx, def),
+    saveShown: (ids) => patchMyProfile(mx, { shownBadges: ids }),
+    uploadMedia: (file) => uploadDiddyMedia(mx, file),
+  };
+  return <BadgeEditorBody backend={backend} />;
+}
+
+function NativeBadgeEditor({ session }: { session: NativeSession }) {
+  const myUserId = session.identity()?.userId ?? '';
+  const optionsRooms = useNativeOptionsRooms(session);
+  const defs = useNativeBadgeDefs(session);
+  const owned = useNativeUserBadges(session, myUserId);
+  const profile = useNativeDiddyProfile(session, myUserId);
+
+  const backend: BadgeBackend = {
+    myUserId,
+    hasOptionsRoom: optionsRooms.length > 0,
+    defs,
+    owned,
+    shownBadges: profile?.shownBadges,
+    displayNameOf: () => undefined,
+    award: (badgeId) => awardNativeBadgeAction(session, badgeId, myUserId),
+    revoke: (badgeId) => revokeNativeBadgeAction(session, badgeId, myUserId),
+    deleteDef: (badge) => deleteNativeBadgeDefAction(session, badge),
+    createDef: (def) => createNativeCustomBadgeAction(session, def),
+    saveShown: (ids) => patchNativeMyProfile(session, { shownBadges: ids }),
+    uploadMedia: (file) => uploadNativeDiddyMedia(session, file),
+  };
+  return <BadgeEditorBody backend={backend} />;
+}
+
+/** Badge cards for the "Status & badges" tab; renders straight into the tab grid. */
+export function BadgeEditor() {
+  const nativeSession = useNativeSession();
+  if (nativeSession) return <NativeBadgeEditor session={nativeSession} />;
+  return <JsBadgeEditor />;
 }

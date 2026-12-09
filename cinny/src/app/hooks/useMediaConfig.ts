@@ -14,3 +14,7 @@ export function useMediaConfig(): MediaConfig {
   if (!mediaConfig) throw new Error('Media configs are not provided!');
   return mediaConfig;
 }
+
+export function useMediaConfigOptional(): MediaConfig | null {
+  return useContext(MediaConfigContext);
+}

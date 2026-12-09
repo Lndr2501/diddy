@@ -27,6 +27,8 @@ import {
 import { SoundboardHotkeysSync } from '../components/SoundboardHotkeysSync';
 import { useCallPreferencesAtom } from '../state/hooks/callPreferences';
 import { useRoomNavigate } from './useRoomNavigate';
+import { isPushToTalkMode } from '../state/pushToTalk';
+import { PushToTalkSync } from '../components/PushToTalkSync';
 import { ThemeKind, useTheme } from './useTheme';
 import { useNativeRoomListState } from './useNativeRoomList';
 
@@ -121,7 +123,7 @@ export function NativeCallProvider({ session, children }: NativeCallProviderProp
           themeKind: theme.kind === ThemeKind.Dark ? 'dark' : 'light',
           container,
           video: options.video,
-          microphone: callPref.microphone,
+          microphone: callPref.microphone && !isPushToTalkMode(),
           sound: callPref.sound,
         });
         embedRef.current = created;
@@ -224,6 +226,7 @@ export function NativeCallProvider({ session, children }: NativeCallProviderProp
   return (
     <NativeCallContext.Provider value={value}>
       <SoundboardHotkeysSync joined={joined} />
+      <PushToTalkSync />
       {children}
       <div
         data-native-call-window

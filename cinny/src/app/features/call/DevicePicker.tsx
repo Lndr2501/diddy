@@ -13,6 +13,7 @@ import {
   Text,
   toRem,
 } from 'folds';
+import { useTranslation } from 'react-i18next';
 import {
   AudioDevice,
   isOutputSelectionSupported,
@@ -32,9 +33,9 @@ import {
   useCameras,
 } from '../../plugins/call/cameraDevices';
 import { callEmbedAtom } from '../../state/callEmbed';
+import { useNativeCall } from '../../hooks/useNativeCall';
 import { RangeInput } from '../../components/diddy/RangeInput';
 import * as css from './styles.css';
-import { useTranslation } from 'react-i18next';
 
 type DeviceListProps = {
   devices: AudioDevice[];
@@ -112,7 +113,9 @@ export function InputDeviceMenu() {
   const { t } = useTranslation();
   const { inputs, permitted, refresh } = useAudioDevices();
   const { input, inputVolume } = useAudioPrefs();
-  const callEmbed = useAtomValue(callEmbedAtom);
+  const jsCallEmbed = useAtomValue(callEmbedAtom);
+  const nativeCall = useNativeCall();
+  const callEmbed = nativeCall?.embed ?? jsCallEmbed;
   const { inCall } = useSoundboard();
 
   const handleSelect = useCallback(
@@ -237,7 +240,9 @@ export function CameraDeviceList() {
 
 export function CameraDeviceMenu() {
   const { t } = useTranslation();
-  const callEmbed = useAtomValue(callEmbedAtom);
+  const jsCallEmbed = useAtomValue(callEmbedAtom);
+  const nativeCall = useNativeCall();
+  const callEmbed = nativeCall?.embed ?? jsCallEmbed;
   const blur = callEmbed?.control.backgroundBlur;
   const blurSupported = blur?.supported() ?? false;
   const [blurEnabled, setBlurEnabled] = useState(() => blur?.get() ?? false);

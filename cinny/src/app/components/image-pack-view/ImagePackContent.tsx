@@ -9,7 +9,6 @@ import {
   packMetaEqual,
   PackMetaReader,
 } from '../../plugins/custom-emoji';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { SequenceCard } from '../sequence-card';
 import { ImageTile, ImageTileEdit, ImageTileUpload } from './ImageTile';
 import { SettingTile } from '../setting-tile';
@@ -33,8 +32,6 @@ export type ImagePackContentProps = {
 
 export const ImagePackContent = as<'div', ImagePackContentProps>(
   ({ imagePack, canEdit, onUpdate, ...props }, ref) => {
-    const useAuthentication = useMediaAuthentication();
-
     const [metaEditing, setMetaEditing] = useState(false);
     const [savedMeta, setSavedMeta] = useState<PackMetaReader>();
     const currentMeta = savedMeta ?? imagePack.meta;
@@ -229,7 +226,6 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
             defaultShortcode={image.shortcode}
             image={savedImages.get(image.shortcode) ?? image}
             packUsage={currentMeta.usage}
-            useAuthentication={useAuthentication}
             onCancel={handleImageEditCancel}
             onSave={handleImageEditSave}
           />
@@ -238,7 +234,6 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
             defaultShortcode={image.shortcode}
             image={savedImages.get(image.shortcode) ?? image}
             packUsage={currentMeta.usage}
-            useAuthentication={useAuthentication}
             canEdit={canEdit}
             onEdit={handleImageEdit}
             deleted={deleteImages.has(image.shortcode)}

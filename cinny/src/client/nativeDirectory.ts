@@ -262,6 +262,31 @@ export const displayNameProblem = (name: string): 'empty' | 'tooLong' | undefine
   return undefined;
 };
 
+const ownProfileListeners = new WeakMap<object, Set<() => void>>();
+
+/** Subscribe to local display-name / avatar changes saved via `nativeDirectory`. */
+export const subscribeNativeOwnProfile = (session: object, listener: () => void): (() => void) => {
+  let set = ownProfileListeners.get(session);
+  if (!set) {
+    set = new Set();
+    ownProfileListeners.set(session, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+  };
+};
+
+const emitNativeOwnProfile = (session: object): void => {
+  ownProfileListeners.get(session)?.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // ignore failing listener
+    }
+  });
+};
+
 export const setNativeDisplayName = async (
   session: DirectorySession,
   displayName: string
@@ -270,6 +295,7 @@ export const setNativeDisplayName = async (
   if (problem) throw new Error(problem === 'empty' ? 'Enter a name.' : 'This name is too long.');
   const name = displayName.trim();
   await run<void>(session, 'backend_set_profile', { displayName: name });
+  emitNativeOwnProfile(session);
   return name;
 };
 
@@ -289,11 +315,14 @@ export const uploadNativeProfileAvatar = async (
     throw new Error('The upload did not return a picture address.');
   }
   await run<void>(session, 'backend_set_profile', { avatarUrl: source.url });
+  emitNativeOwnProfile(session);
   return source.url;
 };
 
-export const removeNativeProfileAvatar = (session: DirectorySession): Promise<void> =>
-  run<void>(session, 'backend_set_profile', { avatarUrl: null });
+export const removeNativeProfileAvatar = async (session: DirectorySession): Promise<void> => {
+  await run<void>(session, 'backend_set_profile', { avatarUrl: null });
+  emitNativeOwnProfile(session);
+};
 
 // --- Search scope ----------------------------------------------------------------------------
 

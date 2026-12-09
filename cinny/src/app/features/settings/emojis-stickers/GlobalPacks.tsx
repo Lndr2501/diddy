@@ -1,4 +1,11 @@
-import React, { MouseEventHandler, useCallback, useEffect, useMemo, useState } from 'react';
+import React, {
+  MouseEventHandler,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Box,
   Text,
@@ -24,40 +31,66 @@ import {
 import FocusTrap from 'focus-trap-react';
 import { useAtomValue } from 'jotai';
 import { Room } from 'matrix-js-sdk';
+import { useTranslation } from 'react-i18next';
 import { useGlobalImagePacks, useRoomsImagePacks } from '../../../hooks/useImagePacks';
 import { SequenceCardStyle } from '../styles.css';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
 import { InsetGroup, InsetRow, InsetSection } from '../inset-list';
 import * as sheetCss from '../../../components/sheet/Sheet.css';
-import { mxcUrlToHttp } from '../../../utils/matrix';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
+import { useAccountData } from '../../../hooks/useAccountData';
+import { useNativeRoomListState } from '../../../hooks/useNativeRoomList';
+import { useMxcUrl } from '../../../plugins/diddy/media';
 import {
   EmoteRoomsContent,
   ImagePack,
   ImageUsage,
   PackAddress,
+  PackContent,
   packAddressEqual,
 } from '../../../plugins/custom-emoji';
+import {
+  GLOBAL_PACKS_TYPE,
+  loadNativeRoomPacksForRooms,
+  parseGlobalPackAddresses,
+  saveNativeGlobalPacks,
+} from '../../../../client/nativeImagePacks';
+import { getNativeAccountNotifier } from '../../../../client/nativeAccountData';
+import { roomDisplayName } from '../../../../client/nativeRoomListStore';
+import type { NativeSession } from '../../../../client/nativeSession';
 import { LineClamp2 } from '../../../styles/Text.css';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import { AsyncStatus, useAsyncCallback, ignoreRejection } from '../../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../../utils/keyboard';
-import { useTranslation } from 'react-i18next';
+
+function PackAvatar({ mxc }: { mxc?: string }) {
+  const avatarUrl = useMxcUrl(mxc);
+  return (
+    <Avatar size="300" radii="300">
+      {avatarUrl ? (
+        <AvatarImage style={{ objectFit: 'contain' }} src={avatarUrl} />
+      ) : (
+        <AvatarFallback>
+          <Icon size="400" src={Icons.Sticker} filled />
+        </AvatarFallback>
+      )}
+    </Avatar>
+  );
+}
 
 function GlobalPackSelector({
   packs,
-  useAuthentication,
+  getRoomName,
   onSelect,
 }: {
   packs: ImagePack[];
-  useAuthentication: boolean;
+  getRoomName: (roomId: string) => string | undefined;
   onSelect: (addresses: PackAddress[]) => void;
 }) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
   const roomToPacks = useMemo(() => {
     const rToP = new Map<string, ImagePack[]>();
     packs
@@ -142,11 +175,11 @@ function GlobalPackSelector({
             }}
           >
             {Array.from(roomToPacks.entries()).map(([roomId, roomPacks]) => {
-              const room = mx.getRoom(roomId);
-              if (!room) return null;
+              const roomName = getRoomName(roomId);
+              if (!roomName) return null;
               const roomPackAddresses = roomPacks
                 .map((pack) => pack.address)
-                .filter((addr) => addr !== undefined);
+                .filter((addr): addr is PackAddress => addr !== undefined);
               const allSelected = roomPackAddresses.every((addr) =>
                 selected.find((address) => packAddressEqual(addr, address))
               );
@@ -155,7 +188,7 @@ function GlobalPackSelector({
                 <Box key={roomId} direction="Column" gap="100">
                   <Box alignItems="Center">
                     <Box grow="Yes">
-                      <Text size="L400">{room.name}</Text>
+                      <Text size="L400">{roomName}</Text>
                     </Box>
                     <Box shrink="No">
                       <Chip
@@ -179,9 +212,6 @@ function GlobalPackSelector({
                   </Box>
                   {roomPacks.map((pack) => {
                     const avatarMxc = pack.getAvatarUrl(ImageUsage.Emoticon);
-                    const avatarUrl = avatarMxc
-                      ? mxcUrlToHttp(mx, avatarMxc, useAuthentication)
-                      : undefined;
                     const { address } = pack;
                     if (!address) return null;
 
@@ -199,15 +229,7 @@ function GlobalPackSelector({
                           description={<span className={LineClamp2}>{pack.meta.attribution}</span>}
                           before={
                             <Box alignItems="Center" gap="300">
-                              <Avatar size="300" radii="300">
-                                {avatarUrl ? (
-                                  <AvatarImage style={{ objectFit: 'contain' }} src={avatarUrl} />
-                                ) : (
-                                  <AvatarFallback>
-                                    <Icon size="400" src={Icons.Sticker} filled />
-                                  </AvatarFallback>
-                                )}
-                              </Avatar>
+                              <PackAvatar mxc={avatarMxc} />
                             </Box>
                           }
                           after={
@@ -258,26 +280,25 @@ function GlobalPackSelector({
   );
 }
 
-type GlobalPacksProps = {
+type GlobalPacksBodyProps = {
+  globalPacks: ImagePack[];
+  roomsImagePack: ImagePack[];
+  getRoomName: (roomId: string) => string | undefined;
+  onApply: (selectedPacks: PackAddress[], removedPacks: PackAddress[]) => Promise<void>;
   onViewPack: (imagePack: ImagePack) => void;
 };
-export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
-  const { t } = useTranslation();
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const globalPacks = useGlobalImagePacks();
-  const [menuCords, setMenuCords] = useState<RectCords>();
 
-  const roomIds = useAtomValue(allRoomsAtom);
-  const rooms = useMemo(() => {
-    const rs: Room[] = [];
-    roomIds.forEach((rId) => {
-      const r = mx.getRoom(rId);
-      if (r) rs.push(r);
-    });
-    return rs;
-  }, [mx, roomIds]);
-  const roomsImagePack = useRoomsImagePacks(rooms);
+function GlobalPacksBody({
+  globalPacks,
+  roomsImagePack,
+  getRoomName,
+  onApply,
+  onViewPack,
+}: GlobalPacksBodyProps) {
+  const { t } = useTranslation();
+  const [menuCords, setMenuCords] = useState<RectCords>();
+  const menuRef = useRef<HTMLDivElement>(null);
+
   const nonGlobalPacks = useMemo(
     () =>
       roomsImagePack.filter(
@@ -313,29 +334,7 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
   };
 
   const [applyState, applyChanges] = useAsyncCallback(
-    useCallback(async () => {
-      const content =
-        mx
-          .getAccountData(AccountDataEvent.PoniesEmoteRooms as never)
-          ?.getContent<EmoteRoomsContent>() ?? {};
-      const updatedContent: EmoteRoomsContent = JSON.parse(JSON.stringify(content));
-
-      selectedPacks.forEach((addr) => {
-        const roomsToState = updatedContent.rooms ?? {};
-        const stateKeyToObj = roomsToState[addr.roomId] ?? {};
-        stateKeyToObj[addr.stateKey] = {};
-        roomsToState[addr.roomId] = stateKeyToObj;
-        updatedContent.rooms = roomsToState;
-      });
-
-      removedPacks.forEach((addr) => {
-        if (updatedContent.rooms?.[addr.roomId]?.[addr.stateKey]) {
-          delete updatedContent.rooms?.[addr.roomId][addr.stateKey];
-        }
-      });
-
-      await mx.setAccountData(AccountDataEvent.PoniesEmoteRooms as never, updatedContent as never);
-    }, [mx, selectedPacks, removedPacks])
+    useCallback(() => onApply(selectedPacks, removedPacks), [onApply, selectedPacks, removedPacks])
   );
 
   const resetChanges = useCallback(() => {
@@ -358,7 +357,6 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
 
   const renderPack = (pack: ImagePack) => {
     const avatarMxc = pack.getAvatarUrl(ImageUsage.Emoticon);
-    const avatarUrl = avatarMxc ? mxcUrlToHttp(mx, avatarMxc, useAuthentication) : undefined;
     const { address } = pack;
     if (!address) return null;
     const removed = !!removedPacks.find((addr) => packAddressEqual(addr, address));
@@ -396,15 +394,7 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
                 <Icon src={Icons.Cross} size="100" />
               </IconButton>
             )}
-            <Avatar size="300" radii="300">
-              {avatarUrl ? (
-                <AvatarImage style={{ objectFit: 'contain' }} src={avatarUrl} />
-              ) : (
-                <AvatarFallback>
-                  <Icon size="400" src={Icons.Sticker} filled />
-                </AvatarFallback>
-              )}
-            </Avatar>
+            <PackAvatar mxc={avatarMxc} />
           </Box>
         }
         after={
@@ -453,6 +443,7 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
                     <FocusTrap
                       focusTrapOptions={{
                         initialFocus: false,
+                        fallbackFocus: () => menuRef.current ?? document.body,
                         onDeactivate: () => setMenuCords(undefined),
                         clickOutsideDeactivates: true,
                         isKeyForward: (evt: KeyboardEvent) =>
@@ -463,6 +454,8 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
                       }}
                     >
                       <Menu
+                        ref={menuRef}
+                        tabIndex={-1}
                         className={sheetCss.MenuMaterial}
                         style={{
                           display: 'flex',
@@ -473,7 +466,7 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
                       >
                         <GlobalPackSelector
                           packs={unselectedGlobalPacks}
-                          useAuthentication={useAuthentication}
+                          getRoomName={getRoomName}
                           onSelect={handleSelected}
                         />
                       </Menu>
@@ -544,4 +537,162 @@ export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
       )}
     </>
   );
+}
+
+type GlobalPacksProps = {
+  onViewPack: (imagePack: ImagePack) => void;
+};
+
+function NativeGlobalPacks({
+  session,
+  onViewPack,
+}: GlobalPacksProps & { session: NativeSession }) {
+  const roomState = useNativeRoomListState();
+  const emoteRoomsEvent = useAccountData(GLOBAL_PACKS_TYPE);
+  const emoteRoomsContent = emoteRoomsEvent?.getContent<EmoteRoomsContent>();
+  const [roomsImagePack, setRoomsImagePack] = useState<ImagePack[]>([]);
+
+  const joinedRoomIds = useMemo(
+    () =>
+      roomState
+        ? Object.values(roomState.roomsById)
+            .filter((r) => !r.isSpace)
+            .map((r) => r.roomId)
+        : [],
+    [roomState]
+  );
+  const roomIdsKey = joinedRoomIds.join('\u0000');
+
+  useEffect(() => {
+    let active = true;
+    if (joinedRoomIds.length === 0) {
+      setRoomsImagePack([]);
+      return undefined;
+    }
+    loadNativeRoomPacksForRooms(session, joinedRoomIds)
+      .then((sources) => {
+        if (!active) return;
+        setRoomsImagePack(
+          sources
+            .filter((s) => typeof s.roomId === 'string' && typeof s.stateKey === 'string')
+            .map(
+              (s) =>
+                new ImagePack(
+                  s.id,
+                  s.content as PackContent,
+                  new PackAddress(s.roomId as string, s.stateKey as string)
+                )
+            )
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, roomIdsKey]);
+
+  const globalAddresses = useMemo(
+    () => parseGlobalPackAddresses(emoteRoomsContent),
+    [emoteRoomsContent]
+  );
+
+  const globalPacks = useMemo(
+    () =>
+      roomsImagePack.filter(
+        (pack) =>
+          pack.address &&
+          globalAddresses.some(
+            (addr) =>
+              addr.roomId === pack.address?.roomId && addr.stateKey === pack.address?.stateKey
+          )
+      ),
+    [roomsImagePack, globalAddresses]
+  );
+
+  const getRoomName = useCallback(
+    (roomId: string) => {
+      const room = roomState?.roomsById[roomId];
+      return room ? roomDisplayName(room) : undefined;
+    },
+    [roomState]
+  );
+
+  const handleApply = useCallback(
+    async (selectedPacks: PackAddress[], removedPacks: PackAddress[]) => {
+      await saveNativeGlobalPacks(session, selectedPacks, removedPacks);
+      getNativeAccountNotifier(session).emitAccountData(GLOBAL_PACKS_TYPE);
+    },
+    [session]
+  );
+
+  return (
+    <GlobalPacksBody
+      globalPacks={globalPacks}
+      roomsImagePack={roomsImagePack}
+      getRoomName={getRoomName}
+      onApply={handleApply}
+      onViewPack={onViewPack}
+    />
+  );
+}
+
+function JsGlobalPacks({ onViewPack }: GlobalPacksProps) {
+  const mx = useMatrixClient();
+  const globalPacks = useGlobalImagePacks();
+  const roomIds = useAtomValue(allRoomsAtom);
+  const rooms = useMemo(() => {
+    const rs: Room[] = [];
+    roomIds.forEach((rId) => {
+      const r = mx.getRoom(rId);
+      if (r) rs.push(r);
+    });
+    return rs;
+  }, [mx, roomIds]);
+  const roomsImagePack = useRoomsImagePacks(rooms);
+
+  const getRoomName = useCallback((roomId: string) => mx.getRoom(roomId)?.name, [mx]);
+
+  const handleApply = useCallback(
+    async (selectedPacks: PackAddress[], removedPacks: PackAddress[]) => {
+      const content =
+        mx
+          .getAccountData(AccountDataEvent.PoniesEmoteRooms as never)
+          ?.getContent<EmoteRoomsContent>() ?? {};
+      const updatedContent: EmoteRoomsContent = JSON.parse(JSON.stringify(content));
+
+      selectedPacks.forEach((addr) => {
+        const roomsToState = updatedContent.rooms ?? {};
+        const stateKeyToObj = roomsToState[addr.roomId] ?? {};
+        stateKeyToObj[addr.stateKey] = {};
+        roomsToState[addr.roomId] = stateKeyToObj;
+        updatedContent.rooms = roomsToState;
+      });
+
+      removedPacks.forEach((addr) => {
+        if (updatedContent.rooms?.[addr.roomId]?.[addr.stateKey]) {
+          delete updatedContent.rooms?.[addr.roomId][addr.stateKey];
+        }
+      });
+
+      await mx.setAccountData(AccountDataEvent.PoniesEmoteRooms as never, updatedContent as never);
+    },
+    [mx]
+  );
+
+  return (
+    <GlobalPacksBody
+      globalPacks={globalPacks}
+      roomsImagePack={roomsImagePack}
+      getRoomName={getRoomName}
+      onApply={handleApply}
+      onViewPack={onViewPack}
+    />
+  );
+}
+
+export function GlobalPacks({ onViewPack }: GlobalPacksProps) {
+  const nativeSession = useNativeSession();
+  if (nativeSession) return <NativeGlobalPacks session={nativeSession} onViewPack={onViewPack} />;
+  return <JsGlobalPacks onViewPack={onViewPack} />;
 }

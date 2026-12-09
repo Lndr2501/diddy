@@ -18,7 +18,7 @@ export const getLocalStatus = (): DiddyStatus => {
   return 'online';
 };
 
-const storeLocalStatus = (status: DiddyStatus): void => {
+export const storeLocalStatus = (status: DiddyStatus): void => {
   try {
     localStorage.setItem(STATUS_KEY, status);
   } catch {

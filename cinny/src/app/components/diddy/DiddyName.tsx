@@ -1,6 +1,8 @@
 import React, { CSSProperties, useMemo } from 'react';
 import { useMatrixClient, useMatrixClientOptional } from '../../hooks/useMatrixClient';
+import { useNativeSession } from '../../hooks/useMatrixSession';
 import { useDiddyProfile, useShownBadges } from '../../plugins/diddy/profiles';
+import { useNativeDiddyProfile, useNativeShownBadges } from '../../plugins/diddy/nativeProfiles';
 import { NAME_FONTS, NameStyle } from '../../plugins/diddy/types';
 import { safeAngle, safeColor } from '../../plugins/diddy/sanitize';
 import { BadgeRow } from './BadgeChip';
@@ -114,11 +116,43 @@ function JsDiddyName({
   );
 }
 
+function NativeDiddyBadges({ userId }: { userId: string }) {
+  const session = useNativeSession();
+  const badges = useNativeShownBadges(session, userId);
+  if (badges.length === 0) return null;
+  return (
+    <span style={{ display: 'inline-flex', verticalAlign: 'middle', marginLeft: 4 }}>
+      <BadgeRow badges={badges} />
+    </span>
+  );
+}
+
+function NativeDiddyName({
+  userId,
+  name,
+  className,
+  showBadges,
+  as: As = 'span',
+}: DiddyNameProps) {
+  const session = useNativeSession();
+  const profile = useNativeDiddyProfile(session, userId);
+  const nameStyle = profile?.nameStyle;
+  const style = useMemo(() => (nameStyle ? buildNameStyleCss(nameStyle) : EMPTY), [nameStyle]);
+  const hasStyle = style !== EMPTY;
+  return (
+    <>
+      <As className={className} style={hasStyle ? style : undefined}>
+        {name}
+      </As>
+      {showBadges && <NativeDiddyBadges userId={userId} />}
+    </>
+  );
+}
+
 export function DiddyName(props: DiddyNameProps) {
   const mx = useMatrixClientOptional();
   if (!mx) {
-    const As = props.as ?? 'span';
-    return <As className={props.className}>{props.name}</As>;
+    return <NativeDiddyName {...props} />;
   }
   return <JsDiddyName {...props} />;
 }

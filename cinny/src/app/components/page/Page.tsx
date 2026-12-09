@@ -54,8 +54,8 @@ export function PageNav({ size, children }: ClientDrawerLayoutProps & css.PageNa
         {children}
         {showUserPanel && (
           <div className={css.PageNavFooter}>
-            {!nativeSession && <PluginDock />}
-            {!nativeSession && <CallPanel />}
+            <PluginDock />
+            <CallPanel />
             {nativeSession ? <NativeUserPanel /> : <UserPanel />}
           </div>
         )}

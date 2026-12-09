@@ -4,6 +4,7 @@ import { useMatrixClientOptional } from '../../hooks/useMatrixClient';
 import { useMediaAuthenticationOptional } from '../../hooks/useMediaAuthentication';
 import { useNativeSession } from '../../hooks/useMatrixSession';
 import { useNativeMediaUrl } from '../../hooks/useNativeMediaUrl';
+import { uploadNativeMedia, type MediaSession } from '../../../client/nativeMedia';
 import { safeMxc } from './sanitize';
 import { checkNameplateFile, checkNameplateVideoDuration } from './nameplate';
 import type { ProfileEffect, ProfileFrame } from './types';
@@ -37,18 +38,40 @@ const uploadLimit = async (mx: MatrixClient): Promise<number> => {
   return maxBytes;
 };
 
-/** Uploads a file to the Matrix media repo and returns its mxc:// url. */
-export const uploadDiddyMedia = async (mx: MatrixClient, file: File): Promise<string> => {
+type UploadBlobFn = (blob: Blob, type: string, name?: string) => Promise<string>;
+
+const uploadViaNative = async (session: MediaSession, blob: Blob): Promise<string> => {
+  const source = await uploadNativeMedia(session, blob, { encrypt: false });
+  if (!('url' in source) || typeof source.url !== 'string' || !source.url) {
+    throw new Error('The upload did not return a media address.');
+  }
+  return source.url;
+};
+
+const uploadDiddyMediaWith = async (
+  file: File,
+  maxBytes: number,
+  send: UploadBlobFn
+): Promise<string> => {
   if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') {
     throw new Error('Please choose a PNG, JPG, GIF or WebP image.');
   }
-  const maxBytes = await uploadLimit(mx);
   if (file.size > maxBytes) {
     throw new Error(`File too large (max ${Math.max(1, Math.floor(maxBytes / (1024 * 1024)))} MB)`);
   }
-  const res = await mx.uploadContent(file, { type: file.type });
-  return res.content_uri;
+  return send(file, file.type, file.name);
 };
+
+/** Uploads a file to the Matrix media repo and returns its mxc:// url. */
+export const uploadDiddyMedia = async (mx: MatrixClient, file: File): Promise<string> =>
+  uploadDiddyMediaWith(file, await uploadLimit(mx), async (blob, type) => {
+    const res = await mx.uploadContent(blob, { type });
+    return res.content_uri;
+  });
+
+/** Native backend equivalent of `uploadDiddyMedia`. */
+export const uploadNativeDiddyMedia = (session: MediaSession, file: File): Promise<string> =>
+  uploadDiddyMediaWith(file, MAX_DIDDY_MEDIA_BYTES, (blob) => uploadViaNative(session, blob));
 
 const POSTER_MAX_WIDTH = 960;
 const VIDEO_PROBE_TIMEOUT_MS = 15000;
@@ -111,6 +134,22 @@ const probeVideo = (file: File): Promise<VideoProbe> =>
     video.src = url;
   });
 
+const uploadNameplateMediaWith = async (
+  file: File,
+  maxBytes: number,
+  send: UploadBlobFn
+): Promise<{ imageMxc: string; videoMxc?: string }> => {
+  const check = checkNameplateFile(file, maxBytes);
+  if (!check.ok) throw new Error(check.error);
+  if (check.kind === 'image') {
+    return { imageMxc: await send(file, file.type, file.name) };
+  }
+  const { poster } = await probeVideo(file);
+  const imageMxc = await send(poster, 'image/png', 'nameplate.png');
+  const videoMxc = await send(file, file.type, file.name);
+  return { imageMxc, videoMxc };
+};
+
 /**
  * Uploads a nameplate background (#78). A picture becomes `imageMxc`; a short WebM / MP4 loop
  * becomes `videoMxc` and its first frame `imageMxc`, the still picture shown where nameplates do
@@ -119,18 +158,18 @@ const probeVideo = (file: File): Promise<VideoProbe> =>
 export const uploadNameplateMedia = async (
   mx: MatrixClient,
   file: File
-): Promise<{ imageMxc: string; videoMxc?: string }> => {
-  const check = checkNameplateFile(file, await uploadLimit(mx));
-  if (!check.ok) throw new Error(check.error);
-  if (check.kind === 'image') {
-    const res = await mx.uploadContent(file, { type: file.type });
-    return { imageMxc: res.content_uri };
-  }
-  const { poster } = await probeVideo(file);
-  const posterRes = await mx.uploadContent(poster, { type: 'image/png', name: 'nameplate.png' });
-  const videoRes = await mx.uploadContent(file, { type: file.type });
-  return { imageMxc: posterRes.content_uri, videoMxc: videoRes.content_uri };
-};
+): Promise<{ imageMxc: string; videoMxc?: string }> =>
+  uploadNameplateMediaWith(file, await uploadLimit(mx), async (blob, type, name) => {
+    const res = await mx.uploadContent(blob, { type, ...(name ? { name } : {}) });
+    return res.content_uri;
+  });
+
+/** Native backend equivalent of `uploadNameplateMedia`. */
+export const uploadNativeNameplateMedia = (
+  session: MediaSession,
+  file: File
+): Promise<{ imageMxc: string; videoMxc?: string }> =>
+  uploadNameplateMediaWith(file, MAX_DIDDY_MEDIA_BYTES, (blob) => uploadViaNative(session, blob));
 
 const toBlob = (file: EffectFile): Blob => new Blob([file.data], { type: file.type });
 
@@ -182,15 +221,11 @@ const drawEffectStill = async (effect: ImportedEffect): Promise<Blob | undefined
   });
 };
 
-/**
- * Uploads an imported profile effect (#86): every layer, the still picture (drawn from the first
- * frames when the import has none) and the preview. Sizes were checked while importing.
- */
-export const uploadProfileEffect = async (
-  mx: MatrixClient,
-  effect: ImportedEffect
+const uploadProfileEffectWith = async (
+  effect: ImportedEffect,
+  limit: number,
+  send: (blob: Blob, name: string, type: string) => Promise<string>
 ): Promise<ProfileEffect> => {
-  const limit = await uploadLimit(mx);
   const files = [...effect.layers, effect.still, effect.preview].filter(
     (f): f is EffectFile => !!f
   );
@@ -198,8 +233,6 @@ export const uploadProfileEffect = async (
   if (total > MAX_EFFECT_TOTAL_BYTES || files.some((f) => f.data.byteLength > limit)) {
     throw new Error('This effect is too large for this server.');
   }
-  const send = async (blob: Blob, name: string, type: string) =>
-    (await mx.uploadContent(blob, { type, name })).content_uri;
 
   const out: ProfileEffect = { layers: [] };
   // eslint-disable-next-line no-restricted-syntax
@@ -222,14 +255,29 @@ export const uploadProfileEffect = async (
 };
 
 /**
- * Uploads an imported profile frame (#87): every layer picture, then the frame with its
- * geometry. Sizes were checked while importing.
+ * Uploads an imported profile effect (#86): every layer, the still picture (drawn from the first
+ * frames when the import has none) and the preview. Sizes were checked while importing.
  */
-export const uploadProfileFrame = async (
+export const uploadProfileEffect = async (
   mx: MatrixClient,
-  frame: ImportedFrame
+  effect: ImportedEffect
+): Promise<ProfileEffect> =>
+  uploadProfileEffectWith(effect, await uploadLimit(mx), async (blob, name, type) =>
+    (await mx.uploadContent(blob, { type, name })).content_uri
+  );
+
+/** Native backend equivalent of `uploadProfileEffect`. */
+export const uploadNativeProfileEffect = (
+  session: MediaSession,
+  effect: ImportedEffect
+): Promise<ProfileEffect> =>
+  uploadProfileEffectWith(effect, MAX_DIDDY_MEDIA_BYTES, (blob) => uploadViaNative(session, blob));
+
+const uploadProfileFrameWith = async (
+  frame: ImportedFrame,
+  limit: number,
+  send: (blob: Blob, name: string, type: string) => Promise<string>
 ): Promise<ProfileFrame> => {
-  const limit = await uploadLimit(mx);
   const total = frame.layers.reduce((sum, l) => sum + l.data.byteLength, 0);
   if (total > MAX_FRAME_TOTAL_BYTES || frame.layers.some((l) => l.data.byteLength > limit)) {
     throw new Error('This frame is too large for this server.');
@@ -238,15 +286,31 @@ export const uploadProfileFrame = async (
   // eslint-disable-next-line no-restricted-syntax
   for (const layer of frame.layers) {
     // eslint-disable-next-line no-await-in-loop
-    const res = await mx.uploadContent(new Blob([layer.data], { type: layer.type }), {
-      type: layer.type,
-      name: layer.name,
-    });
-    out.layers?.push({ mxc: res.content_uri, order: layer.order, anchor: layer.anchor });
+    const mxc = await send(new Blob([layer.data], { type: layer.type }), layer.name, layer.type);
+    out.layers?.push({ mxc, order: layer.order, anchor: layer.anchor });
   }
   if (frame.name) out.name = frame.name;
   return out;
 };
+
+/**
+ * Uploads an imported profile frame (#87): every layer picture, then the frame with its
+ * geometry. Sizes were checked while importing.
+ */
+export const uploadProfileFrame = async (
+  mx: MatrixClient,
+  frame: ImportedFrame
+): Promise<ProfileFrame> =>
+  uploadProfileFrameWith(frame, await uploadLimit(mx), async (blob, name, type) =>
+    (await mx.uploadContent(blob, { type, name })).content_uri
+  );
+
+/** Native backend equivalent of `uploadProfileFrame`. */
+export const uploadNativeProfileFrame = (
+  session: MediaSession,
+  frame: ImportedFrame
+): Promise<ProfileFrame> =>
+  uploadProfileFrameWith(frame, MAX_DIDDY_MEDIA_BYTES, (blob) => uploadViaNative(session, blob));
 
 /**
  * Converts an mxc:// url to a url the page can load: an http(s) url (authenticated media aware)

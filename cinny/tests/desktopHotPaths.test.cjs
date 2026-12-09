@@ -156,7 +156,10 @@ test('presence: reuse switches to the new user on the first render before the ef
       },
     },
     'matrix-js-sdk': { UserEvent: {} },
-    './useMatrixClient': { useMatrixClient: () => ({ getUser: (id) => users.get(id) ?? null }) },
+    './useMatrixClient': {
+      useMatrixClient: () => ({ getUser: (id) => users.get(id) ?? null }),
+      useMatrixClientOptional: () => ({ getUser: (id) => users.get(id) ?? null }),
+    },
   });
   assert.equal(mod.useUserPresence('@a:x')?.presence, 'online');
   // before useEffect fires on row reuse, render must already return the next user's state

@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import { Box, Button, Icons, Spinner, Text } from 'folds';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { useTranslation } from 'react-i18next';
+import { useMatrixClientOptional } from '../../../hooks/useMatrixClient';
+import { useNativeSession } from '../../../hooks/useMatrixSession';
 import { useMxcUrl } from '../../../plugins/diddy/media';
 import { patchMyProfile } from '../../../plugins/diddy/profiles';
+import { patchNativeMyProfile } from '../../../plugins/diddy/nativeProfiles';
 import {
   avatarErrorMessage,
   markLegacyAvatarAnswered,
@@ -10,7 +13,6 @@ import {
   shouldOfferLegacyAvatar,
 } from '../../../plugins/diddy/avatar';
 import { Hint, SettingsCard } from './ProfileSettingsUI';
-import { useTranslation } from 'react-i18next';
 
 type LegacyAvatarNoticeProps = {
   /** the old Diddy avatar from the stored profile */
@@ -25,21 +27,28 @@ type LegacyAvatarNoticeProps = {
  */
 export function LegacyAvatarNotice({ legacyMxc, matrixMxc }: LegacyAvatarNoticeProps) {
   const { t } = useTranslation();
-  const mx = useMatrixClient();
-  const userId = mx.getSafeUserId();
+  const mx = useMatrixClientOptional();
+  const nativeSession = useNativeSession();
+  const userId = nativeSession?.identity()?.userId ?? mx?.getSafeUserId() ?? '';
   const [answered, setAnswered] = useState(() => readAnsweredLegacyAvatars(userId));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const previewUrl = useMxcUrl(legacyMxc);
 
-  if (!legacyMxc || !shouldOfferLegacyAvatar({ legacyMxc, matrixMxc, answered })) return null;
+  if (!legacyMxc || !userId || !shouldOfferLegacyAvatar({ legacyMxc, matrixMxc, answered })) {
+    return null;
+  }
 
   const finish = () => {
     markLegacyAvatarAnswered(userId, legacyMxc);
     setAnswered(readAnsweredLegacyAvatars(userId));
     // drop the old field from the shared profile too, so other devices do not ask again;
     // best effort, the local answer above already hides the notice here
-    patchMyProfile(mx, { animatedAvatarMxc: undefined }).catch(() => undefined);
+    if (nativeSession) {
+      patchNativeMyProfile(nativeSession, { animatedAvatarMxc: undefined }).catch(() => undefined);
+    } else if (mx) {
+      patchMyProfile(mx, { animatedAvatarMxc: undefined }).catch(() => undefined);
+    }
   };
 
   const handleUse = async () => {
@@ -47,7 +56,11 @@ export function LegacyAvatarNotice({ legacyMxc, matrixMxc }: LegacyAvatarNoticeP
     setError(undefined);
     try {
       // the picture is already on your server: it becomes the avatar unchanged (a GIF keeps moving)
-      await mx.setAvatarUrl(legacyMxc);
+      if (nativeSession) {
+        await nativeSession.call('backend_set_profile', { avatarUrl: legacyMxc });
+      } else if (mx) {
+        await mx.setAvatarUrl(legacyMxc);
+      }
       finish();
     } catch (e) {
       setError(avatarErrorMessage(e));
