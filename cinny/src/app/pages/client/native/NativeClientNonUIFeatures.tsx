@@ -32,6 +32,7 @@ import {
 } from '../../../hooks/useNativeRoomList';
 import { useRoomsNotificationPreferencesContext } from '../../../hooks/useRoomsNotificationPreferences';
 import { useSoundboardSync } from '../../../hooks/useSoundboardSync';
+import { useNativeSpaceAutoJoinWorker } from '../../../hooks/useNativeSpaceAutoJoin';
 import { useKeyDown } from '../../../hooks/useKeyDown';
 import { getInboxInvitesPath, getInboxNotificationsPath } from '../../pathUtils';
 import { CallFrameMenu } from '../../../components/CallFrameMenu';
@@ -445,6 +446,7 @@ function NativeSyncFeatures() {
   useSettingsSync();
   useSoundboardSync();
   useNativeScheduledMessagesRunner();
+  useNativeSpaceAutoJoinWorker();
   return null;
 }
 
