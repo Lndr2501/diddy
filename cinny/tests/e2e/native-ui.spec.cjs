@@ -96,11 +96,75 @@ test.describe('native shell (Rust backend) UI', () => {
     await page.keyboard.press('Escape');
   });
 
+  test('room header parity: pins, notifications, media & files, jump to time and room search', async () => {
+    // Pinned messages button shows count, opens menu, jumps to message and unpins.
+    const pinBtn = page.getByRole('button', { name: 'Pinned Messages' });
+    await expect(pinBtn).toBeVisible();
+    await expect(pinBtn).toContainText('1');
+    await pinBtn.click();
+    await expect(page.getByText('Pinned Messages').first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Open', exact: true }).first()).toBeVisible();
+    await healthy('pinned messages menu');
+    await page.getByRole('button', { name: 'Open', exact: true }).first().click();
+    await healthy('open pinned message');
+
+    await pinBtn.click();
+    await page.getByRole('button', { name: 'Unpin', exact: true }).first().click();
+    await expect(page.getByText('No pinned messages')).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.calls.includes('backend_send_state')))
+      .toBe(true);
+    await healthy('unpin message');
+    await page.keyboard.press('Escape');
+
+    // Notifications mode switcher updates push rules through backend_set_room_notification_mode.
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('button', { name: 'Notifications', exact: true }).click();
+    await page.getByRole('button', { name: 'Mute', exact: true }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__mock.calls.includes('backend_set_room_notification_mode'))
+      )
+      .toBe(true);
+    await healthy('room notification mode switcher');
+    await page.keyboard.press('Escape');
+
+    // Media & Files opens directly on the Media & Files room settings tab.
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('button', { name: 'Media & Files', exact: true }).click();
+    await expect(page.getByRole('tab', { name: /Files \(1\)/ })).toBeVisible();
+    await page.getByRole('tab', { name: /Files \(1\)/ }).click();
+    await expect(page.getByText('doc.pdf').first()).toBeVisible();
+    await healthy('media and files');
+    await page.keyboard.press('Escape');
+
+    // Jump to Time dialog opens, applies preset and jumps in timeline.
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('button', { name: 'Jump to Time', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Open Timeline', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Beginning', exact: true }).click();
+    await page.getByRole('button', { name: 'Open Timeline', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Open Timeline', exact: true })).toHaveCount(0);
+    await healthy('jump to time');
+
+    // Search Messages in an unencrypted room navigates with rooms=<roomId>.
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('button', { name: 'Search Messages', exact: true }).click();
+    await expect(page).toHaveURL(/rooms=%21dev/i);
+    await page.getByPlaceholder('Search for keyword').fill('Release');
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('Release 1.16.1 ist raus').first()).toBeVisible();
+    await healthy('room header search messages');
+
+    // Return to Diddy Dev for the remaining tests.
+    await open(/Diddy Dev/);
+  });
+
   test('room settings open', async () => {
     await page.getByRole('button', { name: 'More options', exact: true }).click();
     await page.getByRole('button', { name: 'Room Settings' }).click();
     await expect(page.getByRole('button', { name: 'Permissions', exact: true })).toBeVisible();
-    for (const tab of ['Members', 'Permissions', 'General']) {
+    for (const tab of ['Members', 'Media & Files', 'Permissions', 'General']) {
       await page.getByRole('button', { name: tab, exact: true }).last().click();
       await healthy(`room settings ${tab}`);
     }
@@ -132,8 +196,13 @@ test.describe('native shell (Rust backend) UI', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });
 
-  test('direct message: image viewer and call', async () => {
+  test('direct message: image viewer, encrypted search hidden and call', async () => {
     await open(/Anton/);
+    // Encrypted room must hide "Search Messages" just like the JS header.
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Search Messages', exact: true })).toHaveCount(0);
+    await healthy('encrypted room hides search messages');
+    await page.keyboard.press('Escape');
     await page.getByRole('button', { name: /Open image/ }).first().click();
     await expect(page.getByText('100%').first()).toBeVisible();
     await healthy('image viewer');
