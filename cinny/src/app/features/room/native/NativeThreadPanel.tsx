@@ -8,6 +8,8 @@ import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useFileDropZone } from '../../../hooks/useFileDrop';
 import { useNativeThread } from '../../../hooks/useNativeThread';
 import { useNativeTimelineState } from '../../../hooks/useNativeTimeline';
+import { useSavedMessages } from '../../../hooks/useSavedMessages';
+import { SAVED_MESSAGES_LIMIT } from '../../../utils/savedMessages';
 import { MessageLayout, MessageSpacing } from '../../../state/settings';
 import { asNativeError } from '../../../../client/nativeBackendError';
 import type { NativeSession } from '../../../../client/nativeSession';
@@ -83,6 +85,7 @@ export function NativeThreadPanel({
   const [editing, setEditing] = useState<NativeTimelineItem>();
   const [deleting, setDeleting] = useState<NativeTimelineItem>();
   const [actionError, setActionError] = useState<string>();
+  const { isSaved, save: saveBookmark, remove: removeBookmark } = useSavedMessages();
   const dropRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -138,6 +141,21 @@ export function NativeThreadPanel({
         setEditing(item);
       },
       onDelete: (item) => setDeleting(item),
+      onToggleSave: (item) => {
+        if (isSaved(roomId, item.eventId)) {
+          removeBookmark([{ room_id: roomId, event_id: item.eventId }]).catch(report);
+        } else {
+          saveBookmark(roomId, item.eventId)
+            .then((result) => {
+              if (result === 'full') {
+                setActionError(
+                  `You can save up to ${SAVED_MESSAGES_LIMIT} messages. Remove some from Inbox > Saved first.`
+                );
+              }
+            })
+            .catch(report);
+        }
+      },
       onReact: (item, key) => {
         const token = `${item.eventId}\u0000${key}`;
         if (inFlight.has(token)) return;
@@ -155,7 +173,7 @@ export function NativeThreadPanel({
         if (item.txnId) timeline.discard(item.txnId);
       },
     };
-  }, [timeline, roomId, report, reread]);
+  }, [timeline, roomId, report, reread, isSaved, saveBookmark, removeBookmark]);
 
   const submit = useCallback(
     async (text: ComposedText): Promise<boolean> => {
@@ -236,6 +254,7 @@ export function NativeThreadPanel({
       editing={editing?.eventId === item.eventId}
       nameOf={nameOf}
       avatarMxc={avatarMxcOf(item.sender)}
+      saved={isSaved(roomId, item.eventId)}
       {...actions}
     />
   );

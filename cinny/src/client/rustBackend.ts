@@ -142,6 +142,10 @@ export const backendRooms = (): Promise<BackendRoom[]> => invoke('backend_rooms'
 export const backendRoomMessages = (roomId: string, limit?: number): Promise<BackendMessage[]> =>
   invoke('backend_room_messages', { roomId, limit });
 
+/** Fetches and decrypts a single event by id; returns `null` when it does not exist. */
+export const backendRoomEvent = (roomId: string, eventId: string): Promise<BackendMessage | null> =>
+  invoke('backend_room_event', { roomId, eventId });
+
 /**
  * Sends a plain-text message; resolves to the event id. With `txnId` a retry is the same send
  * for the server and never posts twice (sidecar; Tauri ignores it).

@@ -19,6 +19,8 @@ import {
   useNativeTyping,
 } from '../../../hooks/useNativeRoomActivity';
 import { getRoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
+import { useSavedMessages } from '../../../hooks/useSavedMessages';
+import { SAVED_MESSAGES_LIMIT } from '../../../utils/savedMessages';
 import type { NativeSession } from '../../../../client/nativeSession';
 import { asNativeError } from '../../../../client/nativeBackendError';
 import {
@@ -93,6 +95,7 @@ export function NativeRoomView({
     () => (focusEventId ? { eventId: focusEventId, requestId: 1 } : undefined)
   );
   const [threadRootId, setThreadRootId] = useState<string>();
+  const { isSaved, save: saveBookmark, remove: removeBookmark } = useSavedMessages();
   const screenSize = useScreenSizeContext();
   const userId = session.identity()?.userId ?? '';
 
@@ -320,6 +323,21 @@ export function NativeRoomView({
       },
       onDelete: (item) => setDeleting(item),
       onOpenThread: (item) => setThreadRootId(item.eventId),
+      onToggleSave: (item) => {
+        if (isSaved(roomId, item.eventId)) {
+          removeBookmark([{ room_id: roomId, event_id: item.eventId }]).catch(report);
+        } else {
+          saveBookmark(roomId, item.eventId)
+            .then((result) => {
+              if (result === 'full') {
+                setActionError(
+                  `You can save up to ${SAVED_MESSAGES_LIMIT} messages. Remove some from Inbox > Saved first.`
+                );
+              }
+            })
+            .catch(report);
+        }
+      },
       onReact: (item, key) => {
         const token = `${item.eventId}\u0000${key}`;
         if (inFlight.has(token)) return;
@@ -337,7 +355,7 @@ export function NativeRoomView({
         if (item.txnId) timeline.discard(item.txnId);
       },
     };
-  }, [timeline, roomId, report]);
+  }, [timeline, roomId, report, isSaved, saveBookmark, removeBookmark]);
 
   const submit = useCallback(
     async (text: ComposedText): Promise<boolean> => {
@@ -494,6 +512,7 @@ export function NativeRoomView({
                 nameOf={nameOf}
                 avatarMxc={avatarMxcOf(item.sender)}
                 canDelete={canDeleteNativeMessage(item.mine, canRedactOthers)}
+                saved={isSaved(roomId, item.eventId)}
                 onJumpTo={jumpTo}
                 {...actions}
               />

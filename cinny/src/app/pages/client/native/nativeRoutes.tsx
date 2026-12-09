@@ -24,7 +24,7 @@ import { WelcomePage } from '../WelcomePage';
 import { HomeCreateRoom } from '../home/CreateRoom';
 import { DirectCreate } from '../direct';
 import { RouteSpaceProvider } from '../space';
-import { Invites } from '../inbox';
+import { Invites, NativeSaved } from '../inbox';
 import { Create } from '../create';
 import { NativeSearchPage } from '../../../features/native-directory/NativeSearchPage';
 import { NativeExplore } from '../../../features/native-directory/NativeExplore';
@@ -77,7 +77,7 @@ function AreaInboxNotifications() {
   return <NativeUnavailable area={t('nav.inbox.notifications')} />;
 }
 function AreaInboxSaved() {
-  return <NativeUnavailable area="Saved" />;
+  return <NativeSaved />;
 }
 function AreaCreate() {
   return <Create />;
