@@ -141,9 +141,103 @@ test.describe('native shell (Rust backend) UI', () => {
     await page.getByRole('button', { name: 'Call', exact: true }).click();
     await page.getByRole('button', { name: 'Voice', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Leave call' })).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.calls.includes('set_in_call')))
+      .toBe(true);
     await healthy('voice call');
     await page.getByRole('button', { name: 'Leave call' }).click();
     await healthy('leave call');
+  });
+
+  test('header search field, global search modal (Ctrl+K), and space settings work', async () => {
+    await open(/Diddy Dev/);
+    const searchTrigger = page.getByRole('button', { name: 'Search', exact: true });
+    await expect(searchTrigger).toBeVisible();
+    await searchTrigger.click();
+    const searchInput = page.getByLabel('Search rooms, people and spaces');
+    await expect(searchInput).toBeVisible();
+    await searchInput.fill('@ant');
+    await expect(page.getByRole('button', { name: /Anton/ }).first()).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('Hey, hast du den Build gesehen?').first()).toBeVisible();
+    await healthy('global search jump to DM');
+
+    await page.keyboard.press('Control+k');
+    await expect(searchInput).toBeVisible();
+    await searchInput.fill('*team');
+    await expect(page.getByRole('button', { name: /Team/ }).first()).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('Team Lounge').first()).toBeVisible();
+    await healthy('global search Ctrl+K jump to space');
+
+    await page.keyboard.press('Control+k');
+    await expect(searchInput).toBeVisible();
+    await searchInput.fill('kim');
+    await expect(page.getByText('People', { exact: true })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /Kim/ }).first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(searchInput).toHaveCount(0);
+    await healthy('global search directory users');
+
+    // Open Space Settings from the Space header menu
+    await page.getByRole('button', { name: 'More options' }).first().click();
+    await page.getByRole('button', { name: 'Space Settings' }).click();
+    await expect(page.getByRole('button', { name: 'Permissions', exact: true })).toBeVisible();
+    for (const tab of ['Members', 'Permissions', 'Developer Tools', 'General']) {
+      await page.getByRole('button', { name: tab, exact: true }).last().click();
+      await healthy(`space settings ${tab}`);
+    }
+    await page.keyboard.press('Escape');
+    await healthy('space settings close');
+  });
+
+  test('non-UI features: dynamic title, live message toast, read-elsewhere dismissal, invite toast, Escape read, and intro', async () => {
+    await page.getByRole('button', { name: 'Home' }).first().click();
+    await open(/Diddy Dev/);
+
+    // Enable Dynamic Page Title in Appearance settings and verify title updates
+    await page.getByRole('button', { name: 'User Settings' }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    const dynamicTitleRow = page.getByRole('dialog').locator('div', { hasText: 'Dynamic Page Title' }).last();
+    const dynamicSwitch = dynamicTitleRow.locator('input[type="checkbox"], [role="switch"]').first();
+    if (await dynamicSwitch.count()) {
+      await dynamicSwitch.click({ force: true });
+      await expect(page).toHaveTitle(/Diddy Dev/);
+    }
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await healthy('dynamic page title');
+
+    const eventId = await page.evaluate(() =>
+      window.__mock.addIncomingMessage('!child:test.local', '@kim:test.local', 'Live ping!')
+    );
+    await expect(page.getByText('Live ping!').first()).toBeVisible({ timeout: 5000 });
+    await healthy('live message toast');
+
+    await page.evaluate((evId) => window.__mock.markReadElsewhere('!child:test.local', evId), eventId);
+    await expect(page.getByText('Live ping!')).toHaveCount(0, { timeout: 5000 });
+    await healthy('read elsewhere dismisses toast');
+
+    await page.evaluate(() => window.__mock.addInvite('!inv2:test.local', 'Secret Club', '@kim:test.local'));
+    await expect(page.getByText('Invitation').first()).toBeVisible({ timeout: 5000 });
+    await healthy('live invite toast');
+
+    const receiptsBefore = await page.evaluate(
+      () => window.__mock.calls.filter((c) => c === 'backend_send_receipt').length
+    );
+    await page.keyboard.press('Escape');
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__mock.calls.filter((c) => c === 'backend_send_receipt').length)
+      )
+      .toBeGreaterThan(receiptsBefore);
+    await healthy('Escape marks room as read');
+
+    await page.evaluate(() => window.dispatchEvent(new Event('diddy-intro-open')));
+    await expect(page.getByRole('dialog', { name: 'Einführung in Matrix' })).toBeVisible();
+    await page.getByRole('button', { name: 'Schließen' }).click();
+    await expect(page.getByRole('dialog', { name: 'Einführung in Matrix' })).toHaveCount(0);
+    await healthy('matrix intro');
   });
 
   test('space, inbox, explore, create and search', async () => {
@@ -164,11 +258,21 @@ test.describe('native shell (Rust backend) UI', () => {
     expect(await page.locator('body').innerText(), 'untranslated key').not.toMatch(/nativeBackend\./);
     await healthy('explore');
     await page.getByRole('button', { name: 'Create', exact: true }).click();
-    await healthy('create space');
-    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: /Create Space/ }).click();
+    await page.locator('input[name="nameInput"]').fill('Fresh Native Space');
+    await page.getByRole('button', { name: 'Create', exact: true }).last().click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.calls.filter((c) => c === 'backend_create_room').length))
+      .toBeGreaterThanOrEqual(1);
+    await healthy('create space submit');
     await page.getByRole('button', { name: 'Home' }).first().click();
     await page.getByRole('button', { name: 'Create Room' }).click();
-    await healthy('create room');
+    await page.locator('input[name="nameInput"]').fill('Fresh Native Room');
+    await page.getByRole('button', { name: 'Create', exact: true }).last().click();
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.calls.filter((c) => c === 'backend_create_room').length))
+      .toBeGreaterThanOrEqual(2);
+    await healthy('create room submit');
     await page.getByRole('button', { name: 'New Message' }).click();
     await healthy('new message');
     await page.getByRole('link', { name: 'Message Search' }).click();
