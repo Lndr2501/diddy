@@ -1,4 +1,11 @@
-import React, { MouseEventHandler, forwardRef, useRef, useState } from 'react';
+import React, {
+  MouseEventHandler,
+  forwardRef,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   Box,
   Icon,
@@ -9,6 +16,7 @@ import {
   MenuItem,
   PopOut,
   RectCords,
+  Spinner,
   Text,
   Tooltip,
   TooltipProvider,
@@ -27,12 +35,116 @@ import { LeaveSpacePrompt } from '../../../components/leave-space-prompt';
 import { stopPropagation } from '../../../utils/keyboard';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { BackRouteHandler } from '../../../components/BackRouteHandler';
-import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
+import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
 import { NativeInviteUserPrompt } from '../../../components/invite-user-prompt';
-import { useNativeAvatarUrl } from '../../../hooks/useNativeRoomList';
+import { HeaderSearchField } from '../../../components/top-actions/HeaderActions';
+import { ignoreRejection } from '../../../hooks/useAsyncCallback';
+import {
+  useNativeAvatarUrl,
+  useNativeRoomListState,
+  useNativeRoomListStore,
+} from '../../../hooks/useNativeRoomList';
+import { useNativeSpaceAutoJoin } from '../../../hooks/useNativeSpaceAutoJoin';
 import type { NativeSession } from '../../../../client/nativeSession';
 import type { BackendRoom } from '../../../../client/rustBackend';
 import { roomDisplayName } from '../../../../client/nativeRoomListStore';
+import { joinAllNativeSpaceRooms } from '../../../../client/nativeSpaceJoin';
+import { asNativeError } from '../../../../client/nativeBackendError';
+
+type JoinState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'done'; text: string }
+  | { status: 'error'; text: string };
+
+/** "Join All Rooms" and "Auto-Join Rooms" entries of the lobby menu (native twin of SpaceJoinMenuItems). */
+function NativeSpaceJoinMenuItems({
+  session,
+  spaceId,
+}: {
+  session: NativeSession;
+  spaceId: string;
+}) {
+  const store = useNativeRoomListStore();
+  const roomListState = useNativeRoomListState();
+  const roomsById = roomListState?.roomsById;
+  const [autoJoin, setAutoJoin] = useNativeSpaceAutoJoin(spaceId);
+  const [state, setState] = useState<JoinState>({ status: 'idle' });
+
+  useEffect(() => {
+    if (state.status !== 'done' && state.status !== 'error') return undefined;
+    const timer = window.setTimeout(() => setState({ status: 'idle' }), 4000);
+    return () => window.clearTimeout(timer);
+  }, [state]);
+
+  const handleJoinAll = useCallback(async () => {
+    if (!store) {
+      setState({ status: 'error', text: 'Could not load rooms' });
+      return;
+    }
+    setState({ status: 'loading' });
+    try {
+      const result = await joinAllNativeSpaceRooms(session, store, spaceId, (roomId) =>
+        Boolean(roomsById?.[roomId])
+      );
+      if (result.alreadyJoined) {
+        setState({ status: 'done', text: 'Already in all rooms' });
+      } else if (result.failed.length > 0) {
+        setState({
+          status: 'done',
+          text: `Joined ${result.joined.length}, ${result.failed.length} failed`,
+        });
+      } else {
+        setState({ status: 'done', text: `Joined ${result.joined.length} rooms` });
+      }
+    } catch (err) {
+      // An older sidecar has no hierarchy command: say which one is missing instead of a generic error
+      const missingCommand = asNativeError(err).code === 'not_installed';
+      setState({
+        status: 'error',
+        text: missingCommand ? 'Needs backend_space_hierarchy' : 'Could not load rooms',
+      });
+    }
+  }, [session, store, spaceId, roomsById]);
+
+  let label = 'Join All Rooms';
+  if (state.status === 'loading') label = 'Joining…';
+  if (state.status === 'done') label = state.text;
+  if (state.status === 'error') label = state.text;
+
+  return (
+    <>
+      <MenuItem
+        onClick={ignoreRejection(handleJoinAll)}
+        size="300"
+        radii="300"
+        disabled={state.status === 'loading'}
+        after={
+          state.status === 'loading' ? (
+            <Spinner size="100" variant="Secondary" />
+          ) : (
+            <Icon size="100" src={Icons.Plus} />
+          )
+        }
+      >
+        <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+          {label}
+        </Text>
+      </MenuItem>
+      <MenuItem
+        onClick={() => setAutoJoin(!autoJoin)}
+        size="300"
+        radii="300"
+        aria-pressed={autoJoin}
+        after={autoJoin ? <Icon size="100" src={Icons.Check} /> : undefined}
+      >
+        <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+          Auto-Join Rooms
+        </Text>
+      </MenuItem>
+    </>
+  );
+}
 
 type NativeLobbyMenuProps = {
   session: NativeSession;
@@ -43,7 +155,7 @@ type NativeLobbyMenuProps = {
 
 const NativeLobbyMenu = forwardRef<HTMLDivElement, NativeLobbyMenuProps>(
   ({ session, spaceId, canInvite, requestClose }, ref) => {
-    const openRoomSettings = useOpenRoomSettings();
+    const openSpaceSettings = useOpenSpaceSettings();
     const [invitePrompt, setInvitePrompt] = useState(false);
 
     const handleInvite = () => {
@@ -51,7 +163,7 @@ const NativeLobbyMenu = forwardRef<HTMLDivElement, NativeLobbyMenuProps>(
     };
 
     const handleSpaceSettings = () => {
-      openRoomSettings(spaceId);
+      openSpaceSettings(spaceId);
       requestClose();
     };
 
@@ -92,6 +204,7 @@ const NativeLobbyMenu = forwardRef<HTMLDivElement, NativeLobbyMenuProps>(
               Space Settings
             </Text>
           </MenuItem>
+          <NativeSpaceJoinMenuItems session={session} spaceId={spaceId} />
         </Box>
         <Line variant="Surface" size="300" />
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
@@ -286,6 +399,7 @@ export function NativeLobbyHeader({
               </FocusTrap>
             }
           />
+          {screenSize !== ScreenSize.Mobile && <HeaderSearchField />}
         </Box>
       </Box>
     </PageHeader>

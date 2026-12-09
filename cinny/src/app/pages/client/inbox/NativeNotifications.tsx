@@ -27,6 +27,7 @@ import { ScrollTopContainer } from '../../../components/scroll-top-container';
 import { setVisibleInterval } from '../../../utils/visibleInterval';
 import {
   AvatarBase,
+  MessageEditedContent,
   MessageNotDecryptedContent,
   MessageUnsupportedContent,
   ModernLayout,
@@ -37,6 +38,8 @@ import {
   UsernameBold,
 } from '../../../components/message';
 import { MessageTextBody } from '../../../components/message/layout';
+import { ReplyLayout } from '../../../components/message/Reply';
+import { replyPreviewText } from '../../../utils/replyPreview';
 import { LINKIFY_OPTS, getReactCustomHtmlParser } from '../../../plugins/react-custom-html-parser';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
@@ -63,9 +66,19 @@ import {
 import { useNativeRoomMemberLookup } from '../../../hooks/useNativeRoomSettings';
 import { NativeFile, NativeImage, NativePlayer } from '../../../features/room/native/NativeMedia';
 import type { NativeSession } from '../../../../client/nativeSession';
-import type { BackendNotification, BackendRoom } from '../../../../client/rustBackend';
+import type {
+  BackendMessage,
+  BackendNotification,
+  BackendRoom,
+} from '../../../../client/rustBackend';
 import { roomDisplayName } from '../../../../client/nativeRoomListStore';
-import { buildTimelineItems } from '../../../../client/nativeTimelineView';
+import { sharedNativeTimeline } from '../../../../client/nativeRoomTimeline';
+import { loadNativeSavedMessage } from '../../../../client/nativeSavedMessages';
+import {
+  buildTimelineItems,
+  type NativeReplyPreview,
+  type NativeTimelineItem,
+} from '../../../../client/nativeTimelineView';
 import { formatNativeError } from '../../../../client/nativeErrorText';
 import {
   NativeNotificationGroup,
@@ -108,24 +121,158 @@ function NotificationSenderAvatar({
   );
 }
 
+const EMPTY_MESSAGES: BackendMessage[] = [];
+
+/**
+ * The replied-to event when it is not loaded in the room yet. The room view fetches it the same way
+ * (`loadNativeSavedMessage` checks the loaded messages first, then `backend_room_event`).
+ */
+function useNotificationReplyTarget(
+  session: NativeSession,
+  roomId: string,
+  inReplyTo: string | undefined,
+  cachedMessages: readonly BackendMessage[]
+): BackendMessage | undefined {
+  const isCached = !inReplyTo || cachedMessages.some((message) => message.eventId === inReplyTo);
+  const cachedRef = useRef(cachedMessages);
+  cachedRef.current = cachedMessages;
+  const [fetched, setFetched] = useState<{ eventId: string; message: BackendMessage }>();
+
+  useEffect(() => {
+    if (!inReplyTo || isCached) return undefined;
+    let active = true;
+    loadNativeSavedMessage(session, roomId, inReplyTo, cachedRef.current)
+      .then((result) => {
+        if (active && result.status === 'found') {
+          setFetched({ eventId: inReplyTo, message: result.message });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [session, roomId, inReplyTo, isCached]);
+
+  return fetched && fetched.eventId === inReplyTo ? fetched.message : undefined;
+}
+
+/** Quote of the message this notification replies to (same look as the room view). */
+function NotificationReply({
+  replyTo,
+  nameOf,
+  onClick,
+}: {
+  replyTo: NativeReplyPreview;
+  nameOf: (userId: string) => string;
+  onClick: () => void;
+}) {
+  let preview = 'Message not loaded';
+  if (replyTo.kind === 'redacted') preview = 'Deleted message';
+  else if (replyTo.kind === 'undecryptable') preview = 'Unable to decrypt';
+  else if (replyTo.body !== undefined) preview = replyPreviewText(replyTo.body);
+  return (
+    <ReplyLayout
+      userColor={replyTo.sender ? colorMXID(replyTo.sender) : undefined}
+      username={
+        replyTo.sender ? (
+          <Text size="T300" truncate>
+            <b>{nameOf(replyTo.sender)}</b>
+          </Text>
+        ) : undefined
+      }
+      onClick={onClick}
+      style={{ cursor: 'pointer' }}
+    >
+      <Text size="T300" truncate>
+        {preview}
+      </Text>
+    </ReplyLayout>
+  );
+}
+
+/** Body of a message notification: media, unsupported content or text. */
+function NativeNotificationItemBody({
+  session,
+  item,
+  displayName,
+  htmlReactParserOptions,
+}: {
+  session: NativeSession;
+  item: NativeTimelineItem;
+  displayName: string;
+  htmlReactParserOptions: ReturnType<typeof getReactCustomHtmlParser>;
+}) {
+  if (
+    (item.kind === 'image' ||
+      item.kind === 'video' ||
+      item.kind === 'audio' ||
+      item.kind === 'file') &&
+    item.media
+  ) {
+    if (item.kind === 'image') {
+      return (
+        <NativeImage session={session} media={item.media} alt={item.body || item.media.filename} />
+      );
+    }
+    if (item.kind === 'video' || item.kind === 'audio') {
+      return <NativePlayer session={session} media={item.media} video={item.kind === 'video'} />;
+    }
+    return <NativeFile session={session} media={item.media} />;
+  }
+  if (item.kind === 'unsupported') {
+    return (
+      <Text>
+        <MessageUnsupportedContent />
+      </Text>
+    );
+  }
+  return (
+    <MessageTextBody
+      emote={item.kind === 'emote'}
+      notice={item.kind === 'notice'}
+      preWrap={item.formattedBody === undefined}
+    >
+      {item.kind === 'emote' && <b>{`${displayName} `}</b>}
+      <RenderBody
+        body={item.body}
+        customBody={item.formattedBody}
+        htmlReactParserOptions={htmlReactParserOptions}
+        linkifyOpts={LINKIFY_OPTS}
+      />
+    </MessageTextBody>
+  );
+}
+
 function NativeNotificationBody({
   session,
   roomId,
   notification,
   displayName,
   userId,
+  nameOf,
+  onOpen,
 }: {
   session: NativeSession;
   roomId: string;
   notification: BackendNotification;
   displayName: string;
   userId: string;
+  nameOf: (userId: string) => string;
+  onOpen: (roomId: string, eventId: string) => void;
 }) {
   const { t } = useTranslation();
   const { event } = notification;
   const htmlReactParserOptions = useMemo(
     () => getReactCustomHtmlParser(undefined, roomId, { linkifyOpts: LINKIFY_OPTS }),
     [roomId]
+  );
+  const cachedMessages =
+    sharedNativeTimeline(session).getState().messagesByRoom[roomId] ?? EMPTY_MESSAGES;
+  const replyTarget = useNotificationReplyTarget(
+    session,
+    roomId,
+    event.relation?.inReplyTo ?? undefined,
+    cachedMessages
   );
 
   if (event.redacted) {
@@ -143,9 +290,7 @@ function NativeNotificationBody({
   }
   if (event.eventType === StateEvent.RoomTombstone) {
     const tombstoneBody =
-      typeof notification.content?.body === 'string'
-        ? notification.content.body
-        : event.body ?? '';
+      typeof notification.content?.body === 'string' ? notification.content.body : event.body ?? '';
     return (
       <Box grow="Yes" direction="Column">
         <Text size="T400" priority="300">
@@ -156,50 +301,31 @@ function NativeNotificationBody({
   }
 
   if (event.eventType === MessageEvent.RoomMessage || event.eventType === MessageEvent.Sticker) {
-    const [item] = buildTimelineItems([event], { userId, scope: 'all' });
+    // Edits and replies are folded against the loaded messages, like in the room view.
+    const messages = replyTarget
+      ? [...cachedMessages, replyTarget, event]
+      : [...cachedMessages, event];
+    const item = buildTimelineItems(messages, { userId, scope: 'all' }).find(
+      (candidate) => candidate.eventId === event.eventId
+    );
     if (item) {
-      if (
-        (item.kind === 'image' ||
-          item.kind === 'video' ||
-          item.kind === 'audio' ||
-          item.kind === 'file') &&
-        item.media
-      ) {
-        if (item.kind === 'image') {
-          return (
-            <NativeImage
-              session={session}
-              media={item.media}
-              alt={item.body || item.media.filename}
-            />
-          );
-        }
-        if (item.kind === 'video' || item.kind === 'audio') {
-          return <NativePlayer session={session} media={item.media} video={item.kind === 'video'} />;
-        }
-        return <NativeFile session={session} media={item.media} />;
-      }
-      if (item.kind === 'unsupported') {
-        return (
-          <Text>
-            <MessageUnsupportedContent />
-          </Text>
-        );
-      }
       return (
-        <MessageTextBody
-          emote={item.kind === 'emote'}
-          notice={item.kind === 'notice'}
-          preWrap={item.formattedBody === undefined}
-        >
-          {item.kind === 'emote' && <b>{`${displayName} `}</b>}
-          <RenderBody
-            body={item.body}
-            customBody={item.formattedBody}
+        <>
+          {item.replyTo && (
+            <NotificationReply
+              replyTo={item.replyTo}
+              nameOf={nameOf}
+              onClick={() => onOpen(roomId, item.replyTo?.eventId ?? event.eventId)}
+            />
+          )}
+          <NativeNotificationItemBody
+            session={session}
+            item={item}
+            displayName={displayName}
             htmlReactParserOptions={htmlReactParserOptions}
-            linkifyOpts={LINKIFY_OPTS}
           />
-        </MessageTextBody>
+          {item.edited && <MessageEditedContent />}
+        </>
       );
     }
   }
@@ -324,11 +450,7 @@ function NativeRoomNotificationsGroup({
                         </Text>
                       </Username>
                     </Box>
-                    <Time
-                      ts={ts}
-                      hour24Clock={hour24Clock}
-                      dateFormatString={dateFormatString}
-                    />
+                    <Time ts={ts} hour24Clock={hour24Clock} dateFormatString={dateFormatString} />
                   </Box>
                   <Box shrink="No" gap="200" alignItems="Center">
                     <Chip
@@ -347,6 +469,8 @@ function NativeRoomNotificationsGroup({
                   notification={notification}
                   displayName={displayName}
                   userId={userId}
+                  nameOf={(id) => displayNameOf(id, getMxIdLocalPart(id) ?? id)}
+                  onOpen={onOpen}
                 />
               </ModernLayout>
             </SequenceCard>

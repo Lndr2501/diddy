@@ -21,6 +21,7 @@ import { LeaveSpacePrompt } from '../../../components/leave-space-prompt';
 import { LeaveRoomPrompt } from '../../../components/leave-room-prompt';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
+import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
 import { NativeInviteUserPrompt } from '../../../components/invite-user-prompt';
 import * as sheetCss from '../../../components/sheet/Sheet.css';
 import { useNativeRoomListStore } from '../../../hooks/useNativeRoomList';
@@ -143,6 +144,7 @@ export function NativeHierarchyItemMenu({
   onTogglePin,
 }: NativeHierarchyItemMenuProps) {
   const openRoomSettings = useOpenRoomSettings();
+  const openSpaceSettings = useOpenSpaceSettings();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [invitePrompt, setInvitePrompt] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -238,7 +240,11 @@ export function NativeHierarchyItemMenu({
                     <MenuItem
                       className={sheetCss.MenuRow}
                       onClick={() => {
-                        openRoomSettings(item.roomId);
+                        if ('space' in item) {
+                          openSpaceSettings(item.roomId, item.parentId);
+                        } else {
+                          openRoomSettings(item.roomId);
+                        }
                         handleRequestClose();
                       }}
                       size="300"
